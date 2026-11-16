@@ -180,7 +180,7 @@ if drift:
 
 > **本表是唯一进度权威。** AI 每完成一个 Step，只更新本表对应行、该 Step 头部 `**状态**` 和上方派生指针；`人工签收` 列只能由人工修改。
 
-**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 2` — IdP、租户、ACL 与 PDP · AI 状态 `[x]` · 人工签收 `[ ]`（待人工签收）
+**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 3` — 上传、隔离扫描与可靠任务队列（ADR-0004 完整版） · AI 状态 `[ ]` · 人工签收 `[ ]`（待执行）
 
 > 派生行只用于人工快速查看；与下表冲突时以下表为准，并由 AI 在本次更新中修正。
 
@@ -219,7 +219,7 @@ if drift:
 完成 Step 12 后，系统必须能完成以下端到端场景：
 
 1. 在本地用一条命令启动 PostgreSQL、OpenSearch、MinIO、Keycloak、解析 Worker、API 和 Web。
-2. 测试用户 A 上传 PDF、DOCX、Markdown，文件先进入隔离区，再解析、质检、建索引和发布。
+2. 测试用户 A 上传完整格式集（设计 §4.1，音视频除外：TXT/MD/HTML/JSON/XML、DOCX/XLSX/PPTX、PDF 三型、CSV/TSV、图片、EML/MSG、ZIP 受控展开，ADR-0004），文件先进入隔离区，再解析、质检、建索引和发布。
 3. 系统能显示每个文档的版本、解析质量、索引状态、ACL 和当前可见性。
 4. 用户 A 搜索时得到混合检索结果和带页码/坐标/块定位的答案引用。
 5. 用户 B 无权限时，无法在检索、API、Web、缓存、引用下载和 Step 10 之后的 Agent 工具中看到该文档。
@@ -306,7 +306,9 @@ knowledge-base/
 | 主步骤 | 拆分方式 | 拆分边界 |
 |---|---|---|
 | Step 1 | 1A 基础设施与 migration；1B API、契约与 CI | 1A 验收 `make up`/健康检查，1B 验收 API 测试 |
-| Step 4 | 4A PDF/DOCX/Markdown 解析与 DocumentIR；4B OCR、表格、质量门禁与复核 | 4A 不宣称扫描件完成，4B 才验收质量门禁 |
+| Step 3 | 3A 上传/隔离扫描/可靠队列；3B 完整治理 API 与状态视图（ADR-0004） | 3A 安全矩阵通过后才做 3B |
+| Step 4 | 4A 文本/Office/PDF 文本型解析与 DocumentIR；4B 扫描 PDF/图片 OCR/邮件/压缩包、质量门禁与复核（ADR-0004） | 4A 不宣称扫描件完成，4B 才验收质量门禁 |
+| Step 6 | 6A 混合检索/RRF/证据/引用 API；6B 生成适配器/cross-encoder 重排/查询回归与 pre-baseline（ADR-0004） | 6A 引用定位验证通过后才做 6B |
 | Step 7 | 7A 登录/上传/管理基础；7B 问答/证据/反馈/复核与全量 E2E（ADR-0003） | 7A 对应页 E2E 通过后才做 7B |
 | Step 8 | 8A 现有出口授权、撤权、缓存；8B 注入、SSE、日志与应急 runbook | 8A 安全矩阵通过后才做 8B |
 | Step 10 | 10A ModelGateway、工具注册、授权、预算；10B Agent API、SSE、降级、E2E | 10A 单元测试通过后才接路由 |
@@ -515,7 +517,7 @@ make test-acl-matrix
 4. 原文写入 MinIO 不可变对象键：`tenant/doc/version/content_hash`。
 5. 建立 PostgreSQL outbox + Job 表，支持幂等键、状态机、重试、指数退避、死信、优先级和 `FOR UPDATE SKIP LOCKED`。
 6. 实现文档状态 API：uploaded/scanned/parsing/quality_review/indexed/published/blocked/failed。
-7. 建立最小管理 API：上传后设置文档业务域、权威级别、生效时间和 ACL（普通用户不能自行提权）。
+7. 建立完整文档治理 API（ADR-0004）：上传后设置业务域、权威级别、生效时间和 ACL，并提供文档/版本列表查询、状态机只读视图与租户配额管理（普通用户不能自行提权）。
 8. 建立上传测试：合法 PDF/DOCX/MD、超限文件、伪装 MIME、EICAR 测试文件、重复文件。
 
 ### 产物
@@ -543,7 +545,7 @@ make test-upload
 ```text
 读取设计文档、计划和仓库，只执行 Step 3。Step 2 必须已人工签收。
 
-实现安全上传、ClamAV 隔离扫描、MinIO 不可变原文、PostgreSQL outbox + 可靠 Job 队列、文档状态机和最小 ACL 管理 API。严格区分“原文已保存”和“索引已发布”；扫描失败、ACL 不完整或文件不可信时必须阻断。不得把上传文件直接交给解析器或浏览器预览。
+实现安全上传、ClamAV 隔离扫描、MinIO 不可变原文、PostgreSQL outbox + 可靠 Job 队列、文档状态机和完整治理 API（ADR-0004，含文档/版本查询、状态视图与配额管理）。严格区分“原文已保存”和“索引已发布”；扫描失败、ACL 不完整或文件不可信时必须阻断。不得把上传文件直接交给解析器或浏览器预览。
 
 写并运行上传、恶意文件、任务幂等、状态机测试，运行 make test、make test-security、make test-upload 并粘贴输出。更新进度、提交独立 commit。若 ClamAV 或容器环境不可用，[!] 停止并说明，不得用假扫描通过。
 ```
@@ -559,7 +561,7 @@ make test-upload
 ### 本步做什么
 
 1. 建立 Python ingestion worker，消费 Job，更新真实解析状态。
-2. 至少支持：文本型 PDF、扫描型 PDF（OCR）、DOCX、Markdown、TXT。
+2. 格式矩阵按设计 §4.1 全量落地（ADR-0004，音视频除外）：TXT、Markdown、HTML、JSON、XML；DOCX、XLSX、PPTX（旧格式先安全转换）；文本型/扫描型/混合型 PDF；CSV、TSV；图片（PNG/JPEG/TIFF/WebP，OCR）；EML/MSG 邮件（含附件血缘）；ZIP 受控展开（嵌套深度/展开大小/逐文件扫描）。不支持的格式明确失败，不允许「解析为空但状态成功」。
 3. 建立 DocumentIR v1：block 类型、标题层级、页码、bbox、表格行/列、列表、图片、语言、置信度。
 4. 实现格式专用解析器：
    - PDF：版式与阅读顺序 + 页码/坐标；
@@ -595,7 +597,7 @@ make test-quality
 ```text
 读取设计文档、计划和仓库，只执行 Step 4。Step 3 必须已人工签收。
 
-实现 Python ingestion worker 和 DocumentIR v1，至少覆盖文本 PDF、扫描 PDF、DOCX、Markdown、TXT。必须保留页码、bbox、标题层级、表格结构、语言和解析置信度。实现质量门禁、低置信度复核队列和解析器版本化。真实视觉模型不可用时保留明确适配器并阻断低置信度发布，不能用猜测文本填充。
+实现 Python ingestion worker 和 DocumentIR v1，格式按设计 §4.1 全量落地（ADR-0004，音视频除外：TXT/MD/HTML/JSON/XML、DOCX/XLSX/PPTX、PDF 三型、CSV/TSV、图片 OCR、EML/MSG、ZIP 受控展开）。必须保留页码、bbox、标题层级、表格结构、语言和解析置信度。实现质量门禁、低置信度复核队列和解析器版本化。真实视觉模型不可用时保留明确适配器并阻断低置信度发布，不能用猜测文本填充。
 
 建立 golden fixtures 并运行 make test、make test-parse、make test-quality，粘贴真实输出。更新进度并提交独立 commit；无法可靠解析的文件应 fail closed，不得以空内容成功。
 ```
@@ -660,7 +662,7 @@ make reconcile
 
 1. 实现 `/query` API：principal 解析、查询规范化、确定性路由、直接 RAG 默认路径。
 2. 实现 BM25 + 向量并行召回，每个子查询都执行 tenant/ACL/版本/时效前置过滤。
-3. 实现 RRF 融合；重排接口先提供 deterministic 基线，HTTP cross-encoder 适配器可选。
+3. 实现 RRF 融合；deterministic 重排作为内置回退，cross-encoder HTTP 重排适配器完整实现并接入配置（真实 provider 经环境变量配置，CI 用确定性 mock，ADR-0004）。
 4. 实现父子块扩展、证据去重、多样性、冲突标记和 token 预算。
 5. 实现 `EvidencePack` 和 `evidence_id`；引用必须回到原文版本、页码、bbox/表格位置。
 6. 实现 OpenAI 兼容生成适配器：结构化 claims + evidence_ids；引用、版本和权限校验在代码中完成。
@@ -819,7 +821,7 @@ make test-revocation
 - 编译器与依赖图
 - claim ACL/安全投影
 - 审核、失效、回滚
-- Wiki API 和最小管理 UI
+- Wiki API 和完整管理 UI（ADR-0004：审核队列、失效视图、血缘视图，并入 ADR-0003 的同一 Web 应用）
 - Wiki 测试
 
 ### 验收
@@ -906,7 +908,7 @@ make test-agent-e2e
 ### 本步做什么
 
 1. 建立 eval_case schema：corpus_snapshot、question、principal_fixture、gold_evidence、expected_answer、answerability、tags、risk。
-2. 生成/整理至少 50 条种子用例（测试 fixture 级别），覆盖精确事实、语义改写、无证据、版本、表格、权限和提示注入；不足的业务样本必须明确标记待补。
+2. 生成/整理至少 120 条种子用例（测试 fixture 级别，ADR-0004），覆盖精确事实、语义改写、无证据、版本、表格、权限和提示注入；不足的业务样本必须明确标记待补。
 3. 建立双模式评测：
    - **CI 管道/安全回归**：mock 模型和确定性 embedding，可频繁运行，只用于验证链路、权限、引用 ID 和状态机；
    - **真实质量基线**：真实 Chat 模型 + 真实 embedding，可选真实重排，用于正确性、忠实度、拒答和消融。录制响应只能做回归，不能代替质量基线。
@@ -941,7 +943,7 @@ make eval-baseline
 ```text
 读取设计和计划，只执行 Step 11。Step 10 必须已人工签收。
 
-建立可重复评测框架和至少 50 条 fixture 种子用例，覆盖事实、改写、版本、表格、无证据、权限、撤权和注入。严格区分两种模式：CI 使用 mock 验证管道/安全，不报告回答质量；真实质量基线必须使用已批准的 Chat 模型和 embedding，输出 Recall/nDCG/MRR、证据、引用、答案、拒答、安全、延迟和成本。禁止用录制响应或 mock 结果充当质量基线。安全泄露必须硬失败；报告记录语料/parser/index/prompt/embedding/model 版本。未验证样本必须标记，不得冒充人工金标准。
+建立可重复评测框架和至少 120 条 fixture 种子用例（ADR-0004），覆盖事实、改写、版本、表格、无证据、权限、撤权和注入。严格区分两种模式：CI 使用 mock 验证管道/安全，不报告回答质量；真实质量基线必须使用已批准的 Chat 模型和 embedding，输出 Recall/nDCG/MRR、证据、引用、答案、拒答、安全、延迟和成本。禁止用录制响应或 mock 结果充当质量基线。安全泄露必须硬失败；报告记录语料/parser/index/prompt/embedding/model 版本。未验证样本必须标记，不得冒充人工金标准。
 
 运行 make eval-ci、make eval-security、make eval-baseline，粘贴真实输出和报告路径。若缺少真实模型/embedding 凭据，保持 [!] 并说明需要什么；若安全门禁失败也不得降低门禁。更新进度并提交独立 commit。
 ```
