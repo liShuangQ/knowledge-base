@@ -1,0 +1,17 @@
+[
+  {
+    "city": "北京",
+    "hotel_cap": 500,
+    "traffic_cap": 200
+  },
+  {
+    "city": "杭州",
+    "hotel_cap": 400,
+    "traffic_cap": 150
+  },
+  {
+    "city": "成都",
+    "hotel_cap": 350,
+    "traffic_cap": 120
+  }
+]

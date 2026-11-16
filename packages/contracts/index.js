@@ -42,3 +42,10 @@ export const DEPENDENCY_NAMES = [
 
 /** 隔离扫描裁决（source_version.scan_verdict；unavailable 一律 fail closed） */
 export const SCAN_VERDICTS = ["pending", "clean", "infected", "unavailable"];
+
+/**
+ * 解析管线版本（Step 4）：任何解析器/OCR 引擎语义变更必须递增，
+ * 同时更新 apps/ingestion-worker/src/kb_worker/pipeline_version.py
+ * （两侧一致性由 worker 的 pytest 守卫断言）。幂等键 = doc+version+该版本。
+ */
+export const PARSE_PIPELINE_VERSION = "1.0.0";

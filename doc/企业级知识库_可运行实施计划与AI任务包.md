@@ -180,7 +180,7 @@ if drift:
 
 > **本表是唯一进度权威。** AI 每完成一个 Step，只更新本表对应行、该 Step 头部 `**状态**` 和上方派生指针；`人工签收` 列只能由人工修改。
 
-**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 3` — 上传、隔离扫描与可靠任务队列（ADR-0004 完整版） · AI 状态 `[x]` · 人工签收 `[ ]`（待签收）
+**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 4` — 混合解析与 DocumentIR（ADR-0004 完整版） · AI 状态 `[x]` · 人工签收 `[ ]`（待签收）
 
 > 派生行只用于人工快速查看；与下表冲突时以下表为准，并由 AI 在本次更新中修正。
 
@@ -190,7 +190,7 @@ if drift:
 | 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[x]` | `[x]` | 017e2c6 | 验收通过（make up/health/migrate×2/test 10 通过/lint/typecheck 全 exit 0；smartcn 中文分词可用；对象存储按 ADR-0002 更换为 RustFS 1.0.6）；限制项：CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标；镜像经 daocloud 加速源拉取，postgres 因镜像源 blob 超时由 16.4 改固定为 16.9-alpine |
 | 2 | IdP、租户、ACL 与 PDP | 1 | `[x]` | `[x]` | 6a84683 | 验收通过（make up 五服务全 healthy；make test-security 10/10；make test-acl-matrix 14/14；回归 make test 29/29、lint/typecheck exit 0；migrate 复跑「无待执行迁移」）；限制项：Keycloak 镜像 quay.io CDN 超时，经人工提供的代理域名拉取后重 tag（digest 一致：5b0b5e6bc3b9）；realm 文件变更需 force-recreate 重放导入（restart 为 IGNORE_EXISTING）；修复 Step 1 骨架隐患（Fastify errorHandler 须在路由插件注册前挂载）；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
 | 3 | 上传、隔离扫描与可靠任务队列 | 2 | `[x]` | `[x]` | 29c62da | 验收通过（make up 六服务 healthy 含 clamd PING；make test 58/58；make test-security 10/10；make test-upload 22/22：合法 MD/PDF/DOCX→quarantined→扫描→parsing、EICAR→rejected、伪装 MIME/炸弹/穿越/嵌套/加密 zip/伪装 docx 全 400、超限/配额 413、同内容重传幂等、ClamAV 不可用 fail closed 停 scanning、failed→published 被数据库触发器拒绝；回归 test-acl-matrix 14/14、lint/typecheck exit 0；容器端到端冒烟通过）；限制项：ClamAV 官方镜像仅 amd64（arm64 经 Rosetta/QEMU 模拟，引擎不变）；@fastify/multipart 在解析层剥离文件名路径（穿越防线由 fileGuards 单元用例覆盖）；加密 zip/PDF fail closed 拒绝（「待处理队列」属 Step 4+）；文本仅接受 UTF-8（GBK 等遗留编码明确拒绝）；ClamAV 首次启动需 freshclam 下载病毒库（约 2-5 分钟）；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
-| 4 | 混合解析与 DocumentIR | 3 | `[ ]` | `[ ]` | | |
+| 4 | 混合解析与 DocumentIR | 3 | `[x]` | `[ ]` | | 验收通过（make up 七服务 healthy 含 ingestion-worker；make migrate 应用 011、复跑无待执行；make test policy 19 + api 39 全过；make test-parse 56/56：格式矩阵全量 TXT/MD/HTML/JSON/XML/CSV/TSV/DOCX/XLSX/PPTX/PDF 三型/图片 OCR/EML/MSG/ZIP 受控展开，伪装/损坏/嵌套/炸弹/加密全 fail closed，DocumentIR 契约校验 + hash 确定性 + 跨语言版本守卫；make test-quality 18/18：质量门禁三值路由、空文档 failed、低 OCR 置信度 review、真实 PG/S3/clamd 端到端（EICAR-in-zip fail closed、clamd 不可用任务退避、幂等重放、failed→parsing 修复重跑同 hash）；真实链路冒烟：API 上传扫描 PDF/MD → 扫描 clean → worker 解析 → quality_checked（扫描件 OCR 均值置信度 0.927、块带页码/bbox/provenance）；回归 lint/typecheck exit 0）；限制项：python:3.12-slim 基础镜像本地为 amd64（Rosetta 运行，引擎逻辑不变）；Docker 构建换 USTC(apt)/阿里云(pypi) 镜像源（官方源在本网络不可达）；视觉复核 VLM 凭据未提供 → 适配器在位、低置信度阻断进复核（不伪造）；msg fixture 取自 msg-extractor 官方样例库；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
 | 5 | 切块、索引代际与可见性发布 | 4 | `[ ]` | `[ ]` | | |
 | 6 | 混合检索、重排、证据与引用 API | 5 | `[ ]` | `[ ]` | | |
 | 7 | 完整可用 Web UI 与管理页（ADR-0003） | 6 | `[ ]` | `[ ]` | | |
@@ -554,7 +554,7 @@ make test-upload
 
 ## Step 4：混合解析与 DocumentIR
 
-**状态**：`[ ]` 未开始  
+**状态**：`[x]` AI 自验收通过，待人工签收  
 **依赖**：Step 3 已人工签收  
 **目标**：把至少 PDF、DOCX、Markdown/TXT 变成带结构、页码、坐标和质量信息的统一文档表示。
 

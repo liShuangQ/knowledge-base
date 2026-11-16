@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policy>
+  <meta>
+    <version>2026-11</version>
+    <owner>财务部</owner>
+  </meta>
+  <rules>
+    <rule id="r1">
+      <name>住宿上限</name>
+      <limit currency="CNY">500</limit>
+    </rule>
+    <rule id="r2">
+      <name>交通上限</name>
+      <limit currency="CNY">200</limit>
+    </rule>
+  </rules>
+</policy>

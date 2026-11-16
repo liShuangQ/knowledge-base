@@ -3,3 +3,7 @@ docs/
 pnpm-lock.yaml
 **/dist/
 **/node_modules/
+
+# Step 4：Python Worker 本地虚拟环境与 golden fixtures（二进制不入格式化）
+**/.venv/
+tests/fixtures/golden/

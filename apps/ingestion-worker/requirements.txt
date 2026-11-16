@@ -1,0 +1,17 @@
+# Step 4 解析 Worker 依赖（全部精确锁定；解析器/OCR 版本属于引擎指纹，
+# 任何升级 = 解析语义变更，必须递增 PARSE_PIPELINE_VERSION 并新建解析任务键）
+psycopg[binary]==3.2.3
+boto3==1.35.36
+PyMuPDF==1.24.14
+python-docx==1.1.2
+openpyxl==3.1.5
+python-pptx==1.0.2
+beautifulsoup4==4.12.3
+lxml==5.3.0
+markdown-it-py==3.0.0
+extract-msg==0.52.0
+Pillow==11.0.0
+pytesseract==0.3.13
+jsonschema==4.23.0
+# 测试
+pytest==8.3.3

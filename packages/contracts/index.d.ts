@@ -42,6 +42,9 @@ export declare const SCAN_VERDICTS: readonly [
 ];
 export type ScanVerdict = (typeof SCAN_VERDICTS)[number];
 
+/** 解析管线版本（Step 4；与 kb_worker.pipeline_version 保持一致，pytest 守卫） */
+export declare const PARSE_PIPELINE_VERSION: string;
+
 export interface HealthzResponse {
   status: "ok";
   service: "api";

@@ -1,17 +1,17 @@
-# 企业级知识库 Makefile —— Step 3：上传 / 隔离扫描 / 可靠任务队列
+# 企业级知识库 Makefile —— Step 4：混合解析与 DocumentIR
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality lint typecheck fmt
 
 help: ## 显示可用目标
-	@echo "企业级知识库（Step 3：上传 / 隔离扫描 / 可靠任务队列）"
+	@echo "企业级知识库（Step 4：混合解析与 DocumentIR）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
-up: ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/API（含数据卷）
+up: ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/解析Worker/API（含数据卷）
 	$(COMPOSE) up -d --build
 
 down: ## 停止并移除容器（保留数据卷；清空数据用 docker compose down -v）
@@ -29,10 +29,10 @@ health: ## 等待并检查 PG/OpenSearch(smartcn)/RustFS/Keycloak/ClamAV/API 健
 migrate: ## 执行数据库迁移（幂等，重复执行返回 无待执行迁移）
 	pnpm --filter @kb/api run migrate
 
-test: ## 全部回归测试（需先 make up；测试期间暂停 api 容器 runner 保证队列断言确定性）
-	$(COMPOSE) stop api >/dev/null 2>&1 || true; \
+test: ## 全部回归测试（需先 make up；测试期间暂停 api/worker 容器保证队列断言确定性）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm -r run test; rc=$$?; \
-	$(COMPOSE) start api >/dev/null 2>&1 || true; exit $$rc
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-security: ## Step 2：认证与主体边界测试（401/伪造头/角色边界；需先 make up）
 	pnpm --filter @kb/api run test:security
@@ -41,9 +41,19 @@ test-acl-matrix: ## Step 2：ACL 策略矩阵测试（跨租户/deny优先/组�
 	pnpm --filter @kb/api run test:acl-matrix
 
 test-upload: ## Step 3：上传/隔离扫描/任务队列测试（真实 ClamAV+RustFS；需先 make up）
-	$(COMPOSE) stop api >/dev/null 2>&1 || true; \
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run test:upload; rc=$$?; \
-	$(COMPOSE) start api >/dev/null 2>&1 || true; exit $$rc
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-parse: ## Step 4：解析回归（容器内 pytest：全格式解析器/契约校验/IR 确定性；需先 make up）
+	$(COMPOSE) run --rm ingestion-worker python -m pytest \
+	  tests/test_detect.py tests/test_parsers_textlike.py tests/test_parsers_office.py \
+	  tests/test_parsers_pdf_image.py tests/test_parsers_email_zip.py \
+	  tests/test_ir_determinism.py tests/test_pipeline_contract.py -q
+
+test-quality: ## Step 4：质量门禁与 Worker 端到端（真实 PG/S3/clamd；需先 make up + make migrate）
+	$(COMPOSE) run --rm ingestion-worker python -m pytest \
+	  tests/test_quality_gates.py tests/test_worker_e2e.py -q
 
 lint: ## ESLint + Prettier 检查
 	pnpm run lint

@@ -1,0 +1,32 @@
+From: finance@example-corp.com
+To: staff@example-corp.com
+Subject: 11 =?utf-8?b?5pyI5beu5peF5oql6ZSA5oiq5q2i6YCa55+l?=
+Date: Mon, 02 Nov 2026 09:30:00 +0800
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============6552809964146453885=="
+
+--===============6552809964146453885==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+各位同事：
+11 月差旅报销请于 11 月 25 日前提交。
+逾期转入下月处理。
+
+--===============6552809964146453885==
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="notice.txt"
+MIME-Version: 1.0
+
+5L2P5a6/5qCH5YeG6KGoLnhsc3ggcGxhY2Vob2xkZXI=
+
+--===============6552809964146453885==
+Content-Type: text/markdown
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="attachment.md"
+MIME-Version: 1.0
+
+IyDpmYTku7bor7TmmI4KCuaKpemUgOWNleaooeadv+ingemZhOS7tuOAggo=
+
+--===============6552809964146453885==--

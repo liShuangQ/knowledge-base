@@ -149,6 +149,45 @@ services:
       retries: 40
       start_period: 60s
 
+  # Step 4：Python 解析 Worker —— 消费 parse_version 任务，产出 DocumentIR v1。
+  # 与 TS 执行器共用 job 表（FOR UPDATE SKIP LOCKED + job_type 分工互不争抢）。
+  # OCR = tesseract 真实引擎（eng+chi_sim）；视觉复核适配器无凭据时阻断低置信度发布。
+  ingestion-worker:
+    build:
+      context: ../..
+      dockerfile: apps/ingestion-worker/Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-kb}:${POSTGRES_PASSWORD:-kb-local-dev}@postgres:5432/${POSTGRES_DB:-knowledge_base}
+      S3_ENDPOINT: http://rustfs:9000
+      S3_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-kb-rustfs}
+      S3_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-kb-local-dev-rustfs}
+      S3_BUCKET: ${S3_BUCKET:-kb-raw}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      OCR_ENGINE: tesseract
+      OCR_LANGUAGES: ${OCR_LANGUAGES:-chi_sim+eng}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      clamav:
+        condition: service_started
+    restart: unless-stopped
+    healthcheck:
+      # 无 HTTP 端点：以「能连通数据库」作为存活信号（真实 liveness）
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os,psycopg; psycopg.connect(os.environ['DATABASE_URL']).close()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
   api:
     build:
       context: ../..

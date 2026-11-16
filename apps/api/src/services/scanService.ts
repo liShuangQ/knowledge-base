@@ -11,9 +11,12 @@ import {
   type ClamdConfig,
 } from "../lib/clamd.js";
 import type { S3ObjectStore } from "../lib/objectStore.js";
-import { insertOutboxEvent } from "../lib/queue.js";
+import { enqueueJob, insertOutboxEvent } from "../lib/queue.js";
 import type { JobRecord } from "../lib/queue.js";
-import type { DocumentVersionStatus } from "@kb/contracts";
+import {
+  PARSE_PIPELINE_VERSION,
+  type DocumentVersionStatus,
+} from "@kb/contracts";
 
 export interface ScanDeps {
   pool: Pool;
@@ -142,6 +145,15 @@ export async function runScanJob(
          WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3`,
         [tenant_id, doc_id, version_id],
       );
+      // Step 4：扫描通过即调度解析（同事务入队 = 事务型任务写入）。
+      // 幂等键含解析管线版本：解析器语义变更后旧键不复用，重跑会生成新任务。
+      await enqueueJob(tx2, {
+        tenant_id,
+        job_type: "parse_version",
+        idempotency_key: `parse:${doc_id}:${version_id}:${PARSE_PIPELINE_VERSION}`,
+        priority: 4,
+        payload: { tenant_id, doc_id, version_id },
+      });
       await insertOutboxEvent(tx2, {
         event_type: "version.scan_clean",
         tenant_id,

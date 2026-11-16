@@ -4,7 +4,11 @@ node_modules
 .git
 doc
 docs
-tests
+# tests 默认排除；Step 4 起放行 golden fixtures（worker 镜像内跑 pytest 回归）
+tests/*
+!tests/fixtures
+tests/fixtures/*
+!tests/fixtures/golden
 infra
 scripts
 .env

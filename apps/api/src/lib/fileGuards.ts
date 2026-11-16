@@ -25,7 +25,7 @@ export class FileGuardError extends Error {
   }
 }
 
-export type MagicFamily = "text" | "pdf" | "zip" | "image";
+export type MagicFamily = "text" | "pdf" | "zip" | "image" | "ole";
 
 /** 扩展名 → 期望的 magic 家族（设计 §4.1 摄入矩阵，音视频除外——Step 4 起解析） */
 const EXTENSION_FAMILY: Readonly<Record<string, MagicFamily>> = {
@@ -49,6 +49,8 @@ const EXTENSION_FAMILY: Readonly<Record<string, MagicFamily>> = {
   webp: "image",
   tif: "image",
   tiff: "image",
+  // Step 4：Outlook MSG（OLE2 复合文档；解析走 extract-msg，附件血缘）
+  msg: "ole",
 };
 
 /** OOXML 格式要求中央目录含 [Content_Types].xml（防把任意 zip 伪装成 docx） */
@@ -138,6 +140,15 @@ export function detectMagicFamily(bytes: Buffer): MagicFamily {
   if (bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) {
     return "zip";
   }
+  // OLE2 复合文档（MSG；旧 Office 二进制同 magic，但白名单只放行 .msg）
+  if (
+    bytes.length >= 8 &&
+    bytes
+      .subarray(0, 8)
+      .equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
+  ) {
+    return "ole";
+  }
   for (const m of IMAGE_MAGICS) {
     if (bytes.subarray(0, m.head.length).equals(m.head)) return "image";
   }
@@ -205,6 +216,12 @@ export function mimeFamily(declared: string): MagicFamily {
   }
   if (ooxml.has(mime)) return "zip";
   if (imagy.has(mime)) return "image";
+  if (
+    mime === "application/vnd.ms-outlook" ||
+    mime === "application/x-ole-storage"
+  ) {
+    return "ole";
+  }
   throw new FileGuardError(
     "mime_not_allowed",
     `声明的 MIME 类型不在允许清单: ${trunc(declared)}`,

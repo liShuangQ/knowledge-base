@@ -127,6 +127,10 @@ export interface VersionView {
   scan_engine: string | null;
   scan_verdict: string;
   scan_detail: string | null;
+  parser_name: string | null;
+  parser_version: string | null;
+  ir_hash: string | null;
+  parse_error: string | null;
   effective_from: string | null;
   effective_to: string | null;
   recorded_at: string;
@@ -147,6 +151,10 @@ interface VersionRow {
   scan_engine: string | null;
   scan_verdict: string;
   scan_detail: string | null;
+  parser_name: string | null;
+  parser_version: string | null;
+  ir_hash: string | null;
+  parse_error: string | null;
   effective_from: Date | null;
   effective_to: Date | null;
   recorded_at: Date;
@@ -156,7 +164,8 @@ interface VersionRow {
 
 const VERSION_COLS = `version_id, status, content_hash, original_filename, size_bytes,
   declared_mime, detected_family, extension, uploaded_by, scan_engine, scan_verdict,
-  scan_detail, effective_from, effective_to, recorded_at, retired_at,
+  scan_detail, parser_name, parser_version, ir_hash, parse_error,
+  effective_from, effective_to, recorded_at, retired_at,
   supersedes_version_id`;
 
 function mapVersion(r: VersionRow): VersionView {
@@ -175,6 +184,10 @@ function mapVersion(r: VersionRow): VersionView {
     scan_engine: r.scan_engine,
     scan_verdict: r.scan_verdict,
     scan_detail: r.scan_detail,
+    parser_name: r.parser_name,
+    parser_version: r.parser_version,
+    ir_hash: r.ir_hash,
+    parse_error: r.parse_error,
     effective_from: r.effective_from
       ? new Date(r.effective_from).toISOString()
       : null,
@@ -451,4 +464,172 @@ export async function setQuota(
   }
   const info = await getQuota(pool, tenantId);
   return info!;
+}
+
+// ---- Step 4：质量复核队列（低置信度/关键对象待人工复核；kb-admin 裁决） ----
+
+export type QualityReviewStatus = "pending" | "approved" | "rejected";
+
+export interface QualityReviewItemView {
+  id: number;
+  doc_id: string;
+  version_id: string;
+  reasons: { code: string; detail?: string; block_id?: string }[];
+  metrics: Record<string, number>;
+  status: QualityReviewStatus;
+  note: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+interface ReviewRow {
+  id: number;
+  doc_id: string;
+  version_id: string;
+  reasons: unknown;
+  metrics: unknown;
+  status: QualityReviewStatus;
+  note: string | null;
+  decided_by: string | null;
+  decided_at: Date | null;
+  created_at: Date;
+}
+
+export async function listQualityReviewItems(
+  pool: Pool,
+  tenantId: string,
+  opts: { status?: QualityReviewStatus; limit?: number } = {},
+): Promise<QualityReviewItemView[]> {
+  const { rows } = await pool.query<ReviewRow>(
+    `SELECT id, doc_id, version_id, reasons, metrics, status, note,
+            decided_by, decided_at, created_at
+     FROM quality_review_item
+     WHERE tenant_id = $1 AND status = COALESCE($2, status)
+     ORDER BY created_at ASC
+     LIMIT $3`,
+    [tenantId, opts.status ?? null, Math.min(opts.limit ?? 100, MAX_PAGE_SIZE)],
+  );
+  return rows.map(mapReviewRow);
+}
+
+function mapReviewRow(r: ReviewRow): QualityReviewItemView {
+  return {
+    id: r.id,
+    doc_id: r.doc_id,
+    version_id: r.version_id,
+    reasons: (r.reasons as QualityReviewItemView["reasons"]) ?? [],
+    metrics: (r.metrics as Record<string, number>) ?? {},
+    status: r.status,
+    note: r.note,
+    decided_by: r.decided_by,
+    decided_at: r.decided_at ? new Date(r.decided_at).toISOString() : null,
+    created_at: new Date(r.created_at).toISOString(),
+  };
+}
+
+/**
+ * 复核裁决：approve → quality_review 变 quality_checked（允许进入索引）；
+ * reject → failed（无法可靠解析，fail closed）。同一事务内完成版本推进、
+ * 条目落账与 outbox 事件；非法状态由状态机校验与数据库触发器双重拒绝。
+ */
+export async function decideQualityReview(
+  pool: Pool,
+  input: {
+    tenantId: string;
+    itemId: number;
+    decision: "approve" | "reject";
+    note?: string;
+    decidedBy: string;
+  },
+): Promise<QualityReviewItemView> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const item = (
+      await client.query<ReviewRow & { version_status: DocumentVersionStatus }>(
+        `SELECT r.id, r.doc_id, r.version_id, r.reasons, r.metrics, r.status,
+                r.note, r.decided_by, r.decided_at, r.created_at,
+                v.status AS version_status
+         FROM quality_review_item r
+         JOIN source_version v
+           ON v.tenant_id = r.tenant_id AND v.doc_id = r.doc_id
+          AND v.version_id = r.version_id
+         WHERE r.tenant_id = $1 AND r.id = $2
+         FOR UPDATE OF r, v`,
+        [input.tenantId, input.itemId],
+      )
+    ).rows[0];
+    if (!item) {
+      throw new GovernanceValidationError("复核条目不存在");
+    }
+    if (item.status !== "pending") {
+      throw new GovernanceValidationError(
+        `复核条目已裁决（${item.status}），不得重复裁决`,
+      );
+    }
+    if (item.version_status !== "quality_review") {
+      throw new GovernanceValidationError(
+        `版本当前状态 ${item.version_status} 不在 quality_review，不能裁决`,
+      );
+    }
+    const target: DocumentVersionStatus =
+      input.decision === "approve" ? "quality_checked" : "failed";
+    await client.query(
+      `UPDATE source_version
+       SET status = $4,
+           parse_error = CASE WHEN $4 = 'failed'
+                              THEN COALESCE(parse_error, '') ||
+                                   '复核驳回: ' || COALESCE($5, '低置信度内容人工驳回')
+                              ELSE parse_error END,
+           updated_at = now()
+       WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3`,
+      [
+        input.tenantId,
+        item.doc_id,
+        item.version_id,
+        target,
+        input.note ?? null,
+      ],
+    );
+    const updated = (
+      await client.query<ReviewRow>(
+        `UPDATE quality_review_item
+         SET status = $2, note = COALESCE($3, note), decided_by = $4,
+             decided_at = now()
+         WHERE tenant_id = $1 AND id = $5
+         RETURNING id, doc_id, version_id, reasons, metrics, status, note,
+                   decided_by, decided_at, created_at`,
+        [
+          input.tenantId,
+          input.decision === "approve" ? "approved" : "rejected",
+          input.note ?? null,
+          input.decidedBy,
+          input.itemId,
+        ],
+      )
+    ).rows[0]!;
+    await client.query(
+      `INSERT INTO outbox (event_id, tenant_id, event_type, aggregate_type, aggregate_id, payload, priority)
+       VALUES (gen_random_uuid()::text, $1, 'version.quality_review_decided',
+               'source_version', $2, $3::jsonb, 3)`,
+      [
+        input.tenantId,
+        `${item.doc_id}/${item.version_id}`,
+        JSON.stringify({
+          doc_id: item.doc_id,
+          version_id: item.version_id,
+          decision: input.decision,
+          item_id: input.itemId,
+        }),
+      ],
+    );
+    await client.query("COMMIT");
+    return mapReviewRow(updated);
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }

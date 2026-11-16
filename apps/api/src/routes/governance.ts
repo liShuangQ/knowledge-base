@@ -16,10 +16,13 @@ import { JOB_STATUSES } from "@kb/contracts";
 import { AuthError } from "../plugins/auth.js";
 import {
   AUTHORITY_LEVELS,
+  decideQualityReview,
   getQuota,
   GovernanceValidationError,
+  listQualityReviewItems,
   setQuota,
   updateGovernance,
+  type QualityReviewStatus,
 } from "../services/governanceService.js";
 import { listJobs, listOutbox, requeueDeadJob } from "../lib/queue.js";
 
@@ -307,6 +310,79 @@ export const governanceRoutes: FastifyPluginAsync<
         })),
         request_id: req.id,
       };
+    },
+  );
+
+  // ---- Step 4：质量复核队列（kb-admin） ----
+
+  app.get<{
+    Querystring: { status?: QualityReviewStatus; limit?: number };
+  }>(
+    "/admin/quality-review",
+    {
+      ...guard,
+      schema: {
+        description:
+          "质量复核队列（默认 pending）：低置信度/关键对象待人工复核的版本",
+        querystring: {
+          type: "object",
+          properties: {
+            status: {
+              type: "string",
+              enum: ["pending", "approved", "rejected"],
+            },
+            limit: { type: "integer", minimum: 1, maximum: 200 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const items = await listQualityReviewItems(pool, principal.tenant_id, {
+        status: req.query.status,
+        limit: req.query.limit,
+      });
+      return { items, request_id: req.id };
+    },
+  );
+
+  app.post<{
+    Params: { id: string };
+    Body: { decision: "approve" | "reject"; note?: string };
+  }>(
+    "/admin/quality-review/:id/decision",
+    {
+      ...guard,
+      schema: {
+        description:
+          "复核裁决：approve → quality_checked（放行索引）；reject → failed（fail closed）",
+        params: {
+          type: "object",
+          required: ["id"],
+          properties: { id: { type: "string", pattern: "^[0-9]+$" } },
+        },
+        body: {
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: { type: "string", enum: ["approve", "reject"] },
+            note: { type: "string", maxLength: 1000 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const item = await decideQualityReview(pool, {
+        tenantId: principal.tenant_id,
+        itemId: Number(req.params.id),
+        decision: req.body.decision,
+        note: req.body.note,
+        decidedBy: principal.principal_id,
+      });
+      return { item, request_id: req.id };
     },
   );
 };
