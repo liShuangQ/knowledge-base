@@ -270,4 +270,15 @@ export class PgPolicyStore {
     );
     return r.rowCount ?? 0;
   }
+
+  /** 租户级代际提升：ACL/治理策略变化后使该租户全部主体缓存失效（Step 3） */
+  async bumpTenantAuthzGeneration(tenantId: string): Promise<number> {
+    const r = await this.pool.query(
+      `UPDATE principal_authz_state
+       SET authz_generation = authz_generation + 1, last_seen_at = now()
+       WHERE tenant_id = $1`,
+      [tenantId],
+    );
+    return r.rowCount ?? 0;
+  }
 }

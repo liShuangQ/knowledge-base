@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Knowledge API：健康检查 / 认证与 PrincipalContext / ACL-PDP 管理与访问检查",
+  "description": "Knowledge API：健康/认证/ACL-PDP + 上传/隔离扫描/任务队列/文档治理",
   "main": "dist/server.js",
   "files": [
     "dist"
@@ -11,15 +11,18 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "pnpm --filter @kb/policy run build && tsc --noEmit -p tsconfig.test.json",
-    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts'",
+    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/upload.test.ts'",
     "test:security": "pnpm --filter @kb/policy run build && vitest run test/security.test.ts",
     "test:acl-matrix": "pnpm --filter @kb/policy run build && vitest run test/acl-matrix.test.ts",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "migrate": "tsx src/scripts/migrate.ts",
-    "health": "tsx src/scripts/health.ts"
+    "health": "tsx src/scripts/health.ts",
+    "test:upload": "pnpm --filter @kb/policy run build && vitest run test/upload.test.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3",
+    "@fastify/multipart": "^8",
     "@fastify/swagger": "^8.15.0",
     "@kb/contracts": "workspace:*",
     "@kb/policy": "workspace:*",

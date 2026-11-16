@@ -18,8 +18,13 @@ declare module "fastify" {
 
 export class AuthError extends Error {
   constructor(
-    public readonly statusCode: 400 | 401 | 403,
-    public readonly code: "invalid_request" | "unauthorized" | "forbidden",
+    public readonly statusCode: 400 | 401 | 403 | 404 | 409 | 413,
+    public readonly code:
+      | "invalid_request"
+      | "unauthorized"
+      | "forbidden"
+      | "not_found"
+      | "conflict",
     message: string,
   ) {
     super(message);

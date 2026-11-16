@@ -79,6 +79,26 @@ export function checkKeycloak(discoveryUrl: string): Promise<CheckResult> {
   return checkHttp("keycloak", discoveryUrl);
 }
 
+/** ClamAV 健康检查：clamd PING/PONG（Step 3 起上传路径硬依赖，fail closed） */
+export function checkClamav(host: string, port: number): Promise<CheckResult> {
+  return timed(
+    "clamav",
+    async () => {
+      const { clamdPing } = await import("./clamd.js");
+      await clamdPing({ host, port, timeoutMs: 5000 });
+    },
+    6000,
+  );
+}
+
+/** 从环境推导 clamd 地址（容器内注入 CLAMAV_HOST；本地直跑走 .env，默认本机） */
+export function clamavAddressFromEnv(): { host: string; port: number } {
+  return {
+    host: process.env["CLAMAV_HOST"] ?? "localhost",
+    port: Number(process.env["CLAMAV_PORT"] ?? "3310"),
+  };
+}
+
 /** 从环境推导 Keycloak 发现端点（容器内注入 KEYCLOAK_DISCOVERY_URL，本地走 KEYCLOAK_URL） */
 export function keycloakDiscoveryUrlFromEnv(): string {
   const realm = process.env["KEYCLOAK_REALM"] ?? "kb-local";

@@ -1,0 +1,348 @@
+/**
+ * 文档 API（Step 3）：multipart 上传（门禁+配额+隔离区+入队）、文档/版本查询、
+ * 状态机只读视图。租户固定取自 PrincipalContext；普通用户列表逐文档过 PDP；
+ * 上传内容只进隔离区，绝不直接进入解析或浏览器预览。
+ */
+import type { FastifyPluginAsync } from "fastify";
+import { decide } from "@kb/policy";
+import type { PgPolicyStore, PrincipalContext } from "@kb/policy";
+import type { Pool } from "pg";
+import { AuthError } from "../plugins/auth.js";
+import {
+  FileGuardError,
+  uploadLimitsFromEnv,
+  type UploadLimits,
+} from "../lib/fileGuards.js";
+import type { S3ObjectStore } from "../lib/objectStore.js";
+import type { ClamdConfig } from "../lib/clamd.js";
+import {
+  ingestUpload,
+  QuotaExceededError,
+  UploadConflictError,
+} from "../services/uploadService.js";
+import {
+  documentExists,
+  getDocument,
+  getVersion,
+  listDocuments,
+} from "../services/governanceService.js";
+
+export interface DocumentRoutesOptions {
+  store: PgPolicyStore;
+  pool: Pool;
+  objectStore: S3ObjectStore;
+  clamav: ClamdConfig;
+  limits?: UploadLimits;
+}
+
+const docIdParam = {
+  type: "object",
+  required: ["docId"],
+  properties: {
+    docId: { type: "string", minLength: 3, maxLength: 255 },
+  },
+} as const;
+
+function status4xx(err: unknown): never | void {
+  if (err instanceof FileGuardError) {
+    throw new AuthError(
+      400,
+      "invalid_request",
+      `[${err.reason}] ${err.message}`,
+    );
+  }
+  if (err instanceof QuotaExceededError) {
+    throw new AuthError(
+      413,
+      "invalid_request",
+      `[quota_exceeded] ${err.message}`,
+    );
+  }
+  if (err instanceof UploadConflictError) {
+    throw new AuthError(409, "conflict", err.message);
+  }
+}
+
+export const documentsRoutes: FastifyPluginAsync<
+  DocumentRoutesOptions
+> = async (app, opts) => {
+  const { store, pool, objectStore } = opts;
+  const limits = opts.limits ?? uploadLimitsFromEnv();
+  const deps = { pool, objectStore, limits };
+
+  /** PDP 逐文档裁决（deny 一律 404 化，不泄露存在性） */
+  const requireDocVisible = async (
+    principal: PrincipalContext,
+    docId: string,
+  ): Promise<void> => {
+    const facts = await store.resourceFacts(principal.tenant_id, docId);
+    const d = decide(
+      principal,
+      { tenant_id: principal.tenant_id, doc_id: docId },
+      facts,
+    );
+    if (d.decision === "deny") {
+      throw new AuthError(404, "not_found", "文档不存在");
+    }
+  };
+
+  app.post(
+    "/documents",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "上传文档（multipart/form-data：file 必填、doc_id 可选）。文件先进隔离区，扫描通过才可能进入解析；同内容重传幂等返回既有版本",
+        response: {
+          201: {
+            type: "object",
+            required: [
+              "tenant_id",
+              "doc_id",
+              "version_id",
+              "status",
+              "duplicate",
+            ],
+            properties: {
+              tenant_id: { type: "string" },
+              doc_id: { type: "string" },
+              version_id: { type: "string" },
+              content_hash: { type: "string" },
+              status: { type: "string" },
+              duplicate: { type: "boolean" },
+              job_id: { type: "integer" },
+              request_id: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const principal = req.principal!;
+      let file: { buffer: Buffer; filename: string; mime: string } | undefined;
+      let docId: string | undefined;
+      try {
+        const parts = req.parts({
+          limits: {
+            fileSize: limits.maxUploadBytes,
+            files: 1,
+            fields: 5,
+            fieldSize: 1024,
+          },
+        });
+        for await (const part of parts) {
+          if (part.type === "field") {
+            if (part.fieldname === "doc_id" && typeof part.value === "string") {
+              docId = part.value;
+              // 对既有文档追加版本前先过 PDP（上传者不可见即 404，fail closed）
+              if (await documentExists(pool, principal.tenant_id, docId)) {
+                await requireDocVisible(principal, docId);
+              }
+            }
+          } else {
+            if (file) {
+              throw new AuthError(400, "invalid_request", "仅允许上传一个文件");
+            }
+            const buffer = await part.toBuffer();
+            if (buffer.length === 0) {
+              throw new AuthError(400, "invalid_request", "文件为空");
+            }
+            file = {
+              buffer,
+              filename: part.filename ?? "unnamed",
+              mime: part.mimetype ?? "application/octet-stream",
+            };
+          }
+        }
+        if (!file) {
+          throw new AuthError(
+            400,
+            "invalid_request",
+            "缺少 multipart file 字段",
+          );
+        }
+      } catch (err) {
+        if (err instanceof AuthError) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/file size limit|too large/i.test(msg)) {
+          throw new AuthError(
+            413,
+            "invalid_request",
+            `[quota_exceeded] ${msg}`,
+          );
+        }
+        throw new AuthError(
+          400,
+          "invalid_request",
+          `multipart 解析失败: ${msg}`,
+        );
+      }
+      try {
+        const result = await ingestUpload(deps, principal, {
+          filename: file.filename,
+          declaredMime: file.mime,
+          bytes: file.buffer,
+          docId,
+        });
+        reply.code(201);
+        return { ...result, request_id: req.id };
+      } catch (err) {
+        status4xx(err);
+        throw err;
+      }
+    },
+  );
+
+  app.get<{
+    Querystring: {
+      status?: string;
+      domain?: string;
+      limit?: number;
+      offset?: number;
+    };
+  }>(
+    "/documents",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "文档列表（本租户）。kb-admin 全量；普通用户逐文档过 PDP，deny 的文档不进入结果",
+        querystring: {
+          type: "object",
+          properties: {
+            status: { type: "string", maxLength: 32 },
+            domain: { type: "string", maxLength: 255 },
+            limit: { type: "integer", minimum: 1, maximum: 200 },
+            offset: { type: "integer", minimum: 0 },
+          },
+          additionalProperties: false,
+        },
+        response: {
+          200: {
+            type: "object",
+            required: ["items", "total"],
+            properties: {
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["doc_id", "version_count", "updated_at"],
+                  properties: {
+                    doc_id: { type: "string" },
+                    domain: { type: ["string", "null"] },
+                    authority_level: { type: "string" },
+                    owner: { type: ["string", "null"] },
+                    version_count: { type: "integer" },
+                    latest_version_id: { type: ["string", "null"] },
+                    latest_status: { type: ["string", "null"] },
+                    updated_at: { type: "string" },
+                  },
+                },
+              },
+              total: { type: "integer" },
+              request_id: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const fetchLimit = principal.roles.includes("kb-admin")
+        ? (req.query.limit ?? 20)
+        : 200; // 普通用户先取大候选集再 PDP 过滤，回填 limit
+      const [items] = await listDocuments(pool, principal.tenant_id, {
+        status: req.query.status,
+        domain: req.query.domain,
+        limit: fetchLimit,
+        offset: principal.roles.includes("kb-admin") ? req.query.offset : 0,
+      });
+      if (principal.roles.includes("kb-admin")) {
+        const [, total] = await listDocuments(pool, principal.tenant_id, {
+          status: req.query.status,
+          domain: req.query.domain,
+          limit: 1,
+        });
+        return { items, total, request_id: req.id };
+      }
+      const facts = await store.resourceFactsBatch(
+        principal.tenant_id,
+        items.map((i) => i.doc_id),
+      );
+      const visible = items.filter((i) => {
+        const d = decide(
+          principal,
+          { tenant_id: principal.tenant_id, doc_id: i.doc_id },
+          facts.get(i.doc_id) ?? {
+            exists: true,
+            tenant_active: true,
+            rules: [],
+          },
+        );
+        return d.decision === "allow";
+      });
+      const limited = visible.slice(
+        req.query.offset ?? 0,
+        (req.query.offset ?? 0) + (req.query.limit ?? 20),
+      );
+      return { items: limited, total: visible.length, request_id: req.id };
+    },
+  );
+
+  app.get<{ Params: { docId: string } }>(
+    "/documents/:docId",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "文档详情：治理字段、版本列表（含扫描裁决与状态机视图）、可见性栅栏摘要",
+        params: docIdParam,
+      },
+    },
+    async (req, reply) => {
+      const principal = req.principal!;
+      const { docId } = req.params;
+      await requireDocVisible(principal, docId);
+      const detail = await getDocument(pool, principal.tenant_id, docId);
+      if (!detail) {
+        throw new AuthError(404, "not_found", "文档不存在");
+      }
+      reply.header("cache-control", "no-store");
+      return { ...detail, request_id: req.id };
+    },
+  );
+
+  app.get<{ Params: { docId: string; versionId: string } }>(
+    "/documents/:docId/versions/:versionId",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "版本状态视图：当前状态、合法后继状态、扫描信息、血缘与时间窗",
+        params: {
+          type: "object",
+          required: ["docId", "versionId"],
+          properties: {
+            docId: { type: "string", minLength: 3, maxLength: 255 },
+            versionId: { type: "string", minLength: 3, maxLength: 255 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const { docId, versionId } = req.params;
+      await requireDocVisible(principal, docId);
+      const version = await getVersion(
+        pool,
+        principal.tenant_id,
+        docId,
+        versionId,
+      );
+      if (!version) {
+        throw new AuthError(404, "not_found", "版本不存在");
+      }
+      return { ...version, request_id: req.id };
+    },
+  );
+};

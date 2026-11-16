@@ -5,10 +5,12 @@ import {
   type DependencyHealth,
 } from "@kb/contracts";
 import {
+  checkClamav,
   checkKeycloak,
   checkOpensearch,
   checkPostgres,
   checkRustfs,
+  clamavAddressFromEnv,
   keycloakDiscoveryUrlFromEnv,
   type CheckResult,
 } from "../lib/checks.js";
@@ -32,6 +34,10 @@ function defaultCheckers(): Checkers {
     rustfs: () =>
       checkRustfs(process.env["S3_ENDPOINT"] ?? "http://localhost:9000"),
     keycloak: () => checkKeycloak(keycloakDiscoveryUrlFromEnv()),
+    clamav: () => {
+      const { host, port } = clamavAddressFromEnv();
+      return checkClamav(host, port);
+    },
   };
 }
 

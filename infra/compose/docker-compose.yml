@@ -1,7 +1,8 @@
 name: kb
 
 # Step 1 本地基础设施：PostgreSQL / OpenSearch(含中文分析器) / RustFS(对象存储, ADR-0002) / API
-# Step 2 加入 Keycloak（测试身份 realm 固定导入）。所有镜像 tag 固定；数据持久化到命名卷。
+# Step 2 加入 Keycloak（测试身份 realm 固定导入）；Step 3 加入 ClamAV 隔离扫描。
+# 所有镜像 tag 固定；数据持久化到命名卷。
 
 services:
   postgres:
@@ -128,6 +129,26 @@ services:
       retries: 60
       start_period: 30s
 
+  # Step 3：ClamAV 隔离扫描（真实引擎）。首次启动 freshclam 下载病毒库
+  # （约 2-5 分钟，持久化到命名卷）；clamd 就绪前上传路径 fail closed。
+  # 官方镜像仅发布 amd64：Apple Silicon 经 Rosetta/QEMU 模拟运行（引擎不变）。
+  clamav:
+    image: clamav/clamav:1.4.3
+    platform: linux/amd64
+    environment:
+      CLAMAV_NO_FRESHCLAM: "false"
+      CLAMAV_NO_CLAMD: "false"
+    ports:
+      - "${CLAMAV_PORT:-3310}:3310"
+    volumes:
+      - clamav_sig:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdscan --ping 1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
   api:
     build:
       context: ../..
@@ -137,6 +158,12 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-kb}:${POSTGRES_PASSWORD:-kb-local-dev}@postgres:5432/${POSTGRES_DB:-knowledge_base}
       OPENSEARCH_NODE: http://opensearch:9200
       S3_ENDPOINT: http://rustfs:9000
+      S3_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-kb-rustfs}
+      S3_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-kb-local-dev-rustfs}
+      S3_BUCKET: ${S3_BUCKET:-kb-raw}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      JOB_RUNNER_ENABLED: "true"
       # 签发者按固定 hostname 校验（与测试取 token 的地址一致）；JWKS/发现端点走容器网内地址
       KEYCLOAK_REALM: kb-local
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8081}/realms/kb-local
@@ -153,6 +180,9 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_healthy
+      # 不等待 clamav healthy：病毒库冷启动期间上传 fail closed，clamd 就绪后自动恢复
+      clamav:
+        condition: service_started
     healthcheck:
       test:
         [
@@ -168,3 +198,4 @@ volumes:
   pg_data:
   os_data:
   rustfs_data:
+  clamav_sig:

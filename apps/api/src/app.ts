@@ -1,16 +1,28 @@
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import swagger from "@fastify/swagger";
+import multipart from "@fastify/multipart";
 import { API_VERSION } from "@kb/contracts";
 import { PgPolicyStore } from "@kb/policy";
 import { closePool, getPool } from "./lib/db.js";
 import { loadEnvFile } from "./lib/env.js";
 import { keycloakConfigFromEnv, type KeycloakConfig } from "./lib/keycloak.js";
+import { clamdConfigFromEnv, type ClamdConfig } from "./lib/clamd.js";
+import {
+  S3ObjectStore,
+  objectStoreConfigFromEnv,
+  type ObjectStoreConfig,
+} from "./lib/objectStore.js";
+import { uploadLimitsFromEnv, type UploadLimits } from "./lib/fileGuards.js";
+import { runScanJob, recordScanUnavailable } from "./services/scanService.js";
+import type { RunnerDeps } from "./services/runner.js";
 import { registerAuth } from "./plugins/auth.js";
 import { healthRoutes, type Checkers } from "./routes/health.js";
 import { meRoutes } from "./routes/me.js";
 import { adminRoutes } from "./routes/admin.js";
 import { accessRoutes } from "./routes/access.js";
+import { documentsRoutes } from "./routes/documents.js";
+import { governanceRoutes } from "./routes/governance.js";
 
 export interface BuildAppOptions {
   /** 依赖检查器（测试注入用） */
@@ -19,6 +31,12 @@ export interface BuildAppOptions {
   store?: PgPolicyStore;
   /** Keycloak 验证配置（测试注入用；缺省读环境变量） */
   keycloak?: KeycloakConfig;
+  /** ClamAV/clamd 配置（测试注入用；缺省读环境变量） */
+  clamav?: ClamdConfig;
+  /** 对象存储（测试注入用；缺省按环境变量构造 RustFS S3 客户端） */
+  objectStore?: S3ObjectStore;
+  /** 上传限制（测试注入用；缺省读环境变量） */
+  limits?: UploadLimits;
 }
 
 function errorCodeFor(status: number): string {
@@ -98,7 +116,12 @@ export async function buildApp(
 
   // 本地直跑时从仓库根 .env 补环境变量（容器内已注入、且无 .env 文件，为 no-op）
   loadEnvFile();
-  const store = opts.store ?? new PgPolicyStore(getPool());
+  await app.register(multipart, {
+    // 硬上限在路由内按 UploadLimits 再收紧行为（此处防 multipart 层滥发）
+    limits: { files: 1, fields: 10, fieldSize: 4096 },
+  });
+  const pool = getPool();
+  const store = opts.store ?? new PgPolicyStore(pool);
   if (!opts.store) {
     // 使用默认连接池时随 app 关闭；外部注入的 store 由注入方负责生命周期
     app.addHook("onClose", async () => {
@@ -110,14 +133,57 @@ export async function buildApp(
     keycloak: opts.keycloak ?? keycloakConfigFromEnv(),
   });
 
+  // Step 3 依赖：隔离区对象存储 + ClamAV 扫描 + 任务执行器
+  const objectStoreConfig: ObjectStoreConfig = {
+    ...objectStoreConfigFromEnv(),
+    region: process.env["S3_REGION"] ?? "us-east-1",
+  };
+  const objectStore = opts.objectStore ?? new S3ObjectStore(objectStoreConfig);
+  const clamav = opts.clamav ?? clamdConfigFromEnv();
+  const limits = opts.limits ?? uploadLimitsFromEnv();
+  const scanDeps = { pool, objectStore, clamav };
+  const jobDeps: RunnerDeps = {
+    pool,
+    handlers: {
+      scan_version: (job) => runScanJob(scanDeps, job),
+    },
+    onClamdUnavailable: async (job, err) => {
+      const p = (job.payload ?? {}) as Record<string, string | undefined>;
+      if (p["tenant_id"] && p["doc_id"] && p["version_id"]) {
+        await recordScanUnavailable(scanDeps, {
+          tenant_id: p["tenant_id"],
+          doc_id: p["doc_id"],
+          version_id: p["version_id"],
+          detail: err.message,
+        });
+      }
+    },
+  };
+  app.decorate("jobDeps", jobDeps);
+
   await app.register(healthRoutes, { prefix: "/", checkers: opts.checkers });
   await app.register(meRoutes);
   await app.register(accessRoutes, { store });
   await app.register(adminRoutes, { store });
+  await app.register(documentsRoutes, {
+    store,
+    pool,
+    objectStore,
+    clamav,
+    limits,
+  });
+  await app.register(governanceRoutes, { store, pool });
 
   app.get("/openapi.json", { schema: { hide: true } }, async () =>
     app.swagger(),
   );
 
   return app;
+}
+
+declare module "fastify" {
+  interface FastifyInstance {
+    /** Step 3 任务执行器依赖（server.ts 启动周期执行；测试直接调 runJobBatch） */
+    jobDeps: RunnerDeps;
+  }
 }

@@ -31,10 +31,14 @@ export const JOB_STATUSES = [
   "dead",
 ];
 
-/** 基础设施依赖名（Step 2 起 Keycloak 也是 API 的硬依赖） */
+/** 基础设施依赖名（Step 2 起 Keycloak、Step 3 起 ClamAV 也是 API 的硬依赖） */
 export const DEPENDENCY_NAMES = [
   "postgres",
   "opensearch",
   "rustfs",
   "keycloak",
+  "clamav",
 ];
+
+/** 隔离扫描裁决（source_version.scan_verdict；unavailable 一律 fail closed） */
+export const SCAN_VERDICTS = ["pending", "clean", "infected", "unavailable"];

@@ -29,8 +29,18 @@ export declare const JOB_STATUSES: readonly [
 ];
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
-export type DependencyName = "postgres" | "opensearch" | "rustfs" | "keycloak";
+export type DependencyName =
+  "postgres" | "opensearch" | "rustfs" | "keycloak" | "clamav";
 export declare const DEPENDENCY_NAMES: readonly DependencyName[];
+
+/** 隔离扫描裁决（source_version.scan_verdict；unavailable 一律 fail closed） */
+export declare const SCAN_VERDICTS: readonly [
+  "pending",
+  "clean",
+  "infected",
+  "unavailable",
+];
+export type ScanVerdict = (typeof SCAN_VERDICTS)[number];
 
 export interface HealthzResponse {
   status: "ok";

@@ -1,17 +1,17 @@
-# 企业级知识库 Makefile —— Step 2：IdP / 租户 / ACL / PDP
+# 企业级知识库 Makefile —— Step 3：上传 / 隔离扫描 / 可靠任务队列
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload lint typecheck fmt
 
 help: ## 显示可用目标
-	@echo "企业级知识库（Step 2：IdP / 租户 / ACL / PDP）"
+	@echo "企业级知识库（Step 3：上传 / 隔离扫描 / 可靠任务队列）"
 	@echo
-	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-12s %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
-up: ## 构建并后台启动 PG/OpenSearch/MinIO/API（含数据卷）
+up: ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/API（含数据卷）
 	$(COMPOSE) up -d --build
 
 down: ## 停止并移除容器（保留数据卷；清空数据用 docker compose down -v）
@@ -23,20 +23,27 @@ ps: ## 查看容器状态
 logs: ## 跟随查看全部日志
 	$(COMPOSE) logs -f --tail=100
 
-health: ## 等待并检查 PG/OpenSearch(含中文分析器)/MinIO/API 健康
+health: ## 等待并检查 PG/OpenSearch(smartcn)/RustFS/Keycloak/ClamAV/API 健康
 	pnpm --filter @kb/api run health
 
 migrate: ## 执行数据库迁移（幂等，重复执行返回 无待执行迁移）
 	pnpm --filter @kb/api run migrate
 
-test: ## 全部测试（含集成测试，需要先 make up）
-	pnpm -r run test
+test: ## 全部回归测试（需先 make up；测试期间暂停 api 容器 runner 保证队列断言确定性）
+	$(COMPOSE) stop api >/dev/null 2>&1 || true; \
+	pnpm -r run test; rc=$$?; \
+	$(COMPOSE) start api >/dev/null 2>&1 || true; exit $$rc
 
 test-security: ## Step 2：认证与主体边界测试（401/伪造头/角色边界；需先 make up）
 	pnpm --filter @kb/api run test:security
 
 test-acl-matrix: ## Step 2：ACL 策略矩阵测试（跨租户/deny优先/组继承/fail closed）
 	pnpm --filter @kb/api run test:acl-matrix
+
+test-upload: ## Step 3：上传/隔离扫描/任务队列测试（真实 ClamAV+RustFS；需先 make up）
+	$(COMPOSE) stop api >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:upload; rc=$$?; \
+	$(COMPOSE) start api >/dev/null 2>&1 || true; exit $$rc
 
 lint: ## ESLint + Prettier 检查
 	pnpm run lint

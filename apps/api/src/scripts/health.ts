@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import {
+  checkClamav,
   checkKeycloak,
   checkOpensearch,
   checkPostgres,
@@ -25,6 +26,9 @@ async function probeOnce(): Promise<ServiceResult[]> {
     process.env["S3_ENDPOINT"] ?? "http://localhost:9000",
   );
   const kc = await checkKeycloak(keycloakDiscoveryUrlFromEnv());
+  const avHost = process.env["CLAMAV_HOST"] ?? "localhost";
+  const avPort = Number(process.env["CLAMAV_PORT"] ?? "3310");
+  const av = await checkClamav(avHost, avPort);
 
   const t0 = performance.now();
   let api: ServiceResult;
@@ -71,6 +75,12 @@ async function probeOnce(): Promise<ServiceResult[]> {
       healthy: kc.healthy,
       detail: kc.error ?? "OIDC discovery ok",
       latency_ms: kc.latency_ms,
+    },
+    {
+      name: "clamav",
+      healthy: av.healthy,
+      detail: av.error ?? "clamd PING ok",
+      latency_ms: av.latency_ms,
     },
     api,
   ];
