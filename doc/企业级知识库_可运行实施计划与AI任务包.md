@@ -193,7 +193,7 @@ if drift:
 | 4 | 混合解析与 DocumentIR | 3 | `[ ]` | `[ ]` | | |
 | 5 | 切块、索引代际与可见性发布 | 4 | `[ ]` | `[ ]` | | |
 | 6 | 混合检索、重排、证据与引用 API | 5 | `[ ]` | `[ ]` | | |
-| 7 | 最小可用 Web UI 与管理页 | 6 | `[ ]` | `[ ]` | | |
+| 7 | 完整可用 Web UI 与管理页（ADR-0003） | 6 | `[ ]` | `[ ]` | | |
 | 8 | 权限、安全、删除与撤权加固 | 7 | `[ ]` | `[ ]` | | |
 | 9 | LLM Wiki、claim 权限与失效 | 8 | `[ ]` | `[ ]` | | |
 | 10 | 自研 Harness 与有界 Agentic RAG | 9 | `[ ]` | `[ ]` | | |
@@ -251,7 +251,7 @@ if drift:
 | Monorepo | pnpm workspace | 锁定 Node、pnpm 版本；不在运行时使用 latest |
 | API/检索/Agent | Node.js + TypeScript + Fastify + Zod | Agent harness 必须使用官方 `openai` npm 包 |
 | 解析 Worker | Python + FastAPI/Worker | 复杂格式解析不强行塞进 Node 进程 |
-| Web | Next.js + TypeScript | 最小可用，不做大而全门户 |
+| Web | Next.js + TypeScript | 完整可用（ADR-0003 修订，原「最小可用」），仍不做大而全门户 |
 | 元数据 | PostgreSQL | 来源、版本、ACL、任务、manifest、Wiki、评测 |
 | 检索 | OpenSearch + 中文分析器插件 | BM25、k-NN、前置过滤、索引代际 |
 | 对象存储 | 本地 RustFS（ADR-0002 修订，原 MinIO），生产 S3 兼容 | 不可变原文、页面图、解析产物 |
@@ -307,6 +307,7 @@ knowledge-base/
 |---|---|---|
 | Step 1 | 1A 基础设施与 migration；1B API、契约与 CI | 1A 验收 `make up`/健康检查，1B 验收 API 测试 |
 | Step 4 | 4A PDF/DOCX/Markdown 解析与 DocumentIR；4B OCR、表格、质量门禁与复核 | 4A 不宣称扫描件完成，4B 才验收质量门禁 |
+| Step 7 | 7A 登录/上传/管理基础；7B 问答/证据/反馈/复核与全量 E2E（ADR-0003） | 7A 对应页 E2E 通过后才做 7B |
 | Step 8 | 8A 现有出口授权、撤权、缓存；8B 注入、SSE、日志与应急 runbook | 8A 安全矩阵通过后才做 8B |
 | Step 10 | 10A ModelGateway、工具注册、授权、预算；10B Agent API、SSE、降级、E2E | 10A 单元测试通过后才接路由 |
 | Step 11 | 11A 数据集与 runner；11B 指标、门禁与 CI | 11A 先固定 schema 和快照，11B 不修改金标准 |
@@ -699,30 +700,30 @@ make test-query-security
 
 ---
 
-## Step 7：最小可用 Web UI 与管理页
+## Step 7：完整可用 Web UI 与管理页（ADR-0003）
 
 **状态**：`[ ]` 未开始  
 **依赖**：Step 6 已人工签收  
-**目标**：提供一个可实际演示完整链路的界面，而不是只靠 curl。
+**目标**：交付可日常使用的完整界面（ADR-0003：由「最小可用」升级），覆盖知识库核心流程，而不是只靠 curl。
 
 ### 本步做什么
 
-1. 登录页接到 Keycloak，展示当前用户、租户、组和权限上下文。
-2. 上传页：选择文档、填写业务属性、查看安全扫描/解析/索引状态。
+1. 登录页接到 Keycloak，展示当前用户、租户、组和权限上下文；token 过期/刷新处理与统一 401 引导。
+2. 上传页：选择文档、填写业务属性、查看安全扫描/解析/索引状态（uploaded/scanned/parsing/quality_review/indexed/published/blocked/failed 全状态机可视化）。
 3. 问答页：显示答案、claims、引用、证据面板、版本和限制；证据可打开原文页/块定位。
-4. 管理页：文档列表、解析质量、索引代际、复核队列、删除/撤权入口。
+4. 管理页：文档列表（筛选/搜索/分页）、解析质量、索引代际、复核队列、删除/撤权入口、ACL 管理与 authz_generation 操作入口（复用 Step 2 管理 API，仅 kb-admin 可见）。
 5. 错误态：401/403、解析失败、无证据和冲突必须有明确 UI；本期不实现异步高风险人工问答流程，因此不伪造 `pending_review` 触发源。
 6. 安全渲染：Markdown 禁止脚本、事件处理、未批准远程图片；链接显示目标。
 7. 增加反馈按钮和 `POST /feedback`：只保存租户、principal、query_id、answer_hash、evidence_ids、反馈类型和脱敏问题摘要，默认不保存问题/回答/证据全文。反馈只进入待审核队列，不直接成为评测金标准；evidence 被删除或撤权时，关联反馈按 evidence/version 级联失效，管理页不回显失效内容。
-8. Playwright E2E：登录、上传、轮询状态、查询、打开引用、提交反馈、撤权后不可见。
+8. 体验完成度（ADR-0003 新增）：导航与信息架构完整、加载态/空态/错误态齐备、文案统一，达到可日常使用水平；仍不做大而全门户（无 IM/多语言/主题定制/移动端专项/数据大盘）。
+9. Playwright E2E：登录、上传、轮询状态、查询、打开引用、提交反馈、撤权后不可见（覆盖全部核心页面）。
 
 ### 产物
 
-- Next.js Web
-- 上传、问答、证据、管理页
+- Next.js Web（登录/上传/问答/证据/管理/反馈完整页面）
 - 反馈 API 与待审核队列
 - 安全渲染
-- Playwright E2E
+- Playwright E2E（全流程）
 
 ### 验收
 
@@ -731,16 +732,16 @@ make up
 make test-e2e
 ```
 
-E2E 必须真实使用测试 IdP 和 fixture 文档；不能 mock 掉权限过滤；bob 登录后看不到 alice 的文档；反馈提交成功但默认日志和普通 UI 不显示敏感原文全文；删除/撤权关联 evidence 后，对应反馈不可回显。
+E2E 必须真实使用测试 IdP 和 fixture 文档；不能 mock 掉权限过滤；bob 登录后看不到 alice 的文档；反馈提交成功但默认日志和普通 UI 不显示敏感原文全文；删除/撤权关联 evidence 后，对应反馈不可回显；E2E 用例覆盖登录/上传/问答/证据/管理/反馈全部核心页面（ADR-0003 完整版要求）。
 
 ### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
 
 ```text
 读取设计和计划，只执行 Step 7。Step 6 必须已人工签收。
 
-实现最小 Next.js Web：Keycloak 登录、上传与状态、查询与证据面板、文档管理、解析复核、删除/撤权入口、反馈按钮和 POST /feedback 待审核队列。反馈只存 query_id、answer_hash、evidence_ids、类型和脱敏摘要，不默认存问题/回答/证据全文；evidence 删除或撤权时反馈级联失效。UI 必须真实调用现有 API，不得在前端伪造权限或答案；本期不实现 pending_review 人工问答流程，不要造假触发源。Markdown/HTML 安全渲染，禁止脚本、事件和未批准远程资源。
+按 ADR-0003 实现完整可用 Next.js Web：Keycloak 登录与权限上下文、上传与全状态机可视化、查询与证据面板、文档管理与复核队列、ACL/代际管理入口、删除/撤权入口、反馈按钮和 POST /feedback 待审核队列。反馈只存 query_id、answer_hash、evidence_ids、类型和脱敏摘要，不默认存问题/回答/证据全文；evidence 删除或撤权时反馈级联失效。UI 必须真实调用现有 API，不得在前端伪造权限或答案；本期不实现 pending_review 人工问答流程，不要造假触发源。Markdown/HTML 安全渲染，禁止脚本、事件和未批准远程资源。体验完成度按 ADR-0003：导航/加载态/空态/错误态齐备，可日常使用，但不做大而全门户。
 
-编写并运行 Playwright E2E：alice 可上传查询并打开引用、提交反馈，bob 不可见。运行 make test-e2e 并粘贴输出。更新进度、提交独立 commit；若 UI 只做静态假数据，不得标记完成。
+编写并运行 Playwright E2E 覆盖全部核心页面：alice 可上传查询并打开引用、提交反馈，bob 不可见。运行 make test-e2e 并粘贴输出。更新进度、提交独立 commit；若 UI 只做静态假数据，不得标记完成。
 ```
 
 ---
