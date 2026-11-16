@@ -9,3 +9,7 @@ export * from "./generations.js";
 export * from "./visibility.js";
 export * from "./indexer.js";
 export * from "./reconcile.js";
+export * from "./search.js";
+export * from "./rerank.js";
+export * from "./evidence.js";
+export * from "./verify.js";

@@ -1,0 +1,12 @@
+{"id":"q01","question":"报销单 KB-2026-R7 需要在什么期限内提交","gold_blocks":["blk:eval-travel-p3"],"gold_doc":"doc:eval-travel","annotated_from":"corpus"}
+{"id":"q02","question":"出差住宿一线城市每晚上限是多少钱","gold_blocks":["blk:eval-travel-p1"],"gold_doc":"doc:eval-travel","annotated_from":"corpus"}
+{"id":"q03","question":"住宿费用其他城市的报销上限","gold_blocks":["blk:eval-travel-p1"],"gold_doc":"doc:eval-travel","annotated_from":"corpus"}
+{"id":"q04","question":"入职满五年年假有多少天","gold_blocks":["blk:eval-leave-p1"],"gold_doc":"doc:eval-leave","annotated_from":"corpus"}
+{"id":"q05","question":"病假超过几天需要人力资源部审批","gold_blocks":["blk:eval-leave-p2"],"gold_doc":"doc:eval-leave","annotated_from":"corpus"}
+{"id":"q06","question":"设备 KB-X100 的保养周期是多久","gold_blocks":["blk:eval-device-p1"],"gold_doc":"doc:eval-device","annotated_from":"corpus"}
+{"id":"q07","question":"报警代码 E-2001 怎么处理","gold_blocks":["blk:eval-device-p2"],"gold_doc":"doc:eval-device","annotated_from":"corpus"}
+{"id":"q08","question":"E-2002 代表什么故障","gold_blocks":["blk:eval-device-p3"],"gold_doc":"doc:eval-device","annotated_from":"corpus"}
+{"id":"q09","question":"新员工试用期多长时间","gold_blocks":["blk:eval-onboard-p1"],"gold_doc":"doc:eval-onboard","annotated_from":"corpus"}
+{"id":"q10","question":"入职需要准备哪些材料","gold_blocks":["blk:eval-onboard-p2"],"gold_doc":"doc:eval-onboard","annotated_from":"corpus"}
+{"id":"q11","question":"部门年度预算初稿什么时候提交","gold_blocks":["blk:eval-budget-p1"],"gold_doc":"doc:eval-budget","annotated_from":"corpus"}
+{"id":"q12","question":"差旅费的预算科目编码是什么","gold_blocks":["blk:eval-budget-p2"],"gold_doc":"doc:eval-budget","annotated_from":"corpus"}

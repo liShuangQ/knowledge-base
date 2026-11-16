@@ -217,6 +217,25 @@ export class OpenSearchClient {
     return { total, hits: hits?.hits ?? [] };
   }
 
+  /** mget（父子块扩展取回 parent 原文）；缺失项返回 null（不报错） */
+  async mget(
+    index: string,
+    ids: string[],
+  ): Promise<(Record<string, unknown> | null)[]> {
+    if (ids.length === 0) return [];
+    const res = await this.request(
+      "POST",
+      `/${encodeURIComponent(index)}/_mget`,
+      { ids },
+      [200],
+    );
+    const docs =
+      (res["docs"] as
+        { found?: boolean; _source?: Record<string, unknown> }[] | undefined) ??
+      [];
+    return docs.map((d) => (d.found ? (d._source ?? null) : null));
+  }
+
   async updateByQuery(
     index: string,
     query: Record<string, unknown>,

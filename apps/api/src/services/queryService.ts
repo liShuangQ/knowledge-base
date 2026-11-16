@@ -1,0 +1,571 @@
+/**
+ * 查询编排（设计 §7.2 直接检索链路 + §6.2 查询期五道授权）。
+ * 第 1 道（入口）：路由层 authenticate（租户/主体服务端解析）；
+ * 第 2 道（检索前置过滤）：hybridSearch 两路召回同构 filter（tenant/ACL/state/时效）；
+ * 第 3 道（入上下文前复核）：manifest 版本终审 + PDP decideBatch（deny 优先、未明确允许即拒绝）；
+ * 第 4 道（证据获取授权）：openEvidence 逐条 PDP + manifest 复核；
+ * 第 5 道（输出前泄露检查）：答案只由「通过校验的 claims」渲染；claim 引用的
+ * evidence_id 必须在本次证据包内、数值/编号必须被证据覆盖，否则删 claim。
+ * 日志只记 id/计数/模式（硬规则 8：问题、证据、答案原文不落日志）。
+ */
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import type { PgPolicyStore, PrincipalContext } from "@kb/policy";
+import { decide, type PdpDecision } from "@kb/policy";
+import {
+  buildEvidencePack,
+  getManifest,
+  getActiveGeneration,
+  hybridSearch,
+  physicalIndexName,
+  rerankCandidates,
+  verifyClaimSupport,
+  CrossEncoderReranker,
+  RETRIEVAL_PIPELINE_VERSION,
+  type EvidenceItem,
+  type HybridSearchDeps,
+  type RecallCandidate,
+  type RerankProvider,
+} from "@kb/retrieval";
+import {
+  GenerationError,
+  type GenerationProvider,
+  type GenerationDraft,
+} from "./generationService.js";
+
+export interface QueryServiceDeps {
+  pool: Pool;
+  search: HybridSearchDeps;
+  store: PgPolicyStore;
+  generator: GenerationProvider;
+  reranker?: RerankProvider;
+}
+
+export interface QueryRequestInput {
+  question: string;
+  /** 业务有效时间（YYYY-MM-DD；缺省 now） */
+  asOf?: string;
+}
+
+export interface VerifiedClaim {
+  text: string;
+  evidence_ids: string[];
+}
+
+export interface QueryResponse {
+  query_id: string;
+  mode: "answer" | "partial" | "refusal";
+  refusal_reason:
+    "no_evidence" | "unanswerable" | "generation_unavailable" | null;
+  /** 用户可见正文：仅由已验证 claims/缺口/冲突渲染（设计 §7.5） */
+  answer: string | null;
+  claims: VerifiedClaim[];
+  gaps: string[];
+  conflicts: { description: string; evidence_ids: string[] }[];
+  evidence: EvidenceItem[];
+  meta: {
+    route: "exact" | "semantic";
+    principal_id: string;
+    tenant_id: string;
+    authz_generation: number;
+    index_generation: string | null;
+    retrieval_version: string;
+    rerank_provider: string;
+    rerank_degraded: boolean;
+    model: string;
+    recalls: { bm25: number; vector: number };
+    pruned_candidates: number;
+    dropped_claims: number;
+  };
+}
+
+/** evidence 摘录入库上限（引用面板足够；过长截断不改变语义边界时按句截） */
+const EXCERPT_MAX_CHARS = 2000;
+
+export async function runQuery(
+  deps: QueryServiceDeps,
+  principal: PrincipalContext,
+  input: QueryRequestInput,
+): Promise<QueryResponse> {
+  const queryId = `q:${randomUUID()}`;
+  const asOf = input.asOf ? new Date(`${input.asOf}T00:00:00Z`) : new Date();
+  if (Number.isNaN(asOf.getTime())) {
+    throw new QueryInputError("as_of 必须是 YYYY-MM-DD");
+  }
+
+  // ---- 检索（第 2 道在 hybridSearch 内）----
+  const search = await hybridSearch(deps.search, {
+    question: input.question,
+    principal: {
+      principal_id: principal.principal_id,
+      group_ids: principal.group_ids,
+      tenant_id: principal.tenant_id,
+    },
+    asOf,
+  });
+
+  // ---- 第 3 道：manifest 版本终审（current/fallback；blocked/无 manifest 一律拒）----
+  const versionGated = await gateByManifest(
+    deps.pool,
+    principal.tenant_id,
+    search.candidates,
+  );
+
+  // ---- 第 3 道：PDP 批量复核（deny 优先；未明确允许即拒绝）----
+  const pdpAllowed = await gateByPdp(deps, principal, versionGated);
+
+  // ---- 重排（只改变已授权候选顺序，不引入新候选）----
+  const rerank = await rerankCandidates(
+    {
+      question: search.normalized.normalized,
+      terms: search.normalized.terms,
+      codes: search.normalized.codes,
+      candidates: pdpAllowed,
+    },
+    deps.reranker ? { provider: deps.reranker } : {},
+  );
+
+  // ---- 证据包（父块扩展/去重/多样性/预算/冲突标记）----
+  let evidence: EvidenceItem[] = [];
+  let pruned = 0;
+  const generation = await getActiveGeneration(deps.pool);
+  if (rerank.ranked.length > 0 && generation) {
+    const pack = await buildEvidencePack(
+      deps.search.os,
+      physicalIndexName(generation.generation_id),
+      principal.tenant_id,
+      rerank.ranked.map((r) => r.candidate),
+      rerank.ranked.map((r) => r.score),
+    );
+    evidence = pack.items;
+    pruned = pack.pruned;
+  }
+
+  const baseMeta = {
+    route: search.route,
+    principal_id: principal.principal_id,
+    tenant_id: principal.tenant_id,
+    authz_generation: principal.authz_generation,
+    index_generation: search.generationId,
+    retrieval_version: RETRIEVAL_PIPELINE_VERSION,
+    rerank_provider: rerank.provider,
+    rerank_degraded: rerank.degraded,
+    model: deps.generator.model,
+    recalls: search.recalls,
+    pruned_candidates: pruned,
+    dropped_claims: 0,
+  };
+
+  // ---- 无证据：拒答（fail closed，不进入生成）----
+  if (evidence.length === 0) {
+    const resp: QueryResponse = {
+      query_id: queryId,
+      mode: "refusal",
+      refusal_reason: "no_evidence",
+      answer: null,
+      claims: [],
+      gaps: ["未找到满足当前权限与时效约束的证据，无法回答。"],
+      conflicts: [],
+      evidence: [],
+      meta: baseMeta,
+    };
+    await persistRun(deps, principal, resp);
+    return resp;
+  }
+
+  // ---- 生成结构化草稿（失败 → 拒答，不降级拼凑答案）----
+  let draft: GenerationDraft;
+  try {
+    draft = await deps.generator.generate({
+      question: input.question,
+      evidences: evidence.map((e) => ({
+        evidence_id: e.evidence_id,
+        text: e.text,
+        context_prefix: e.context_prefix,
+        doc_title: e.doc_title,
+        section_path: e.section_path,
+      })),
+    });
+  } catch (err) {
+    if (!(err instanceof GenerationError)) throw err;
+    const resp: QueryResponse = {
+      query_id: queryId,
+      mode: "refusal",
+      refusal_reason: "generation_unavailable",
+      answer: null,
+      claims: [],
+      gaps: ["生成服务不可用（fail closed），本次不返回答案。"],
+      conflicts: [],
+      evidence: [],
+      meta: baseMeta,
+    };
+    await persistRun(deps, principal, resp);
+    return resp;
+  }
+
+  // ---- 第 5 道：确定性引用校验 + 渲染 ----
+  const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
+  const claims: VerifiedClaim[] = [];
+  const gaps: string[] = [...draft.missing_evidence];
+  let dropped = 0;
+  for (const claim of draft.claims) {
+    // evidence_id 必须存在且属于本次证据包（未知/越权 id 一律不进答案）
+    const cited = claim.evidence_ids
+      .map((id) => byId.get(id))
+      .filter((e): e is EvidenceItem => Boolean(e));
+    if (cited.length === 0) {
+      dropped += 1;
+      gaps.push(`claim 引用的证据不在本次证据包内，已删除。`);
+      continue;
+    }
+    // 数值/编号支持度校验（verify.ts：代码执行，不交给模型）
+    const violations = verifyClaimSupport(
+      claim.text,
+      cited.map((e) => `${e.context_prefix}\n${e.text}`),
+    );
+    if (violations.length > 0) {
+      dropped += 1;
+      gaps.push(
+        `claim 含证据未覆盖的${violations[0]!.kind === "number" ? "数值" : "编号"}（${violations.map((v) => v.token).join("、")}），已删除。`,
+      );
+      continue;
+    }
+    claims.push({
+      text: claim.text,
+      evidence_ids: cited.map((e) => e.evidence_id),
+    });
+  }
+
+  // 冲突：证据包内的版本过渡冲突 + 模型上报（id 校验通过才保留）
+  const conflicts: QueryResponse["conflicts"] = [];
+  const transitionDocs = [
+    ...new Set(evidence.filter((e) => e.conflict).map((e) => e.doc_id)),
+  ];
+  for (const docId of transitionDocs) {
+    conflicts.push({
+      description: `文档 ${docId} 存在版本过渡期并存证据（current/fallback），已进入冲突裁决。`,
+      evidence_ids: evidence
+        .filter((e) => e.doc_id === docId && e.conflict)
+        .map((e) => e.evidence_id),
+    });
+  }
+  for (const c of draft.conflicts) {
+    if (
+      c.evidence_ids.length > 0 &&
+      c.evidence_ids.every((id) => byId.has(id))
+    ) {
+      conflicts.push(c);
+    }
+  }
+
+  const mode: QueryResponse["mode"] =
+    claims.length === 0
+      ? "refusal"
+      : dropped > 0 || draft.coverage === "partial"
+        ? "partial"
+        : "answer";
+  const answer =
+    claims.length === 0
+      ? null
+      : [
+          ...claims.map((c) => c.text),
+          ...(mode === "partial"
+            ? ["（以上为部分回答，存在缺口，见 gaps。）"]
+            : []),
+          ...(conflicts.length > 0
+            ? ["（证据存在冲突，见 conflicts；冲突期间以原文证据为准。）"]
+            : []),
+        ].join("\n");
+  if (claims.length === 0 && gaps.length === 0) {
+    gaps.push("证据未能支撑任何可验证结论，拒答。");
+  }
+
+  const resp: QueryResponse = {
+    query_id: queryId,
+    mode,
+    refusal_reason: mode === "refusal" ? "unanswerable" : null,
+    answer,
+    claims,
+    gaps,
+    conflicts,
+    evidence,
+    meta: { ...baseMeta, dropped_claims: dropped },
+  };
+  await persistRun(deps, principal, resp);
+  return resp;
+}
+
+// ---------------------------------------------------------------------------
+// 第 3 道实现：manifest 版本终审 + PDP 批量复核
+// ---------------------------------------------------------------------------
+
+/** manifest 终审：版本 ∈ {current, fallback} 且未阻断；无 manifest fail closed */
+export async function gateByManifest(
+  pool: Pool,
+  tenantId: string,
+  candidates: RecallCandidate[],
+): Promise<RecallCandidate[]> {
+  const docIds = [...new Set(candidates.map((c) => c.docId))];
+  const manifests = new Map<
+    string,
+    { allowed: Set<string>; blocked: boolean }
+  >();
+  for (const docId of docIds) {
+    const m = await getManifest(pool, tenantId, docId);
+    manifests.set(
+      docId,
+      m
+        ? {
+            allowed: new Set(
+              [m.current_version_id, m.fallback_version_id].filter(
+                (v): v is string => Boolean(v),
+              ),
+            ),
+            blocked: m.blocked,
+          }
+        : { allowed: new Set(), blocked: true }, // 无 manifest 视为不可见
+    );
+  }
+  return candidates.filter((c) => {
+    const m = manifests.get(c.docId);
+    return m && !m.blocked && m.allowed.has(c.versionId);
+  });
+}
+
+/** PDP 批量复核：decideBatch + resourceFactsBatch；deny 优先、未明确允许即拒绝 */
+export async function gateByPdp(
+  deps: QueryServiceDeps,
+  principal: PrincipalContext,
+  candidates: RecallCandidate[],
+): Promise<RecallCandidate[]> {
+  const docIds = [...new Set(candidates.map((c) => c.docId))];
+  if (docIds.length === 0) return [];
+  const facts = await deps.store.resourceFactsBatch(
+    principal.tenant_id,
+    docIds,
+  );
+  const decisions = new Map<string, PdpDecision>();
+  for (const docId of docIds) {
+    decisions.set(
+      docId,
+      decide(
+        principal,
+        { tenant_id: principal.tenant_id, doc_id: docId, action: "read" },
+        facts.get(docId)!,
+      ),
+    );
+  }
+  return candidates.filter((c) => decisions.get(c.docId)?.decision === "allow");
+}
+
+// ---------------------------------------------------------------------------
+// 持久化（query_run 骨架 + 证据账本；不含问题/答案原文）
+// ---------------------------------------------------------------------------
+
+async function persistRun(
+  deps: QueryServiceDeps,
+  principal: PrincipalContext,
+  resp: QueryResponse,
+): Promise<void> {
+  const client = await deps.pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `INSERT INTO query_run (id, tenant_id, principal_id, route, mode, refusal_reason,
+          generation_id, retrieval_version, rerank_provider, model, evidence_count,
+          claim_count, dropped_claims, recalls)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
+      [
+        resp.query_id,
+        principal.tenant_id,
+        principal.principal_id,
+        resp.meta.route,
+        resp.mode,
+        resp.refusal_reason,
+        resp.meta.index_generation,
+        resp.meta.retrieval_version,
+        resp.meta.rerank_provider,
+        resp.meta.model,
+        resp.evidence.length,
+        resp.claims.length,
+        resp.meta.dropped_claims,
+        JSON.stringify(resp.meta.recalls),
+      ],
+    );
+    for (const e of resp.evidence) {
+      const excerpt = e.text.slice(0, EXCERPT_MAX_CHARS);
+      await client.query(
+        `INSERT INTO query_evidence (id, query_id, tenant_id, principal_id, doc_id,
+            version_id, chunk_id, parent_chunk_id, doc_title, section_path, excerpt,
+            context_prefix, block_ids, page, bbox, table_ref, chunk_hash, content_hash,
+            authority_level, effective_from, effective_to, security_domain, sources,
+            rrf_rank, rerank_score, conflict)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb,
+                 $17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+        [
+          e.evidence_id,
+          resp.query_id,
+          principal.tenant_id,
+          principal.principal_id,
+          e.doc_id,
+          e.version_id,
+          e.chunk_id,
+          e.parent_chunk_id,
+          e.doc_title,
+          e.section_path,
+          excerpt,
+          e.context_prefix,
+          e.block_ids,
+          e.page,
+          e.bbox ? JSON.stringify(e.bbox) : null,
+          e.table_ref ? JSON.stringify(e.table_ref) : null,
+          e.chunk_hash,
+          e.content_hash,
+          e.authority_level,
+          e.effective_from,
+          e.effective_to,
+          e.security_domain,
+          e.sources,
+          e.rrf_rank,
+          e.rerank_score,
+          e.conflict,
+        ],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 第 4 道：证据打开（引用可回原文版本/页码/bbox/表格位置）
+// ---------------------------------------------------------------------------
+
+export class EvidenceNotFoundError extends Error {}
+
+export async function openEvidence(
+  deps: QueryServiceDeps,
+  principal: PrincipalContext,
+  evidenceId: string,
+): Promise<
+  EvidenceItem & {
+    query_id: string;
+    opened_at: string;
+    /** 当前 manifest 终审：打开时该证据版本是否仍是可见版本 */
+    version_current: boolean;
+    version_fallback: boolean;
+  }
+> {
+  const { rows } = await deps.pool.query<{
+    id: string;
+    query_id: string;
+    doc_id: string;
+    version_id: string;
+    chunk_id: string;
+    parent_chunk_id: string | null;
+    doc_title: string;
+    section_path: string;
+    excerpt: string;
+    context_prefix: string;
+    block_ids: string[];
+    page: number | null;
+    bbox: Record<string, unknown> | null;
+    table_ref: Record<string, unknown> | null;
+    chunk_hash: string | null;
+    content_hash: string;
+    authority_level: string | null;
+    effective_from: string | null;
+    effective_to: string | null;
+    security_domain: string | null;
+    sources: string[];
+    rrf_rank: number | null;
+    rerank_score: number | null;
+    conflict: boolean;
+    created_at: Date;
+  }>(
+    `SELECT id, query_id, doc_id, version_id, chunk_id, parent_chunk_id, doc_title,
+            section_path, excerpt, context_prefix, block_ids, page, bbox, table_ref,
+            chunk_hash, content_hash, authority_level, effective_from, effective_to,
+            security_domain, sources, rrf_rank, rerank_score, conflict, created_at
+     FROM query_evidence
+     WHERE id = $1 AND tenant_id = $2 AND principal_id = $3`,
+    [evidenceId, principal.tenant_id, principal.principal_id],
+  );
+  const row = rows[0];
+  // 不区分不存在与他人证据（避免探测泄露）；统一 404
+  if (!row) throw new EvidenceNotFoundError("证据不存在或不可访问");
+
+  // PDP 复核（第 4 道）：撤权/删 ACL 后即使账本在也不可打开
+  const facts = await deps.store.resourceFacts(principal.tenant_id, row.doc_id);
+  const decision = decide(
+    principal,
+    { tenant_id: principal.tenant_id, doc_id: row.doc_id, action: "read" },
+    facts,
+  );
+  if (decision.decision !== "allow") {
+    throw new EvidenceNotFoundError("证据不存在或不可访问");
+  }
+  // manifest 终审：阻断或版本已退出可见集 → 不可打开（撤版/删除后旧引用立即失效）
+  const m = await getManifest(deps.pool, principal.tenant_id, row.doc_id);
+  const visible =
+    !m?.blocked &&
+    (m?.current_version_id === row.version_id ||
+      m?.fallback_version_id === row.version_id);
+  if (!visible) {
+    throw new EvidenceNotFoundError("证据不存在或不可访问");
+  }
+  return {
+    evidence_id: row.id,
+    query_id: row.query_id,
+    tenant_id: principal.tenant_id,
+    doc_id: row.doc_id,
+    doc_title: row.doc_title,
+    version_id: row.version_id,
+    chunk_id: row.chunk_id,
+    parent_chunk_id: row.parent_chunk_id,
+    text: row.excerpt,
+    context_prefix: row.context_prefix,
+    section_path: row.section_path,
+    block_ids: row.block_ids,
+    page: row.page,
+    bbox: (row.bbox as number[] | null) ?? null,
+    table_ref: row.table_ref,
+    chunk_hash: row.chunk_hash,
+    content_hash: row.content_hash,
+    authority_level: row.authority_level,
+    effective_from: row.effective_from,
+    effective_to: row.effective_to,
+    security_domain: row.security_domain,
+    sources: row.sources as ("bm25" | "vector")[],
+    rrf_rank: row.rrf_rank,
+    rerank_score: row.rerank_score,
+    conflict: row.conflict,
+    opened_at: row.created_at.toISOString(),
+    version_current: m?.current_version_id === row.version_id,
+    version_fallback: m?.fallback_version_id === row.version_id,
+  };
+}
+
+export class QueryInputError extends Error {}
+
+/** 生产装配：缺省确定性重排（none）；cross-encoder 配置不完整启动即失败（fail closed） */
+export function buildRerankerFromEnv(): RerankProvider | undefined {
+  const provider = process.env["RERANK_PROVIDER"] ?? "none";
+  if (provider === "none") return undefined;
+  if (provider === "cross-encoder") {
+    const url = process.env["RERANK_URL"];
+    const apiKey = process.env["RERANK_API_KEY"];
+    const model = process.env["RERANK_MODEL"];
+    if (!url || !apiKey || !model) {
+      throw new Error(
+        "RERANK_PROVIDER=cross-encoder 需要 RERANK_URL/RERANK_API_KEY/RERANK_MODEL（fail closed）",
+      );
+    }
+    return new CrossEncoderReranker({ url, apiKey, model });
+  }
+  throw new Error(`未知 RERANK_PROVIDER: ${provider}`);
+}

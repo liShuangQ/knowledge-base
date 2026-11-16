@@ -65,6 +65,21 @@ test-visibility: ## Step 5：可见性栅栏/代际切换/删除撤权（真实 
 	pnpm --filter @kb/api run test:visibility; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
+test-retrieval: ## Step 6：混合检索/RRF/重排/pre-baseline 防退化（真实 PG/OS；需先 make up + make migrate）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:retrieval; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-citation: ## Step 6：/query 证据包与引用可打开/版本正确（真实 PG/OS；需先 make up + make migrate）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:citation; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-query-security: ## Step 6：查询安全矩阵（越权/跨租户/伪造头/撤权后引用失效；需先 make up + make migrate）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:query-security; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
 reconcile: ## Step 5：索引对账（文档数/chunk 数/ACL 抽样/当前版本数；漂移即非零退出）
 	pnpm --filter @kb/api run reconcile
 

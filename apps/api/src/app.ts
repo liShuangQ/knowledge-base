@@ -33,6 +33,15 @@ import { adminRoutes } from "./routes/admin.js";
 import { accessRoutes } from "./routes/access.js";
 import { documentsRoutes } from "./routes/documents.js";
 import { governanceRoutes } from "./routes/governance.js";
+import { queryRoutes } from "./routes/query.js";
+import {
+  buildRerankerFromEnv,
+  type QueryServiceDeps,
+} from "./services/queryService.js";
+import {
+  buildGenerator,
+  generationConfigFromEnv,
+} from "./services/generationService.js";
 
 export interface BuildAppOptions {
   /** 依赖检查器（测试注入用） */
@@ -47,6 +56,8 @@ export interface BuildAppOptions {
   objectStore?: S3ObjectStore;
   /** 上传限制（测试注入用；缺省读环境变量） */
   limits?: UploadLimits;
+  /** 查询链路依赖注入（测试注入生成器/重排器用；缺省按环境变量装配） */
+  queryDeps?: Partial<QueryServiceDeps>;
 }
 
 function errorCodeFor(status: number): string {
@@ -195,6 +206,16 @@ export async function buildApp(
     limits,
   });
   await app.register(governanceRoutes, { store, pool, indexDeps });
+  // Step 6：混合检索/重排/证据与引用（生成缺省确定性 mock；真实 provider 经 env 接入）
+  const queryDeps: QueryServiceDeps = {
+    pool,
+    search: { pool, os: indexDeps.os, embedder: indexDeps.embedder },
+    store,
+    generator: buildGenerator(generationConfigFromEnv()),
+    reranker: buildRerankerFromEnv(),
+    ...opts.queryDeps,
+  };
+  await app.register(queryRoutes, { deps: queryDeps });
 
   app.get("/openapi.json", { schema: { hide: true } }, async () =>
     app.swagger(),
