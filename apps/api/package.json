@@ -3,15 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Knowledge API：Fastify 骨架（健康检查 / OpenAPI / 统一错误 / request_id）",
+  "description": "Knowledge API：健康检查 / 认证与 PrincipalContext / ACL-PDP 管理与访问检查",
   "main": "dist/server.js",
   "files": [
     "dist"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.test.json",
-    "test": "vitest run",
+    "typecheck": "pnpm --filter @kb/policy run build && tsc --noEmit -p tsconfig.test.json",
+    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts'",
+    "test:security": "pnpm --filter @kb/policy run build && vitest run test/security.test.ts",
+    "test:acl-matrix": "pnpm --filter @kb/policy run build && vitest run test/acl-matrix.test.ts",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "migrate": "tsx src/scripts/migrate.ts",
@@ -20,7 +22,9 @@
   "dependencies": {
     "@fastify/swagger": "^8.15.0",
     "@kb/contracts": "workspace:*",
+    "@kb/policy": "workspace:*",
     "fastify": "^4.28.1",
+    "jose": "^5.9.6",
     "pg": "^8.12.0"
   },
   "devDependencies": {

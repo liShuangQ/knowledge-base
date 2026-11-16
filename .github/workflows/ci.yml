@@ -33,7 +33,7 @@ jobs:
       - name: 启动基础设施与 API（容器）
         run: make up
 
-      - name: 健康检查（PG/OpenSearch 含中文分析器/MinIO/API）
+      - name: 健康检查（PG/OpenSearch 含中文分析器/RustFS/Keycloak/API）
         run: make health
 
       - name: 数据库迁移
@@ -41,3 +41,9 @@ jobs:
 
       - name: 测试（单测 + 集成）
         run: make test
+
+      - name: 安全测试（认证与主体边界）
+        run: make test-security
+
+      - name: ACL 策略矩阵测试
+        run: make test-acl-matrix

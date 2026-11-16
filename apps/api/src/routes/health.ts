@@ -5,9 +5,11 @@ import {
   type DependencyHealth,
 } from "@kb/contracts";
 import {
+  checkKeycloak,
   checkOpensearch,
   checkPostgres,
   checkRustfs,
+  keycloakDiscoveryUrlFromEnv,
   type CheckResult,
 } from "../lib/checks.js";
 import { loadEnvFile } from "../lib/env.js";
@@ -29,6 +31,7 @@ function defaultCheckers(): Checkers {
       ),
     rustfs: () =>
       checkRustfs(process.env["S3_ENDPOINT"] ?? "http://localhost:9000"),
+    keycloak: () => checkKeycloak(keycloakDiscoveryUrlFromEnv()),
   };
 }
 
@@ -70,7 +73,7 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (
     {
       schema: {
         description:
-          "依赖就绪探针：postgres / opensearch / minio 任一不健康返回 503",
+          "依赖就绪探针：postgres / opensearch / rustfs / keycloak 任一不健康返回 503",
         response: {
           200: {
             type: "object",

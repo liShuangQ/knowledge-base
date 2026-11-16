@@ -1,5 +1,11 @@
 import { performance } from "node:perf_hooks";
-import { checkOpensearch, checkPostgres, checkRustfs } from "../lib/checks.js";
+import {
+  checkKeycloak,
+  checkOpensearch,
+  checkPostgres,
+  checkRustfs,
+  keycloakDiscoveryUrlFromEnv,
+} from "../lib/checks.js";
 import { loadEnvFile, requiredEnv } from "../lib/env.js";
 
 interface ServiceResult {
@@ -18,6 +24,7 @@ async function probeOnce(): Promise<ServiceResult[]> {
   const s3 = await checkRustfs(
     process.env["S3_ENDPOINT"] ?? "http://localhost:9000",
   );
+  const kc = await checkKeycloak(keycloakDiscoveryUrlFromEnv());
 
   const t0 = performance.now();
   let api: ServiceResult;
@@ -58,6 +65,12 @@ async function probeOnce(): Promise<ServiceResult[]> {
       healthy: s3.healthy,
       detail: s3.error ?? "/health ok",
       latency_ms: s3.latency_ms,
+    },
+    {
+      name: "keycloak",
+      healthy: kc.healthy,
+      detail: kc.error ?? "OIDC discovery ok",
+      latency_ms: kc.latency_ms,
     },
     api,
   ];
@@ -122,7 +135,7 @@ async function main(): Promise<void> {
   const ok = all.every((r) => r.healthy);
   console.log(
     ok
-      ? "health: PASS（PostgreSQL / OpenSearch / RustFS / API 均 healthy）"
+      ? "health: PASS（PostgreSQL / OpenSearch / RustFS / Keycloak / API 均 healthy）"
       : "health: FAIL（存在不健康服务，详见上方输出）",
   );
   process.exit(ok ? 0 : 1);

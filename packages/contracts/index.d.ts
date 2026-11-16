@@ -29,7 +29,7 @@ export declare const JOB_STATUSES: readonly [
 ];
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
-export type DependencyName = "postgres" | "opensearch" | "rustfs";
+export type DependencyName = "postgres" | "opensearch" | "rustfs" | "keycloak";
 export declare const DEPENDENCY_NAMES: readonly DependencyName[];
 
 export interface HealthzResponse {

@@ -1,0 +1,83 @@
+import type { FastifyInstance } from "fastify";
+import { Client } from "pg";
+import { buildApp } from "../src/app.js";
+import { loadEnvFile } from "../src/lib/env.js";
+import { runMigrations } from "../src/scripts/migrate-lib.js";
+
+loadEnvFile();
+
+const dsn = process.env["DATABASE_URL"];
+export const hasDatabase = Boolean(dsn);
+
+/** 固定测试身份（与 infra/keycloak/realm-kb-local.json 一致） */
+export const PASSWORDS = {
+  admin: "admin-local-dev",
+  alice: "alice-local-dev",
+  bob: "bob-local-dev",
+  carol: "carol-local-dev",
+  erin: "erin-local-dev",
+} as const;
+
+export type TestUser = keyof typeof PASSWORDS;
+
+/** 通过 kb-test 公共客户端的密码模式向本地 Keycloak 取真实 access token */
+export async function fetchToken(username: TestUser): Promise<string> {
+  const base = (process.env["KEYCLOAK_URL"] ?? "http://localhost:8081").replace(
+    /\/$/,
+    "",
+  );
+  const realm = process.env["KEYCLOAK_REALM"] ?? "kb-local";
+  const res = await fetch(
+    `${base}/realms/${realm}/protocol/openid-connect/token`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "password",
+        client_id: "kb-test",
+        username,
+        password: PASSWORDS[username],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(
+      `获取 token 失败（${username}）: HTTP ${res.status} ${await res.text()}`,
+    );
+  }
+  const json = (await res.json()) as { access_token?: string };
+  if (!json.access_token)
+    throw new Error(`token 响应缺少 access_token（${username}）`);
+  return json.access_token;
+}
+
+export function auth(token: string): Record<string, string> {
+  return { authorization: `Bearer ${token}` };
+}
+
+/** 迁移加 PG 咨询锁：并行测试文件同时初始化 schema 时不产生竞态 */
+export async function migrateWithLock(): Promise<void> {
+  const client = new Client({ connectionString: dsn });
+  await client.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock(727002)");
+    await runMigrations(dsn!);
+  } finally {
+    await client.query("SELECT pg_advisory_unlock(727002)");
+    await client.end();
+  }
+}
+
+/** 构建连接真实 PG/Keycloak 的应用实例（集成测试用） */
+export async function buildTestApp(): Promise<FastifyInstance> {
+  await migrateWithLock();
+  return buildApp();
+}
+
+/** 仅解码 payload 用于断言声明契约（不做验证——验证是被测代码的行为） */
+export function decodeTokenPayload(token: string): Record<string, unknown> {
+  const part = token.split(".")[1];
+  if (!part) throw new Error("token 没有 payload 段");
+  return JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+}

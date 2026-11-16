@@ -1,6 +1,7 @@
 # Runbook：本地开发
 
 > 适用：Step 1 起的本地开发环境。CI 使用同一套 Makefile 目标（见 `.github/workflows/ci.yml`）。
+> Step 2 起栈内包含 Keycloak（本地测试 IdP）。
 
 ## 前置条件
 
@@ -16,10 +17,12 @@
 ```bash
 cp .env.example .env      # 首次：生成本地环境变量（端口/密码均为本地默认值）
 pnpm install              # 安装依赖（锁定版本）
-make up                   # 构建并启动 PostgreSQL / OpenSearch / RustFS / API
-make health               # 等待并验证四个服务 + 中文分析器（首次拉镜像较慢）
+make up                   # 构建并启动 PostgreSQL / OpenSearch / RustFS / Keycloak / API
+make health               # 等待并验证五个服务 + 中文分析器（首次拉镜像较慢）
 make migrate              # 建首批表；重复执行输出「无待执行迁移」
 make test                 # 单测 + 集成测试（需要先 make up）
+make test-security        # Step 2：认证与主体边界（401 / 伪造头 / 角色边界）
+make test-acl-matrix      # Step 2：ACL 策略矩阵（跨租户 / deny 优先 / fail closed）
 make lint                 # ESLint + Prettier 检查
 make typecheck            # TypeScript 类型检查
 make down                 # 停止（保留数据卷）
@@ -33,6 +36,7 @@ make down                 # 停止（保留数据卷）
 | PostgreSQL | localhost:55432 | 库 `knowledge_base`，用户 `kb` |
 | OpenSearch | http://localhost:19200 | 单节点，安全插件已关（仅本地）；含 `smartcn` 中文分析器 |
 | RustFS | http://localhost:9000（S3 API）/ http://localhost:9001（控制台，`kb-rustfs` / `kb-local-dev-rustfs`） | 对象存储（S3 兼容，ADR-0002） |
+| Keycloak | http://localhost:8081（管理台 `/admin`，`admin` / `kb-local-dev-keycloak`） | 测试 realm `kb-local`，启动时从 `infra/keycloak/realm-kb-local.json` 导入 |
 
 端口冲突时改 `.env` 中对应 `*_PORT` 后 `make down && make up`。
 
@@ -51,6 +55,33 @@ pnpm --filter @kb/api run dev   # 本地热重载跑 API（调试用，勿与容
 - 每个文件在独立事务中应用；`schema_migrations` 表记录文件名与 sha256。
 - 回滚策略（Step 1 基线）：编写新的前向迁移修正，不修改历史文件。
 
+## 身份与权限（Step 2 起）
+
+本地 Keycloak realm `kb-local` 固定以下测试身份（realm 由 compose 启动时导入，重放即重置）：
+
+| 用户 | 密码 | 租户 | 组 | 角色 | 用途 |
+|---|---|---|---|---|---|
+| `admin` | `admin-local-dev` | tenant:a | — | `kb-admin` | 管理 API（租户/资源/ACL/代际） |
+| `alice` | `alice-local-dev` | tenant:a | finance | — | 可见 finance 资源 |
+| `bob` | `bob-local-dev` | tenant:a | hr | — | 不可见 finance 资源 |
+| `carol` | `carol-local-dev` | tenant:a | finance + hr | — | 多组与 deny 优先验证 |
+| `erin` | `erin-local-dev` | tenant:b | finance | — | 跨租户对照 |
+
+获取 token（密码模式，公共客户端 `kb-test`，token 受众为 `kb-api`）：
+
+```bash
+curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=kb-test -d username=alice -d password=alice-local-dev \
+  | jq -r .access_token
+```
+
+授权模型：服务端从已验证 JWT 构造 `PrincipalContext`（租户/主体/组/角色/授权代际），
+前端传入的 `user_id` / `tenant_id` / `group_ids` 头一律无效；ACL 决策由 `@kb/policy`
+的 PDP 纯函数执行（deny 优先、未知资源 fail closed），不依赖模型或前端。
+
+组成员在 Keycloak 中变化后，需调用 `POST /admin/authz/bump`（`group_id` 或
+`principal_ids`）提升 `authz_generation`，使基于代际的缓存失效。
+
 ## 故障排查
 
 | 症状 | 处理 |
@@ -60,6 +91,7 @@ pnpm --filter @kb/api run dev   # 本地热重载跑 API（调试用，勿与容
 | 端口占用 | 改 `.env` 端口后重启；`lsof -nP -iTCP:<端口> -sTCP:LISTEN` 定位占用者 |
 | smartcn 不可用 | compose 启动命令会自动安装 `analysis-smartcn`；查看 opensearch 容器日志确认安装成功 |
 | rustfs 起不来（permission denied） | compose 内 `rustfs-perm` 服务负责把命名卷 chown 给 10001；若失败手动执行 `docker compose --env-file .env -f infra/compose/docker-compose.yml up rustfs-perm` |
+| Keycloak realm 未导入 / 404 | 确认 `infra/keycloak/realm-kb-local.json` 挂载正常；`docker compose ... logs keycloak` 看导入日志；容器内数据卷无状态、重启即按文件重放 |
 | API 容器反复重启 | `docker compose --env-file .env -f infra/compose/docker-compose.yml logs api`；多为依赖未就绪，等待后重试 |
 | 迁移报「文件已被修改」 | 不要改历史迁移；写新迁移。确需重置本地库：`down -v` 后重来 |
 

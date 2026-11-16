@@ -31,5 +31,10 @@ export const JOB_STATUSES = [
   "dead",
 ];
 
-/** 基础设施依赖名 */
-export const DEPENDENCY_NAMES = ["postgres", "opensearch", "rustfs"];
+/** 基础设施依赖名（Step 2 起 Keycloak 也是 API 的硬依赖） */
+export const DEPENDENCY_NAMES = [
+  "postgres",
+  "opensearch",
+  "rustfs",
+  "keycloak",
+];

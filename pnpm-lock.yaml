@@ -29,9 +29,15 @@ importers:
       '@kb/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@kb/policy':
+        specifier: workspace:*
+        version: link:../../packages/policy
       fastify:
         specifier: ^4.28.1
         version: 4.29.1
+      jose:
+        specifier: ^5.9.6
+        version: 5.10.0
       pg:
         specifier: ^8.12.0
         version: 8.23.1
@@ -53,6 +59,28 @@ importers:
         version: 2.1.9(@types/node@20.19.43)
 
   packages/contracts: {}
+
+  packages/policy:
+    dependencies:
+      pg:
+        specifier: ^8.12.0
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^20.14.15
+        version: 20.19.43
+      '@types/pg':
+        specifier: ^8.11.6
+        version: 8.23.1
+      tsx:
+        specifier: ^4.19.0
+        version: 4.23.15
+      typescript:
+        specifier: ^5.5.4
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.1
+        version: 2.1.9(@types/node@20.19.43)
 
 packages:
 
@@ -979,6 +1007,9 @@ packages:
 
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
+
+  jose@5.10.0:
+    resolution: {integrity: sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==}
 
   js-yaml@4.3.2:
     resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
@@ -2221,6 +2252,8 @@ snapshots:
       is-extglob: 2.1.1
 
   isexe@2.0.0: {}
+
+  jose@5.10.0: {}
 
   js-yaml@4.3.2:
     dependencies:

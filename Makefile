@@ -1,13 +1,13 @@
-# 企业级知识库 Makefile —— Step 1：基础设施 / 迁移 / API 骨架
+# 企业级知识库 Makefile —— Step 2：IdP / 租户 / ACL / PDP
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix lint typecheck fmt
 
 help: ## 显示可用目标
-	@echo "企业级知识库（Step 1：基础设施 / 迁移 / API 骨架）"
+	@echo "企业级知识库（Step 2：IdP / 租户 / ACL / PDP）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-12s %s\n", $$1, $$2}'
 
@@ -31,6 +31,12 @@ migrate: ## 执行数据库迁移（幂等，重复执行返回 无待执行迁�
 
 test: ## 全部测试（含集成测试，需要先 make up）
 	pnpm -r run test
+
+test-security: ## Step 2：认证与主体边界测试（401/伪造头/角色边界；需先 make up）
+	pnpm --filter @kb/api run test:security
+
+test-acl-matrix: ## Step 2：ACL 策略矩阵测试（跨租户/deny优先/组继承/fail closed）
+	pnpm --filter @kb/api run test:acl-matrix
 
 lint: ## ESLint + Prettier 检查
 	pnpm run lint

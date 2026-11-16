@@ -1,0 +1,247 @@
+{
+  "id": "kb-local",
+  "realm": "kb-local",
+  "displayName": "Knowledge Base Local (测试身份固定可重复)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": false,
+  "editUsernameAllowed": false,
+  "accessTokenLifespan": 900,
+  "refreshTokenMaxReuse": 0,
+  "roles": {
+    "realm": [
+      {
+        "id": "role-kb-admin",
+        "name": "kb-admin",
+        "description": "知识库管理权限（ACL/租户/资源管理）"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "id": "group-finance",
+      "name": "finance",
+      "path": "/finance"
+    },
+    {
+      "id": "group-hr",
+      "name": "hr",
+      "path": "/hr"
+    }
+  ],
+  "clients": [
+    {
+      "id": "client-kb-api",
+      "clientId": "kb-api",
+      "name": "Knowledge API（资源服务端）",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false
+    },
+    {
+      "id": "client-kb-test",
+      "clientId": "kb-test",
+      "name": "本地测试客户端（密码模式获取用户 token）",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:*/*", "http://127.0.0.1:*/*"],
+      "webOrigins": ["+"],
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "basic",
+        "roles",
+        "profile",
+        "email"
+      ],
+      "protocolMappers": [
+        {
+          "name": "audience-kb-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "kb-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "kb-tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "kb_tenant",
+            "claim.name": "kb_tenant",
+            "jsonType.label": "String",
+            "multivalued": "false",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "kb-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "kb_roles",
+            "claim.name": "kb_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "kb-clearance",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "kb_clearance",
+            "claim.name": "kb_clearance",
+            "jsonType.label": "String",
+            "multivalued": "false",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "user-admin",
+      "username": "admin",
+      "enabled": true,
+      "firstName": "Adam",
+      "lastName": "Admin",
+      "email": "admin@kb.local",
+      "emailVerified": true,
+      "attributes": {
+        "kb_tenant": ["tenant:a"],
+        "kb_roles": ["kb-admin"],
+        "kb_clearance": ["internal"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin-local-dev",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["kb-admin"],
+      "groups": []
+    },
+    {
+      "id": "user-alice",
+      "username": "alice",
+      "enabled": true,
+      "firstName": "Alice",
+      "lastName": "Finance",
+      "email": "alice@kb.local",
+      "emailVerified": true,
+      "attributes": {
+        "kb_tenant": ["tenant:a"],
+        "kb_clearance": ["internal"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice-local-dev",
+          "temporary": false
+        }
+      ],
+      "groups": ["/finance"]
+    },
+    {
+      "id": "user-bob",
+      "username": "bob",
+      "enabled": true,
+      "firstName": "Bob",
+      "lastName": "Hr",
+      "email": "bob@kb.local",
+      "emailVerified": true,
+      "attributes": {
+        "kb_tenant": ["tenant:a"],
+        "kb_clearance": ["internal"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "bob-local-dev",
+          "temporary": false
+        }
+      ],
+      "groups": ["/hr"]
+    },
+    {
+      "id": "user-carol",
+      "username": "carol",
+      "enabled": true,
+      "firstName": "Carol",
+      "lastName": "Both",
+      "email": "carol@kb.local",
+      "emailVerified": true,
+      "attributes": {
+        "kb_tenant": ["tenant:a"],
+        "kb_clearance": ["internal"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "carol-local-dev",
+          "temporary": false
+        }
+      ],
+      "groups": ["/finance", "/hr"]
+    },
+    {
+      "id": "user-erin",
+      "username": "erin",
+      "enabled": true,
+      "firstName": "Erin",
+      "lastName": "TenantB",
+      "email": "erin@tenantb.local",
+      "emailVerified": true,
+      "attributes": {
+        "kb_tenant": ["tenant:b"],
+        "kb_clearance": ["internal"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "erin-local-dev",
+          "temporary": false
+        }
+      ],
+      "groups": ["/finance"]
+    }
+  ]
+}

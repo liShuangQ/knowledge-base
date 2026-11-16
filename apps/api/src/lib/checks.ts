@@ -73,3 +73,17 @@ export function checkRustfs(endpoint: string): Promise<CheckResult> {
   // RustFS（ADR-0002）健康端点：S3 端口 GET /health（官方 compose 同款探针）
   return checkHttp("rustfs", `${endpoint.replace(/\/$/, "")}/health`);
 }
+
+/** Keycloak 健康检查：realm 的 OIDC 发现端点可访问即视为就绪（Step 2 起为硬依赖） */
+export function checkKeycloak(discoveryUrl: string): Promise<CheckResult> {
+  return checkHttp("keycloak", discoveryUrl);
+}
+
+/** 从环境推导 Keycloak 发现端点（容器内注入 KEYCLOAK_DISCOVERY_URL，本地走 KEYCLOAK_URL） */
+export function keycloakDiscoveryUrlFromEnv(): string {
+  const realm = process.env["KEYCLOAK_REALM"] ?? "kb-local";
+  return (
+    process.env["KEYCLOAK_DISCOVERY_URL"] ??
+    `${(process.env["KEYCLOAK_URL"] ?? "http://localhost:8081").replace(/\/$/, "")}/realms/${realm}/.well-known/openid-configuration`
+  );
+}
