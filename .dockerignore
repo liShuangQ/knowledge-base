@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+**/dist
+.git
+doc
+docs
+tests
+infra
+scripts
+.env
+.env.*
+!.env.example
+data

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kb:contracts:api-error:v1",
+  "title": "API error body v1",
+  "description": "API 统一错误结构：所有非 2xx 响应都使用该结构，必须携带 request_id。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["error"],
+  "properties": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "request_id"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "invalid_request",
+            "not_found",
+            "unauthorized",
+            "forbidden",
+            "conflict",
+            "internal_error",
+            "service_unavailable"
+          ]
+        },
+        "message": { "type": "string" },
+        "request_id": { "type": "string" },
+        "details": {}
+      }
+    }
+  }
+}

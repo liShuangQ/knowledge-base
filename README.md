@@ -5,13 +5,13 @@
 
 ## 文档入口
 
-| 文档 | 作用 |
-|---|---|
-| [`doc/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md`](doc/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md) | 架构设计（技术评审稿 v2.0，已冻结） |
-| [`doc/企业级知识库_可运行实施计划与AI任务包.md`](doc/企业级知识库_可运行实施计划与AI任务包.md) | 实施计划；**§1 进度总表是唯一进度权威** |
-| [`AGENTS.md`](AGENTS.md) | AI 执行协议（每次会话必读） |
-| [`docs/adr/0001-stack-and-scope.md`](docs/adr/0001-stack-and-scope.md) | ADR-0001：技术选型与本期范围冻结 |
-| [`docs/contracts/README.md`](docs/contracts/README.md) | 契约优先原则与契约清单 |
+| 文档                                                                                                                           | 作用                                    |
+| ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
+| [`doc/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md`](doc/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md) | 架构设计（技术评审稿 v2.0，已冻结）     |
+| [`doc/企业级知识库_可运行实施计划与AI任务包.md`](doc/企业级知识库_可运行实施计划与AI任务包.md)                                 | 实施计划；**§1 进度总表是唯一进度权威** |
+| [`AGENTS.md`](AGENTS.md)                                                                                                       | AI 执行协议（每次会话必读）             |
+| [`docs/adr/0001-stack-and-scope.md`](docs/adr/0001-stack-and-scope.md)                                                         | ADR-0001：技术选型与本期范围冻结        |
+| [`docs/contracts/README.md`](docs/contracts/README.md)                                                                         | 契约优先原则与契约清单                  |
 
 ## 当前进度
 
@@ -26,11 +26,18 @@ python3 scripts/verify_step0.py  # Step 0 骨架自检
 
 pnpm workspace monorepo；Node.js + TypeScript + Fastify + Zod（API/检索/Agent）、
 Python 解析 Worker、Next.js Web；PostgreSQL（元数据/outbox 队列）、OpenSearch + 中文分析器
-（混合检索）、MinIO（不可变原文）、本地 Keycloak（测试 IdP）；OpenAI 兼容模型接入。
+（混合检索）、RustFS 对象存储（S3 兼容，ADR-0002）、本地 Keycloak（测试 IdP）；OpenAI 兼容模型接入。
 详见 ADR-0001。
 
 ## 开发状态
 
-当前为 **Step 0（工程骨架与文档冻结）**：无业务代码，无运行时依赖。
-基础设施（Docker Compose：PostgreSQL / OpenSearch / MinIO）、数据库迁移与 API 骨架自 Step 1 起提供；
-Makefile 中相关目标当前为占位并显式失败（fail closed），不会伪造成功。
+当前为 **Step 1（基础设施、数据库迁移与 API 骨架）**：一条命令启动 PostgreSQL、OpenSearch（含中文分析器）、
+RustFS 对象存储（ADR-0002）与 API；首批 7 张元数据表有幂等迁移管理；API 提供 `/healthz`、`/readyz`、
+`/openapi.json` 与统一错误结构。Keycloak、上传、检索自 Step 2 起逐步提供。
+
+快速开始见 [`docs/runbooks/local-development.md`](docs/runbooks/local-development.md)：
+
+```bash
+cp .env.example .env && pnpm install
+make up && make health && make migrate
+```

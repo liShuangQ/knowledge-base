@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kb:contracts:health:v1",
+  "title": "Health responses v1",
+  "description": "API 健康检查契约：/healthz（进程存活）与 /readyz（依赖就绪）。",
+  "$defs": {
+    "healthz": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "service", "version", "request_id"],
+      "properties": {
+        "status": { "const": "ok" },
+        "service": { "const": "api" },
+        "version": { "type": "string" },
+        "request_id": { "type": "string" }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status"],
+      "properties": {
+        "name": { "enum": ["postgres", "opensearch", "rustfs"] },
+        "status": { "enum": ["healthy", "unhealthy"] },
+        "latency_ms": { "type": "number", "minimum": 0 },
+        "error": { "type": "string" }
+      }
+    },
+    "readyz": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "request_id", "dependencies"],
+      "properties": {
+        "status": { "enum": ["ok", "degraded"] },
+        "request_id": { "type": "string" },
+        "dependencies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/dependency" }
+        }
+      }
+    }
+  }
+}

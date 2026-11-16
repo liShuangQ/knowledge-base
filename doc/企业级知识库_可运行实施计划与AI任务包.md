@@ -180,14 +180,14 @@ if drift:
 
 > **本表是唯一进度权威。** AI 每完成一个 Step，只更新本表对应行、该 Step 头部 `**状态**` 和上方派生指针；`人工签收` 列只能由人工修改。
 
-**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 0` — 项目冻结、ADR 与工程骨架 · AI 状态 `[x]` · 人工签收 `[ ]`（待人工签收）
+**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 1` — 基础设施、数据库迁移与 API 骨架 · AI 状态 `[x]` · 人工签收 `[ ]`（待人工签收）
 
 > 派生行只用于人工快速查看；与下表冲突时以下表为准，并由 AI 在本次更新中修正。
 
 | Step | 交付里程碑 | 依赖 | AI 状态 | 人工签收 | Commit | 备注 |
 |---|---|---|---|---|---|---|
-| 0 | 项目冻结、ADR 与工程骨架 | 无 | `[x]` | `[ ]` | 35737c4 | 验收通过（verify_step0 全 PASS；next_step 初始输出 step:0/action:execute；make help 正常）；限制项：仅骨架与冻结文档，无业务代码 |
-| 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[ ]` | `[ ]` | | |
+| 0 | 项目冻结、ADR 与工程骨架 | 无 | `[x]` | `[x]` | 35737c4 | 验收通过（verify_step0 全 PASS；next_step 初始输出 step:0/action:execute；make help 正常）；限制项：仅骨架与冻结文档，无业务代码 |
+| 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[x]` | `[ ]` | | 验收通过（make up/health/migrate×2/test 10 通过/lint/typecheck 全 exit 0；smartcn 中文分词可用；对象存储按 ADR-0002 更换为 RustFS 1.0.6）；限制项：CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标；镜像经 daocloud 加速源拉取，postgres 因镜像源 blob 超时由 16.4 改固定为 16.9-alpine |
 | 2 | IdP、租户、ACL 与 PDP | 1 | `[ ]` | `[ ]` | | |
 | 3 | 上传、隔离扫描与可靠任务队列 | 2 | `[ ]` | `[ ]` | | |
 | 4 | 混合解析与 DocumentIR | 3 | `[ ]` | `[ ]` | | |
@@ -254,7 +254,7 @@ if drift:
 | Web | Next.js + TypeScript | 最小可用，不做大而全门户 |
 | 元数据 | PostgreSQL | 来源、版本、ACL、任务、manifest、Wiki、评测 |
 | 检索 | OpenSearch + 中文分析器插件 | BM25、k-NN、前置过滤、索引代际 |
-| 对象存储 | 本地 MinIO，生产 S3 兼容 | 不可变原文、页面图、解析产物 |
+| 对象存储 | 本地 RustFS（ADR-0002 修订，原 MinIO），生产 S3 兼容 | 不可变原文、页面图、解析产物 |
 | 队列 | PostgreSQL outbox + `FOR UPDATE SKIP LOCKED` 任务表 | 先保证可靠和幂等，不提前引入 Kafka |
 | 身份 | 本地 Keycloak，生产替换企业 OIDC | 测试身份和组固定、可重复 |
 | 模型 | OpenAI 兼容 Chat Completions + Function Calling | 通过 ModelGateway；Responses 可选 |
@@ -401,7 +401,7 @@ git status --short
 
 ## Step 1：基础设施、数据库迁移与 API 骨架
 
-**状态**：`[ ]` 未开始  
+**状态**：`[x]` AI 自验收通过，待人工签收  
 **依赖**：Step 0 已人工签收  
 **目标**：一条命令启动基础依赖，健康检查可重复，数据库和契约有版本管理。
 

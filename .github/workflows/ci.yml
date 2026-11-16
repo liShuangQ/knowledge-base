@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 启用 corepack（pnpm 版本由 packageManager 字段锁定）
+        run: corepack enable
+
+      - name: 安装依赖（锁定版本）
+        run: pnpm install --frozen-lockfile
+
+      - name: 准备本地环境
+        run: cp .env.example .env
+
+      - name: 格式与静态检查
+        run: pnpm run lint
+
+      - name: 类型检查
+        run: pnpm -r run typecheck
+
+      - name: 启动基础设施与 API（容器）
+        run: make up
+
+      - name: 健康检查（PG/OpenSearch 含中文分析器/MinIO/API）
+        run: make health
+
+      - name: 数据库迁移
+        run: make migrate
+
+      - name: 测试（单测 + 集成）
+        run: make test

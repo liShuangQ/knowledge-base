@@ -1,0 +1,14 @@
+{
+  "name": "@kb/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "TypeScript / Python 共用契约：常量、类型与 JSON Schema（无构建步骤，直接发布源文件）",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "schemas"
+  ]
+}

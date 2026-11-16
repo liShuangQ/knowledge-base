@@ -1,0 +1,63 @@
+// @kb/contracts — 类型声明（与 index.js 常量一一对应）
+export declare const API_VERSION: string;
+export declare const API_SERVICE_NAME: "api";
+export declare const DOCUMENT_IR_SCHEMA_VERSION: 1;
+
+export declare const DOCUMENT_VERSION_STATUSES: readonly [
+  "uploaded",
+  "quarantined",
+  "scanning",
+  "rejected",
+  "parsing",
+  "quality_review",
+  "quality_checked",
+  "indexing",
+  "published",
+  "superseded",
+  "blocked",
+  "tombstoned",
+  "failed",
+];
+export type DocumentVersionStatus = (typeof DOCUMENT_VERSION_STATUSES)[number];
+
+export declare const JOB_STATUSES: readonly [
+  "pending",
+  "running",
+  "succeeded",
+  "failed",
+  "dead",
+];
+export type JobStatus = (typeof JOB_STATUSES)[number];
+
+export type DependencyName = "postgres" | "opensearch" | "rustfs";
+export declare const DEPENDENCY_NAMES: readonly DependencyName[];
+
+export interface HealthzResponse {
+  status: "ok";
+  service: "api";
+  version: string;
+  request_id: string;
+}
+
+export interface DependencyHealth {
+  name: DependencyName;
+  status: "healthy" | "unhealthy";
+  latency_ms?: number;
+  error?: string;
+}
+
+export interface ReadyzResponse {
+  status: "ok" | "degraded";
+  request_id: string;
+  dependencies: DependencyHealth[];
+}
+
+/** 统一错误结构（所有非 2xx 响应） */
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    request_id: string;
+    details?: unknown;
+  };
+}

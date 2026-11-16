@@ -1,0 +1,133 @@
+name: kb
+
+# Step 1 本地基础设施：PostgreSQL / OpenSearch(含中文分析器) / RustFS(对象存储, ADR-0002) / API
+# Keycloak 在 Step 2 加入。所有镜像 tag 固定；数据持久化到命名卷。
+
+services:
+  postgres:
+    # alpine 变体（~95MB）；16.4 的 blob 在镜像源上反复超时，改用 16.9-alpine 固定 tag
+    image: postgres:16.9-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kb-local-dev}
+      POSTGRES_DB: ${POSTGRES_DB:-knowledge_base}
+    ports:
+      - "${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-kb} -d ${POSTGRES_DB:-knowledge_base}",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  opensearch:
+    image: opensearchproject/opensearch:2.17.1
+    # 确保中文分析器插件存在（镜像通常已捆绑 analysis-smartcn；缺失则安装一次）
+    command: >
+      bash -c "
+      if ! ./bin/opensearch-plugin list | grep -q analysis-smartcn; then
+        ./bin/opensearch-plugin install -b analysis-smartcn;
+      fi;
+      ./opensearch-docker-entrypoint.sh
+      "
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "${OPENSEARCH_PORT:-19200}:9200"
+    volumes:
+      - os_data:/usr/share/opensearch/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fs http://localhost:9200/_cluster/health || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  # RustFS 以非 root(10001:10001) 运行，命名卷需要一次性属主修正（官方 compose 同款做法）
+  rustfs-perm:
+    # 复用栈内已有镜像执行 chown，避免额外拉取
+    image: postgres:16.9-alpine
+    command:
+      [
+        "sh",
+        "-c",
+        "chown -R 10001:10001 /data && echo 'rustfs volume permissions fixed'",
+      ]
+    volumes:
+      - rustfs_data:/data
+    restart: "no"
+
+  rustfs:
+    # 对象存储（ADR-0002）：S3 API 9000 / 控制台 9001；单节点单盘（SNSD）
+    image: rustfs/rustfs:1.0.6
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-kb-rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-kb-local-dev-rustfs}
+    ports:
+      - "${RUSTFS_PORT:-9000}:9000"
+      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfs_data:/data
+    depends_on:
+      rustfs-perm:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  api:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    environment:
+      API_PORT: "8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-kb}:${POSTGRES_PASSWORD:-kb-local-dev}@postgres:5432/${POSTGRES_DB:-knowledge_base}
+      OPENSEARCH_NODE: http://opensearch:9200
+      S3_ENDPOINT: http://rustfs:9000
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://localhost:8080/healthz >/dev/null 2>&1 || exit 1",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
+
+volumes:
+  pg_data:
+  os_data:
+  rustfs_data:
