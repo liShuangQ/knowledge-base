@@ -18,7 +18,10 @@
     "dev": "tsx watch src/server.ts",
     "migrate": "tsx src/scripts/migrate.ts",
     "health": "tsx src/scripts/health.ts",
-    "test:upload": "pnpm --filter @kb/policy run build && vitest run test/upload.test.ts"
+    "test:upload": "pnpm --filter @kb/policy run build && vitest run test/upload.test.ts",
+    "test:index": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/indexing.test.ts",
+    "test:visibility": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/visibility.test.ts",
+    "reconcile": "tsx src/scripts/reconcile.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3",
@@ -28,7 +31,8 @@
     "@kb/policy": "workspace:*",
     "fastify": "^4.28.1",
     "jose": "^5.9.6",
-    "pg": "^8.12.0"
+    "pg": "^8.12.0",
+    "@kb/retrieval": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^20.14.15",

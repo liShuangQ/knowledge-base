@@ -15,6 +15,16 @@ import {
 } from "./lib/objectStore.js";
 import { uploadLimitsFromEnv, type UploadLimits } from "./lib/fileGuards.js";
 import { runScanJob, recordScanUnavailable } from "./services/scanService.js";
+import {
+  buildIndexServiceDeps,
+  handleAclReplaced,
+  handleQualityReviewDecided,
+  handleVersionParsed,
+  runApplyTombstoneJob,
+  runIndexVersionJobSafe,
+  runRebuildIndexJob,
+  runReindexDocAclJob,
+} from "./services/indexService.js";
 import type { RunnerDeps } from "./services/runner.js";
 import { registerAuth } from "./plugins/auth.js";
 import { healthRoutes, type Checkers } from "./routes/health.js";
@@ -142,10 +152,22 @@ export async function buildApp(
   const clamav = opts.clamav ?? clamdConfigFromEnv();
   const limits = opts.limits ?? uploadLimitsFromEnv();
   const scanDeps = { pool, objectStore, clamav };
+  // Step 5：索引任务与事务事件消费（outbox → index_version 等任务 → 索引器）
+  const indexDeps = buildIndexServiceDeps(pool);
   const jobDeps: RunnerDeps = {
     pool,
     handlers: {
       scan_version: (job) => runScanJob(scanDeps, job),
+      index_version: (job) => runIndexVersionJobSafe(indexDeps, job),
+      apply_tombstone: (job) => runApplyTombstoneJob(indexDeps, job),
+      reindex_doc_acl: (job) => runReindexDocAclJob(indexDeps, job),
+      rebuild_index: (job) => runRebuildIndexJob(indexDeps, job),
+    },
+    outboxHandlers: {
+      "version.parsed": (event) => handleVersionParsed(indexDeps, event),
+      "version.quality_review_decided": (event) =>
+        handleQualityReviewDecided(indexDeps, event),
+      "acl.replaced": (event) => handleAclReplaced(indexDeps, event),
     },
     onClamdUnavailable: async (job, err) => {
       const p = (job.payload ?? {}) as Record<string, string | undefined>;
@@ -172,7 +194,7 @@ export async function buildApp(
     clamav,
     limits,
   });
-  await app.register(governanceRoutes, { store, pool });
+  await app.register(governanceRoutes, { store, pool, indexDeps });
 
   app.get("/openapi.json", { schema: { hide: true } }, async () =>
     app.swagger(),

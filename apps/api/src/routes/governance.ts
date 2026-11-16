@@ -24,11 +24,25 @@ import {
   updateGovernance,
   type QualityReviewStatus,
 } from "../services/governanceService.js";
-import { listJobs, listOutbox, requeueDeadJob } from "../lib/queue.js";
+import {
+  insertOutboxEvent,
+  listJobs,
+  listOutbox,
+  requeueDeadJob,
+  enqueueJob,
+} from "../lib/queue.js";
+import {
+  deleteDocument,
+  GovernanceIndexError,
+  retireVersion,
+  type IndexServiceDeps,
+} from "../services/indexService.js";
 
 export interface GovernanceRoutesOptions {
   store: PgPolicyStore;
   pool: Pool;
+  /** Step 5 索引治理（删除/撤版触达可见性栅栏与 tombstone） */
+  indexDeps?: IndexServiceDeps;
 }
 
 const docIdPattern = /^[a-z0-9][a-z0-9:._-]{2,254}$/i;
@@ -151,6 +165,16 @@ export const governanceRoutes: FastifyPluginAsync<
         throw err;
       }
       const bumped = await store.bumpTenantAuthzGeneration(principal.tenant_id);
+      // Step 5：ACL 变更（含撤权收紧）走事务事件 → 异步重算索引 token；
+      // 查询期 PDP 终审兜底，索引 token 只是候选预过滤
+      await insertOutboxEvent(pool, {
+        event_type: "acl.replaced",
+        tenant_id: principal.tenant_id,
+        aggregate_type: "source_document",
+        aggregate_id: req.params.docId,
+        payload: { doc_id: req.params.docId, count: req.body.entries.length },
+        priority: 2,
+      });
       return { count: req.body.entries.length, bumped, request_id: req.id };
     },
   );
@@ -383,6 +407,165 @@ export const governanceRoutes: FastifyPluginAsync<
         decidedBy: principal.principal_id,
       });
       return { item, request_id: req.id };
+    },
+  );
+
+  // ---- Step 5：删除 / 撤版 / 索引重建（全部 kb-admin；先栅栏后物理清理） ----
+
+  const requireIndexDeps = (): IndexServiceDeps => {
+    if (!opts.indexDeps) {
+      throw new Error("索引服务未装配（indexDeps 缺失）");
+    }
+    return opts.indexDeps;
+  };
+
+  app.delete<{ Params: { docId: string }; Body?: { reason?: string } }>(
+    "/documents/:docId",
+    {
+      ...guard,
+      schema: {
+        description:
+          "删除文档：同事务竖阻断栅栏（manifest.blocked + fencing_token++）并落 tombstone，" +
+          "版本 published→blocked→tombstoned；OpenSearch 物理清理异步执行；" +
+          "迟到发布/激活任务被栅栏拒绝，不得复活旧内容",
+        params: {
+          type: "object",
+          required: ["docId"],
+          properties: {
+            docId: { type: "string", pattern: docIdPattern.source },
+          },
+        },
+        body: {
+          type: "object",
+          properties: { reason: { type: "string", maxLength: 200 } },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const result = await deleteDocument(requireIndexDeps(), {
+        tenantId: principal.tenant_id,
+        docId: req.params.docId,
+        reason: req.body?.reason ?? "admin delete",
+        actor: principal.principal_id,
+      });
+      await store.bumpTenantAuthzGeneration(principal.tenant_id);
+      return { ...result, request_id: req.id };
+    },
+  );
+
+  app.post<{
+    Params: { docId: string; versionId: string };
+    Body?: { reason?: string };
+  }>(
+    "/documents/:docId/versions/:versionId/retire",
+    {
+      ...guard,
+      schema: {
+        description:
+          "撤版：当前版本退出查询。存在 fallback 则 current 回退（旧版恢复可见），" +
+          "否则 manifest 阻断；该版本 chunk 由 tombstone 异步清理",
+        params: {
+          type: "object",
+          required: ["docId", "versionId"],
+          properties: {
+            docId: { type: "string", pattern: docIdPattern.source },
+            versionId: { type: "string", maxLength: 255 },
+          },
+        },
+        body: {
+          type: "object",
+          properties: { reason: { type: "string", maxLength: 200 } },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      try {
+        const result = await retireVersion(requireIndexDeps(), {
+          tenantId: principal.tenant_id,
+          docId: req.params.docId,
+          versionId: req.params.versionId,
+          reason: req.body?.reason ?? "admin retire",
+          actor: principal.principal_id,
+        });
+        await store.bumpTenantAuthzGeneration(principal.tenant_id);
+        return { ...result, request_id: req.id };
+      } catch (err) {
+        if (err instanceof GovernanceIndexError) {
+          throw new AuthError(409, "conflict", err.message);
+        }
+        throw err;
+      }
+    },
+  );
+
+  app.post<{
+    Params: { docId: string; versionId: string };
+  }>(
+    "/documents/:docId/versions/:versionId/reindex",
+    {
+      ...guard,
+      schema: {
+        description:
+          "手动重排索引（kb-admin）：ACL 补齐后重放被拒版本、或修复漂移；" +
+          "时间戳幂等键允许重复触发",
+        params: {
+          type: "object",
+          required: ["docId", "versionId"],
+          properties: {
+            docId: { type: "string", pattern: docIdPattern.source },
+            versionId: { type: "string", maxLength: 255 },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      requireIndexDeps();
+      const { job } = await enqueueJob(pool, {
+        tenant_id: principal.tenant_id,
+        job_type: "index_version",
+        idempotency_key: `index:${req.params.docId}/${req.params.versionId}:${Date.now()}`,
+        priority: 3,
+        payload: {
+          tenant_id: principal.tenant_id,
+          doc_id: req.params.docId,
+          version_id: req.params.versionId,
+        },
+      });
+      return { job_id: job.id, request_id: req.id };
+    },
+  );
+
+  app.post<{ Body?: { force?: boolean } }>(
+    "/admin/index/rebuild",
+    {
+      ...guard,
+      schema: {
+        description:
+          "索引蓝绿重建：新代际全量构建（building）→ 校验文档数/chunk 数/ACL 抽样（ready）" +
+          "→ manifest 激活 + 别名切换（active）；管线指纹未变更时需 force=true",
+        body: {
+          type: "object",
+          properties: { force: { type: "boolean" } },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      requireIndexDeps();
+      const { job } = await enqueueJob(pool, {
+        tenant_id: "system",
+        job_type: "rebuild_index",
+        idempotency_key: `rebuild:${Date.now()}`,
+        priority: 2,
+        max_attempts: 2,
+        payload: { force: req.body?.force === true },
+      });
+      return { job_id: job.id, request_id: req.id };
     },
   );
 };

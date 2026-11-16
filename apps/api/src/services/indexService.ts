@@ -1,0 +1,424 @@
+/**
+ * 索引服务（Step 5）：任务/事件与 @kb/retrieval 编排器的桥。
+ * - outbox：version.parsed / version.quality_review_decided(approve) → 入队 index_version
+ * - job：index_version / apply_tombstone / reindex_doc_acl / rebuild_index
+ * - 治理：删除文档（栅栏+tombstone）、撤版（current 回退或阻断）
+ * 日志只输出 id/状态/计数，不输出块文本与原文（硬规则 8）。
+ */
+import type { Pool } from "pg";
+import {
+  AclMissingError,
+  OpenSearchClient,
+  PipelineChangedError,
+  applyTombstone,
+  buildEmbedder,
+  indexVersion,
+  rebuildGeneration,
+  reindexDocAcl,
+  resolvePipeline,
+  INDEX_PIPELINE_VERSION,
+  blockDocument,
+  ManifestBlockedError,
+  StaleFencingTokenError,
+  VersionStateError,
+  type EmbeddingProvider,
+} from "@kb/retrieval";
+import type { JobRecord, OutboxRecord } from "../lib/queue.js";
+import { enqueueJob, insertOutboxEvent } from "../lib/queue.js";
+
+export interface IndexServiceDeps {
+  pool: Pool;
+  os: OpenSearchClient;
+  embedder: EmbeddingProvider;
+}
+
+export function buildOsClientFromEnv(): OpenSearchClient {
+  return new OpenSearchClient(process.env["OPENSEARCH_NODE"]);
+}
+
+export function buildEmbedderFromEnv(): EmbeddingProvider {
+  return buildEmbedder(resolvePipeline().embedding);
+}
+
+/** 生产装配（env 驱动；缺省确定性 mock，真实 provider 经 env 接入） */
+export function buildIndexServiceDeps(pool: Pool): IndexServiceDeps {
+  return {
+    pool,
+    os: buildOsClientFromEnv(),
+    embedder: buildEmbedderFromEnv(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// job handlers
+// ---------------------------------------------------------------------------
+
+export async function runIndexVersionJob(
+  deps: IndexServiceDeps,
+  job: JobRecord,
+): Promise<void> {
+  const p = (job.payload ?? {}) as Record<string, string | undefined>;
+  if (!p["tenant_id"] || !p["doc_id"] || !p["version_id"]) {
+    throw new Error(`index_version payload 缺少定位字段: job ${job.id}`);
+  }
+  const result = await indexVersion(deps, {
+    tenantId: p["tenant_id"],
+    docId: p["doc_id"],
+    versionId: p["version_id"],
+  });
+  // AclMissing 属确定性失败：重试无意义，任务记成功并留 failed 原因在版本上？
+  // ——不：保持显式失败语义，由下面 filter 决定
+  void result;
+}
+
+/**
+ * AclMissingError / VersionStateError 属确定性失败（重试无意义）：
+ * 让任务成功完成但记录告警事件，避免死信堆积；其余错误（OS 不可达、栅栏竞态）
+ * 按普通失败走重试/退避。
+ */
+export async function runIndexVersionJobSafe(
+  deps: IndexServiceDeps,
+  job: JobRecord,
+): Promise<void> {
+  try {
+    await runIndexVersionJob(deps, job);
+  } catch (err) {
+    if (
+      err instanceof AclMissingError ||
+      err instanceof VersionStateError ||
+      err instanceof PipelineChangedError
+    ) {
+      await insertOutboxEvent(deps.pool, {
+        event_type: "index_version.rejected",
+        tenant_id: job.tenant_id,
+        aggregate_type: "job",
+        aggregate_id: String(job.id),
+        payload: {
+          job_id: job.id,
+          doc_id: (job.payload as Record<string, string>)["doc_id"],
+          version_id: (job.payload as Record<string, string>)["version_id"],
+          reason: err.message.slice(0, 500),
+        },
+        priority: 4,
+      }).catch(() => undefined);
+      return; // 确定性失败：不重试
+    }
+    throw err;
+  }
+}
+
+export async function runApplyTombstoneJob(
+  deps: IndexServiceDeps,
+  job: JobRecord,
+): Promise<void> {
+  const p = (job.payload ?? {}) as Record<string, number | undefined>;
+  if (!p["tombstone_id"])
+    throw new Error(`apply_tombstone payload 缺少 tombstone_id`);
+  await applyTombstone(deps, Number(p["tombstone_id"]));
+}
+
+export async function runReindexDocAclJob(
+  deps: IndexServiceDeps,
+  job: JobRecord,
+): Promise<void> {
+  const p = (job.payload ?? {}) as Record<string, string | undefined>;
+  if (!p["tenant_id"] || !p["doc_id"]) {
+    throw new Error(`reindex_doc_acl payload 缺少定位字段`);
+  }
+  await reindexDocAcl(deps, { tenantId: p["tenant_id"], docId: p["doc_id"] });
+}
+
+export async function runRebuildIndexJob(
+  deps: IndexServiceDeps,
+  job: JobRecord,
+): Promise<void> {
+  const p = (job.payload ?? {}) as Record<string, boolean | undefined>;
+  await rebuildGeneration(deps, { force: p["force"] === true });
+}
+
+// ---------------------------------------------------------------------------
+// outbox handlers（事务事件 → 索引任务）
+// ---------------------------------------------------------------------------
+
+export async function handleVersionParsed(
+  deps: IndexServiceDeps,
+  event: OutboxRecord,
+): Promise<void> {
+  const p = event.payload as Record<string, string>;
+  if (p["quality"] && p["quality"] !== "passed") return; // 复核/失败版本不索引
+  if (!p["doc_id"] || !p["version_id"]) return; // 契约不符：忽略（不伪造索引）
+  await enqueueIndexJob(deps, event.tenant_id, p["doc_id"], p["version_id"]);
+}
+
+export async function handleQualityReviewDecided(
+  deps: IndexServiceDeps,
+  event: OutboxRecord,
+): Promise<void> {
+  const p = event.payload as Record<string, string>;
+  if (p["decision"] !== "approve") return;
+  if (!p["doc_id"] || !p["version_id"]) return;
+  await enqueueIndexJob(deps, event.tenant_id, p["doc_id"], p["version_id"]);
+}
+
+export async function handleAclReplaced(
+  deps: IndexServiceDeps,
+  event: OutboxRecord,
+): Promise<void> {
+  const p = event.payload as Record<string, string>;
+  await enqueueJob(deps.pool, {
+    tenant_id: event.tenant_id,
+    job_type: "reindex_doc_acl",
+    idempotency_key: `acl:${event.tenant_id}/${p["doc_id"]}:${new Date()
+      .toISOString()
+      .slice(0, 14)}`,
+    priority: 3,
+    payload: { tenant_id: event.tenant_id, doc_id: p["doc_id"] },
+  });
+}
+
+async function enqueueIndexJob(
+  deps: IndexServiceDeps,
+  tenantId: string,
+  docId: string,
+  versionId: string,
+): Promise<void> {
+  if (!docId || !versionId) return;
+  await enqueueJob(deps.pool, {
+    tenant_id: tenantId,
+    job_type: "index_version",
+    idempotency_key: `index:${docId}/${versionId}:${INDEX_PIPELINE_VERSION}`,
+    priority: 3,
+    payload: { tenant_id: tenantId, doc_id: docId, version_id: versionId },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 治理：删除 / 撤版（先栅栏后清理；同事务落 tombstone 与任务）
+// ---------------------------------------------------------------------------
+
+export class GovernanceIndexError extends Error {}
+
+/** 删除文档：manifest 阻断 + token++ + 全版本终态化 + tombstone（物理清理异步） */
+export async function deleteDocument(
+  deps: IndexServiceDeps,
+  input: { tenantId: string; docId: string; reason: string; actor: string },
+): Promise<{ fencingToken: number; tombstoneId: number; versions: number }> {
+  const client = await deps.pool.connect();
+  try {
+    await client.query("BEGIN");
+    const doc = await client.query(
+      `SELECT 1 FROM source_document
+      WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+      [input.tenantId, input.docId],
+    );
+    if (doc.rowCount === 0) {
+      throw new GovernanceIndexError(`文档不存在: ${input.docId}`);
+    }
+    const { fencingToken } = await blockDocument(
+      client,
+      input.tenantId,
+      input.docId,
+      `deleted: ${input.reason}`.slice(0, 200),
+    );
+    // published → blocked → tombstoned（两次合法转换）；其余非终态版本留在原状态，
+    // 但 manifest 已阻断：任何后续发布/激活任务都会 fail closed
+    await client.query(
+      `UPDATE source_version SET status = 'blocked', updated_at = now()
+       WHERE tenant_id = $1 AND doc_id = $2 AND status = 'published'`,
+      [input.tenantId, input.docId],
+    );
+    const v = await client.query<{ id: string }>(
+      `UPDATE source_version SET status = 'tombstoned', retired_at = now(),
+              updated_at = now()
+       WHERE tenant_id = $1 AND doc_id = $2 AND status = 'blocked'
+       RETURNING id`,
+      [input.tenantId, input.docId],
+    );
+    await client.query(
+      `UPDATE source_document SET current_version_id = NULL, updated_at = now()
+       WHERE tenant_id = $1 AND doc_id = $2`,
+      [input.tenantId, input.docId],
+    );
+    const tombstone = await client.query<{ id: number }>(
+      `SELECT id FROM index_tombstone
+       WHERE tenant_id = $1 AND doc_id = $2 AND applied_at IS NULL
+       ORDER BY id DESC LIMIT 1`,
+      [input.tenantId, input.docId],
+    );
+    const tombstoneId = tombstone.rows[0]!.id;
+    await enqueueJob(client, {
+      tenant_id: input.tenantId,
+      job_type: "apply_tombstone",
+      idempotency_key: `tomb:${input.tenantId}/${input.docId}:doc:${tombstoneId}`,
+      priority: 1,
+      payload: {
+        tombstone_id: tombstoneId,
+        tenant_id: input.tenantId,
+        doc_id: input.docId,
+      },
+    });
+    await insertOutboxEvent(client, {
+      event_type: "document.tombstoned",
+      tenant_id: input.tenantId,
+      aggregate_type: "source_document",
+      aggregate_id: input.docId,
+      payload: {
+        doc_id: input.docId,
+        reason: input.reason.slice(0, 200),
+        actor: input.actor,
+        fencing_token: fencingToken,
+      },
+      priority: 2,
+    });
+    await client.query("COMMIT");
+    return {
+      fencingToken,
+      tombstoneId,
+      versions: v.rows.length,
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * 撤版：当前版本退出查询。有 fallback → current 回退到 fallback（旧版恢复可见）；
+ * 无 fallback → manifest 阻断（该文档不可见）。版本 published→blocked，tombstone
+ * 只清该版本 chunk。迟到 index 任务被栅栏拒绝，不得复活。
+ */
+export async function retireVersion(
+  deps: IndexServiceDeps,
+  input: {
+    tenantId: string;
+    docId: string;
+    versionId: string;
+    reason: string;
+    actor: string;
+  },
+): Promise<{ mode: "fallback" | "blocked"; fencingToken: number }> {
+  const client = await deps.pool.connect();
+  try {
+    await client.query("BEGIN");
+    const v = await client.query<{ status: string }>(
+      `SELECT status FROM source_version
+       WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3 FOR UPDATE`,
+      [input.tenantId, input.docId, input.versionId],
+    );
+    if (v.rows.length === 0) {
+      throw new GovernanceIndexError(
+        `版本不存在: ${input.docId}/${input.versionId}`,
+      );
+    }
+    if (v.rows[0]!.status !== "published") {
+      throw new GovernanceIndexError(
+        `仅 published 版本可撤版（当前 ${v.rows[0]!.status}）`,
+      );
+    }
+    const m = await client.query<{
+      current_version_id: string | null;
+      fallback_version_id: string | null;
+      fencing_token: string;
+    }>(
+      `SELECT current_version_id, fallback_version_id, fencing_token
+       FROM query_visibility_manifest WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+      [input.tenantId, input.docId],
+    );
+    const manifest = m.rows[0];
+    if (!manifest || manifest.current_version_id !== input.versionId) {
+      throw new GovernanceIndexError(
+        `版本不是当前可见版本（current=${manifest?.current_version_id ?? "无"}），不能撤版`,
+      );
+    }
+    let mode: "fallback" | "blocked";
+    if (manifest.fallback_version_id) {
+      mode = "fallback";
+      await client.query(
+        `UPDATE query_visibility_manifest
+         SET current_version_id = $3, fallback_version_id = NULL,
+             fencing_token = fencing_token + 1, updated_at = now()
+         WHERE tenant_id = $1 AND doc_id = $2`,
+        [input.tenantId, input.docId, manifest.fallback_version_id],
+      );
+      await client.query(
+        `UPDATE source_document SET current_version_id = $3, updated_at = now()
+         WHERE tenant_id = $1 AND doc_id = $2`,
+        [input.tenantId, input.docId, manifest.fallback_version_id],
+      );
+    } else {
+      mode = "blocked";
+      await blockDocument(
+        client,
+        input.tenantId,
+        input.docId,
+        `version_retired: ${input.reason}`.slice(0, 200),
+        { versionId: input.versionId },
+      );
+      await client.query(
+        `UPDATE query_visibility_manifest SET current_version_id = NULL,
+             updated_at = now()
+         WHERE tenant_id = $1 AND doc_id = $2`,
+        [input.tenantId, input.docId],
+      );
+      await client.query(
+        `UPDATE source_document SET current_version_id = NULL, updated_at = now()
+         WHERE tenant_id = $1 AND doc_id = $2`,
+        [input.tenantId, input.docId],
+      );
+    }
+    await client.query(
+      `UPDATE source_version SET status = 'blocked', retired_at = now(), updated_at = now()
+       WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3`,
+      [input.tenantId, input.docId, input.versionId],
+    );
+    const tombstone = await client.query<{ id: number }>(
+      `SELECT id FROM index_tombstone
+       WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3 AND applied_at IS NULL
+       ORDER BY id DESC LIMIT 1`,
+      [input.tenantId, input.docId, input.versionId],
+    );
+    if (tombstone.rows[0]) {
+      await enqueueJob(client, {
+        tenant_id: input.tenantId,
+        job_type: "apply_tombstone",
+        idempotency_key: `tomb:${input.tenantId}/${input.docId}:${input.versionId}:${tombstone.rows[0]!.id}`,
+        priority: 1,
+        payload: {
+          tombstone_id: tombstone.rows[0]!.id,
+          tenant_id: input.tenantId,
+          doc_id: input.docId,
+        },
+      });
+    }
+    await insertOutboxEvent(client, {
+      event_type: "version.retired",
+      tenant_id: input.tenantId,
+      aggregate_type: "source_version",
+      aggregate_id: `${input.docId}/${input.versionId}`,
+      payload: {
+        doc_id: input.docId,
+        version_id: input.versionId,
+        mode,
+        reason: input.reason.slice(0, 200),
+        actor: input.actor,
+      },
+      priority: 2,
+    });
+    await client.query("COMMIT");
+    return { mode, fencingToken: Number(manifest.fencing_token) + 1 };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export {
+  AclMissingError,
+  ManifestBlockedError,
+  StaleFencingTokenError,
+  VersionStateError,
+};

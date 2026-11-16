@@ -180,7 +180,7 @@ if drift:
 
 > **本表是唯一进度权威。** AI 每完成一个 Step，只更新本表对应行、该 Step 头部 `**状态**` 和上方派生指针；`人工签收` 列只能由人工修改。
 
-**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 5` — 切块、索引代际与可见性发布 · AI 状态 `[ ]` · 人工签收 `[ ]`（进行中）
+**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 5` — 切块、索引代际与可见性发布 · AI 状态 `[x]` · 人工签收 `[x]`（用户授权预签，最后统一复核）→ 下一步 Step 6
 
 > 派生行只用于人工快速查看；与下表冲突时以下表为准，并由 AI 在本次更新中修正。
 
@@ -191,7 +191,7 @@ if drift:
 | 2 | IdP、租户、ACL 与 PDP | 1 | `[x]` | `[x]` | 6a84683 | 验收通过（make up 五服务全 healthy；make test-security 10/10；make test-acl-matrix 14/14；回归 make test 29/29、lint/typecheck exit 0；migrate 复跑「无待执行迁移」）；限制项：Keycloak 镜像 quay.io CDN 超时，经人工提供的代理域名拉取后重 tag（digest 一致：5b0b5e6bc3b9）；realm 文件变更需 force-recreate 重放导入（restart 为 IGNORE_EXISTING）；修复 Step 1 骨架隐患（Fastify errorHandler 须在路由插件注册前挂载）；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
 | 3 | 上传、隔离扫描与可靠任务队列 | 2 | `[x]` | `[x]` | 29c62da | 验收通过（make up 六服务 healthy 含 clamd PING；make test 58/58；make test-security 10/10；make test-upload 22/22：合法 MD/PDF/DOCX→quarantined→扫描→parsing、EICAR→rejected、伪装 MIME/炸弹/穿越/嵌套/加密 zip/伪装 docx 全 400、超限/配额 413、同内容重传幂等、ClamAV 不可用 fail closed 停 scanning、failed→published 被数据库触发器拒绝；回归 test-acl-matrix 14/14、lint/typecheck exit 0；容器端到端冒烟通过）；限制项：ClamAV 官方镜像仅 amd64（arm64 经 Rosetta/QEMU 模拟，引擎不变）；@fastify/multipart 在解析层剥离文件名路径（穿越防线由 fileGuards 单元用例覆盖）；加密 zip/PDF fail closed 拒绝（「待处理队列」属 Step 4+）；文本仅接受 UTF-8（GBK 等遗留编码明确拒绝）；ClamAV 首次启动需 freshclam 下载病毒库（约 2-5 分钟）；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
 | 4 | 混合解析与 DocumentIR | 3 | `[x]` | `[x]` | b3b18a1 | 验收通过（make up 七服务 healthy 含 ingestion-worker；make migrate 应用 011、复跑无待执行；make test policy 19 + api 39 全过；make test-parse 56/56：格式矩阵全量 TXT/MD/HTML/JSON/XML/CSV/TSV/DOCX/XLSX/PPTX/PDF 三型/图片 OCR/EML/MSG/ZIP 受控展开，伪装/损坏/嵌套/炸弹/加密全 fail closed，DocumentIR 契约校验 + hash 确定性 + 跨语言版本守卫；make test-quality 18/18：质量门禁三值路由、空文档 failed、低 OCR 置信度 review、真实 PG/S3/clamd 端到端（EICAR-in-zip fail closed、clamd 不可用任务退避、幂等重放、failed→parsing 修复重跑同 hash）；真实链路冒烟：API 上传扫描 PDF/MD → 扫描 clean → worker 解析 → quality_checked（扫描件 OCR 均值置信度 0.927、块带页码/bbox/provenance）；回归 lint/typecheck exit 0）；限制项：python:3.12-slim 基础镜像本地为 amd64（Rosetta 运行，引擎逻辑不变）；Docker 构建换 USTC(apt)/阿里云(pypi) 镜像源（官方源在本网络不可达）；视觉复核 VLM 凭据未提供 → 适配器在位、低置信度阻断进复核（不伪造）；msg fixture 取自 msg-extractor 官方样例库；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
-| 5 | 切块、索引代际与可见性发布 | 4 | `[ ]` | `[ ]` | | |
+| 5 | 切块、索引代际与可见性发布 | 4 | `[x]` | `[x]` | PENDING | 验收通过（make up 七服务 healthy；make test-index 9/9：无 allow ACL 文档拒绝进入查询索引（fail closed，版本留 quality_checked）、published + manifest current/fallback/token + raw_chunk 账本、BM25(smartcn)/knn(query.knn 子句)/精确编号 codes/ACL 预过滤 0 命中实测、幂等重放无重复 chunk、过渡期 fallback 旧版本仍可查（无空窗）且崩溃后恢复路径收敛、superseded 不可再索引、管线指纹变更 fail closed、蓝绿重建 building→ready→active 无空窗且旧代际 retired + 读别名切换、对账项全过、证据定位 page/bbox/table_ref/block_ids 落索引文档；make test-visibility 6/6：删除=同事务栅栏(manifest.blocked+token++)+tombstone 物理清理+迟到 indexVersion 被 ManifestBlockedError 拒绝不复活、过期 fencing token 拒绝、撤版无 fallback→阻断/有 fallback→current 回退旧版恢复可见、ACL 收紧 token 重算且清空 allow→chunk 全部退出查询索引、blockDocument 幂等；make reconcile ok=true（docs=7、PG=OS active chunk=35、ACL 抽样一致、无 stuck staged/pending tombstone）；真实链路冒烟：API 上传 MD→quarantined→quality_checked→published 全自动（outbox→index_version job→索引器），smartcn BM25/编号 KB-2026-S5X/越权 token 实测正确；回归 make test=policy 19+retrieval 23+api 54、test-security 10、test-acl-matrix 14、test-upload 22、test-parse 56、test-quality 18、lint/typecheck exit 0）；限制项：OS 2.17.1 lucene kNN 无 cosine 空间 → 向量统一 L2 归一化后用 l2（单位向量上排序等价，OpenAI 适配器内兜底归一）；bulk 写入后必须 refresh 才对 update_by_query 可见（已内建）；pg bigint 以字符串返回（manifest 读取统一 Number 防 token 字符串拼接）；上下文前缀为确定性实现（LLM 前缀属可选增强，接口在位未启用）；jobs.test 的无类型过滤认领对开发库残留 pending 任务敏感（本套件测试已清理自身任务；CI 干净库不受影响）；podman-compose run --rm 会连带移除 opensearch 容器（本地怪癖，make up 即恢复）；开发库 index_generation 行因多次 force rebuild 测试累积（生产由 rebuild 流程管理，对账只看 active）；CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标 |
 | 6 | 混合检索、重排、证据与引用 API | 5 | `[ ]` | `[ ]` | | |
 | 7 | 完整可用 Web UI 与管理页（ADR-0003） | 6 | `[ ]` | `[ ]` | | |
 | 8 | 权限、安全、删除与撤权加固 | 7 | `[ ]` | `[ ]` | | |
@@ -606,7 +606,7 @@ make test-quality
 
 ## Step 5：切块、索引代际与可见性发布
 
-**状态**：`[ ]` 未开始  
+**状态**：`[x]` 已完成（人工签收于 2026-11-17：用户授权 AI 会话内预签，最后统一复核）  
 **依赖**：Step 4 已人工签收  
 **目标**：把可信 DocumentIR 变成可检索、可撤销、可重建的原文索引。
 

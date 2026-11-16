@@ -47,3 +47,12 @@ jobs:
 
       - name: ACL 策略矩阵测试
         run: make test-acl-matrix
+
+      - name: 索引与切块测试（Step 5）
+        run: make test-index
+
+      - name: 可见性栅栏测试（Step 5）
+        run: make test-visibility
+
+      - name: 索引对账（Step 5）
+        run: make reconcile

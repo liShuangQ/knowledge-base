@@ -1,13 +1,13 @@
-# 企业级知识库 Makefile —— Step 4：混合解析与 DocumentIR
+# 企业级知识库 Makefile —— Step 5：切块、索引代际与可见性发布
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility reconcile lint typecheck fmt
 
 help: ## 显示可用目标
-	@echo "企业级知识库（Step 4：混合解析与 DocumentIR）"
+	@echo "企业级知识库（Step 5：切块、索引代际与可见性发布）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
@@ -54,6 +54,19 @@ test-parse: ## Step 4：解析回归（容器内 pytest：全格式解析器/契
 test-quality: ## Step 4：质量门禁与 Worker 端到端（真实 PG/S3/clamd；需先 make up + make migrate）
 	$(COMPOSE) run --rm ingestion-worker python -m pytest \
 	  tests/test_quality_gates.py tests/test_worker_e2e.py -q
+
+test-index: ## Step 5：切块/向量/OpenSearch 索引集成（真实 PG/OS；需先 make up + make migrate）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:index; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-visibility: ## Step 5：可见性栅栏/代际切换/删除撤权（真实 PG/OS；需先 make up + make migrate）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:visibility; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+reconcile: ## Step 5：索引对账（文档数/chunk 数/ACL 抽样/当前版本数；漂移即非零退出）
+	pnpm --filter @kb/api run reconcile
 
 lint: ## ESLint + Prettier 检查
 	pnpm run lint

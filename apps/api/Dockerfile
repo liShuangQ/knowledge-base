@@ -10,11 +10,13 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
 COPY apps/api/package.json apps/api/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/policy/package.json packages/policy/
+COPY packages/retrieval/package.json packages/retrieval/
 RUN pnpm install --frozen-lockfile --filter @kb/api...
 
 COPY packages/contracts packages/contracts
 COPY packages/policy packages/policy
-RUN pnpm --filter @kb/policy run build
+COPY packages/retrieval packages/retrieval
+RUN pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build
 COPY apps/api apps/api
 RUN pnpm --filter @kb/api exec tsc -p tsconfig.json
 RUN pnpm --filter @kb/api --prod deploy /out
