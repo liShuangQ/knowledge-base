@@ -1,0 +1,1168 @@
+# 企业级知识库：可运行实施计划与 AI 执行手册
+
+> **文档性质**：面向执行型 AI 编码代理的施工指令 + 人工签收台账。本文档不是项目介绍。
+> **第一读者**：AI 编码代理——按 §0 协议自己判定“当前 Step”，只执行那一个，然后停止。
+> **第二读者**：项目负责人——只负责提供外部条件，并在 §1 表“人工签收”列签字。
+> **文档状态**：执行版 v1.1
+> **日期**：2026-11-16
+> **配套设计**：[企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md](./企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md)
+> **目标**：从当前空工作区开始，分步骤构建一个可本地启动、可上传多格式文档、可检索问答、可引用原文、具备权限隔离、Wiki、有界 Agent 和评测门禁的企业级试点基线。
+> **重要边界**：本计划完成的是“可运行的工程基线”，不等于取得真实企业 IdP、生产源系统 ACL、正式安全认证、全量评测集和法定合规资质。这些必须在试点上线前接入和验收。
+
+---
+
+## 0. AI 执行协议（本文档的第一读者是 AI）
+
+> 本文件是**给执行型 AI 编码代理的施工指令**，不是项目介绍。人工只做两件事：提供外部条件、在 §1 “人工签收”列签字。
+>
+> AI 读到本文件后，必须自己按 §0.3 算出“当前 Step”，只执行那一个，然后停止。**不要反问“做哪一步”。**
+
+### 0.0 唯一入口提示词（人工每次只粘贴这一段）
+
+```text
+工作区：/Users/lishuangqi/Desktop/knowledge-base
+必读设计：/Users/lishuangqi/Desktop/knowledge-base/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md
+必读计划：/Users/lishuangqi/Desktop/knowledge-base/企业级知识库_可运行实施计划与AI任务包.md
+
+请读取以上两份文件，按计划文档 §0「AI 执行协议」自行判定当前 Step，并且只执行那一个 Step。
+先输出执行宣言（§0.5），再开始实现；完成后按 §4 汇报并停止。
+不要询问我做哪一步，不要一次做多步，不要修改验收条件，不要改“人工签收”列。
+如果使用 /goal，最多 30 轮；达到上限仍未通过则停止并列出未完成项。
+```
+
+需要强制指定某一步时（重做 / 补验收 / 修复回归），在上面末尾追加一行：
+
+```text
+本次强制执行 Step N；原因：<重做 / 补验收 / 修复回归>。仍需先做依赖与漂移检查，前置未签收则以 [!] 停止。
+```
+
+如果人工只发来“继续”“接着做”“下一步”这类短指令，等同粘贴上面的 §0.0，仍然按 §0.3 自行判定当前 Step，不得要求人工复述目标。
+
+### 0.1 角色边界
+
+| 角色 | 职责 | 不该做 |
+|---|---|---|
+| AI（执行者） | 判定当前 Step、实现、跑验收、更新台账、提交 | 重新规划架构、改验收条件、跳步、代替人工签收 |
+| 人工（负责人） | 提供凭据 / 语料 / 决策，检查并签收 | 手工判断“AI 做到哪一步了” |
+
+- 架构已在配套设计中冻结；本计划只负责“按顺序把已定架构落成可运行代码”。
+- 本计划是唯一任务来源，§1 进度表是唯一进度权威。不要新建第二套进度文件。
+
+### 0.2 会话启动流程（按序执行，不得调换）
+
+1. 读配套设计中与当前 Step 相关的章节，不必通读后重新设计架构。
+2. 读本文件 §0、§1、§2、§3、§4，以及当前 Step 的完整小节（含“不在本步做”）。
+3. 执行 §0.3 判定当前 Step。
+4. 执行 §0.4 漂移检查。
+5. 输出 §0.5 执行宣言。
+6. 只实现该 Step，运行该 Step“验收”下的**全部**命令。
+7. 按 §0.6 更新台账并提交。
+8. 按 §4 输出交付格式，然后停止。
+
+### 0.3 当前 Step 判定算法
+
+**解析锚点**（让 AI 稳定解析，不靠猜）：
+
+- 进度表：本文件中形如 `| 3 | ... |` 的行；第 1 列是 Step 号，第 4 列是 `AI 状态`，第 5 列是 `人工签收`。
+- Step 小节：标题形如 `## Step 3：...` 或 `## Step 13（可选）：...`；小节内有一行以 `**状态**：` 开头，后面跟 `[ ]`、`[~]`、`[x]` 或 `[!]`。
+
+**判定过程**（按 Step 升序扫描 §1 表）：
+
+如果仓库里已经存在 `scripts/next_step.py`（Step 0 的产物），先运行它，再与 §1 表核对；两者不一致时**以 §1 表为准**，并在本次更新中修正脚本。
+
+```text
+current = 最小的 Step，使 人工签收 ≠ [x]
+
+if 没有这样的 Step:
+    全部完成 → 只输出“主计划已完成”+ Step 13 启用条件，停止
+
+# 双向一致性检查（表被手工改乱、或有人越级完成时触发）
+drift = 存在 s < current，使 s.AI状态 ≠ [x] 或 s.人工签收 ≠ [x]
+     或 存在 s > current，使 s.AI状态 = [x] 或 s.人工签收 = [x]
+if drift:
+    → 按 §0.4 输出漂移报告并停止，不要自行修正台账
+
+按 current.AI状态 分派：
+    [ ]   → 执行 current
+    [~]   → 续做 current 的未完成部分（备注写明做到哪）
+    [x]   → 已自验收、待签收：只输出待签收摘要并请人工签收，停止，不执行下一步
+    [!]   → 阻塞：只输出阻塞原因、缺少的外部输入、解阻第一步，停止
+```
+
+**补充规则**：
+
+- **Step 13 是可选步骤**：只有 §1 备注含 `启用` 时才执行；否则输出“Step 13 未启用，主计划视为完成”，不要自行开工。
+- **子步骤**：若 §1 备注含 `子步:4A`，本次只做 4A 的剩余部分；4A、4B 都完成后才可把 Step 4 置 `[x]`，备注改为 `子步:完成`。
+- **免签收推进**：若人工在备注写 `免签收`，AI 可把已 `[x]` 的步骤视为已签收，继续判定下一步（仍然一会话只做一个 Step）。
+- AI 任何情况下都**不得**把 `人工签收` 改成 `[x]`。
+
+### 0.4 漂移检查：文档状态与仓库不一致时，不要猜
+
+| 检查项 | 方法 | 冲突处理 |
+|---|---|---|
+| 提交证据 | `git log --oneline` 中每个已 `[x]` 的 Step 应有 `step(N):` 提交 | 表说完成但无提交 → 视为未完成，报告并请求重做 |
+| 产物证据 | 该 Step“验收”依赖的文件、迁移、测试、Makefile 目标是否存在 | 缺产物不得标 `[x]` |
+| 工作区残留 | `git status --short` | 有未提交残留先报告，不要顺手并入本 Step 提交 |
+| 镜像一致 | §1 表状态 vs 每个 Step 头部 `**状态**` | 不一致时以 §1 表为准，并在本次更新中修正镜像 |
+
+- 证据强度：真实命令输出 > 提交记录 > 产物存在 > 文档声明。
+- 冲突时**既不自动前进、也不自动回退台账**：输出漂移报告，停止，等人工裁定。
+- 唯一例外：仓库为空且 §1 显示 Step 0 未开始——这是正常起点，直接执行。
+
+### 0.5 执行宣言（动手前必须输出）
+
+```text
+[执行宣言]
+当前 Step: <N — 名称>
+判定依据: Step 0..N-1 人工签收均为 [x]；Step N 人工签收=[ ]，AI 状态=[ ]
+子步: <无 / 4B>
+上次完成: Step <N-1>（commit <hash>；N=0 时写“无，当前为空仓库”）
+本次范围: 仅 Step N；本步明确不做 <下一步的核心内容>
+验收命令: <逐条列出，来自本 Step“验收”>
+外部依赖/缺件: <无 / 具体项>
+漂移检查: <通过 / 具体冲突>
+```
+
+前置不满足时，宣言写 `判定依据: 前置未满足`，随后停止，不得开始写代码。
+
+### 0.6 台账与提交约定
+
+- 唯一台账：§1 表（含各 Step 头部状态镜像）。禁止另建 `PROGRESS.md`、`state.json`、看板等第二套状态。
+- 每次更新台账必须同时改三处：§1 对应行（AI 状态 / Commit / 备注）、该 Step 头部 `**状态**`、§1 上方派生指针。若某 Step 提示词只提到其中一部分，以本节为准。§5 签收清单是人工用的，AI 不得勾选。
+- 每步一个提交，message 固定 `step(N): <一句话>`；子步用 `step(4B): <一句话>`。
+- 提交内容 = 本 Step 变更 + 本次台账更新；不夹带下一步的骨架代码。
+- 备注列必须写：验收结果（通过 / 失败的关键行）、commit hash、限制项。**只写“已完成”视为未完成。**
+- 各 Step 提示词中的“提交独立 commit”，一律按本节约定执行。
+
+### 0.7 硬约束（违反任一条，本步判定为失败）
+
+1. 一次会话只做一个 Step；不合并、不跳步、不预埋下一步。
+2. 不改验收命令、不降低门禁、不删除或跳过测试来换取通过。
+3. 没有真实命令输出不得标 `[x]`；不得编造输出，也不得“推定通过”。
+4. 不改 `人工签收`、不改依赖顺序、不改里程碑范围。
+5. 缺凭据、真实语料、IdP / ACL 数据、产品决策 → 标 `[!]` 并停止，说明需要什么。
+6. 权限判断不交给模型；未授权内容不进上下文；原文不落到日志、trace、SSE 或缓存。
+7. 不引入与本 Step 无关的新技术栈或大依赖。
+
+### 0.8 停止与交接
+
+一个 Step 完成、失败或阻塞后，都必须**停止**，不得继续下一个 Step。会话最后一行写：
+
+```text
+本步结束。等待人工处理：<签收 / 提供 X / 裁定漂移>。
+```
+
+### 0.9 为什么不用 `/goal` 一次做完
+
+`/goal` 的作用是在同一会话内持续执行，直到评估器认为条件满足；评估器只根据会话中已经出现的内容判断，不自己运行命令或读取文件。因此：
+
+- 一个 `/goal` 只能管理一个**可验证里程碑**，不能管理整个企业级项目。
+- 每个 Step 的验收命令必须由 AI 实际运行，并把输出留在会话中。
+- 每步都应有“最多 N 轮；缺少外部条件即停止”的约束，防止无界循环。
+- 长会话会累积上下文偏差，Step 之间应重新开新会话。
+
+**推荐总批次：13 个主步骤，实际约 13～17 个 AI 会话。** Step 1、4、8、10 可能因环境差异拆成两次；可选 Step 13 仅在评测触发时执行。
+
+### 0.10 状态标记
+
+| 标记 | 含义 |
+|---|---|
+| `[ ]` | 未开始 |
+| `[~]` | 进行中（上次未做完，本次续做） |
+| `[x]` | AI 自验收通过，等待人工签收或已签收 |
+| `[!]` | 阻塞，必须记录原因和下一步 |
+
+进度只允许在 §1 表和每个 Step 的 `**状态**` 行、备注中更新；不得修改验收条件来“让任务通过”。
+
+---
+
+## 1. 进度总表
+
+> **本表是唯一进度权威。** AI 每完成一个 Step，只更新本表对应行、该 Step 头部 `**状态**` 和上方派生指针；`人工签收` 列只能由人工修改。
+
+**当前阶段（派生值，AI 每次会话结束时按 §0.3 重算覆盖）**：`Step 0` — 项目冻结、ADR 与工程骨架 · AI 状态 `[x]` · 人工签收 `[ ]`（待人工签收）
+
+> 派生行只用于人工快速查看；与下表冲突时以下表为准，并由 AI 在本次更新中修正。
+
+| Step | 交付里程碑 | 依赖 | AI 状态 | 人工签收 | Commit | 备注 |
+|---|---|---|---|---|---|---|
+| 0 | 项目冻结、ADR 与工程骨架 | 无 | `[x]` | `[ ]` | | 验收通过（verify_step0 全 PASS；next_step 初始输出 step:0/action:execute；make help 正常）；限制项：仅骨架与冻结文档，无业务代码 |
+| 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[ ]` | `[ ]` | | |
+| 2 | IdP、租户、ACL 与 PDP | 1 | `[ ]` | `[ ]` | | |
+| 3 | 上传、隔离扫描与可靠任务队列 | 2 | `[ ]` | `[ ]` | | |
+| 4 | 混合解析与 DocumentIR | 3 | `[ ]` | `[ ]` | | |
+| 5 | 切块、索引代际与可见性发布 | 4 | `[ ]` | `[ ]` | | |
+| 6 | 混合检索、重排、证据与引用 API | 5 | `[ ]` | `[ ]` | | |
+| 7 | 最小可用 Web UI 与管理页 | 6 | `[ ]` | `[ ]` | | |
+| 8 | 权限、安全、删除与撤权加固 | 7 | `[ ]` | `[ ]` | | |
+| 9 | LLM Wiki、claim 权限与失效 | 8 | `[ ]` | `[ ]` | | |
+| 10 | 自研 Harness 与有界 Agentic RAG | 9 | `[ ]` | `[ ]` | | |
+| 11 | 评测框架、种子集与 CI 门禁 | 10 | `[ ]` | `[ ]` | | |
+| 12 | 可观测性、压测、备份恢复与发布基线 | 11 | `[ ]` | `[ ]` | | |
+| 13 | 可选 GraphRAG 对照实验 | 12 + 触发条件 | `[ ]` | `[ ]` | | 不纳入主交付 |
+
+### 1.1 阶段里程碑
+
+| 里程碑 | 包含 Step | 可演示能力 |
+|---|---|---|
+| M0 工程启动 | 0–1 | 一条命令启动依赖，API/数据库/搜索/对象存储健康 |
+| M1 可信摄入 | 2–4 | 用户上传受权限约束的 PDF/DOCX，生成可定位 DocumentIR |
+| M2 可信 RAG | 5–7 | 混合检索、答案引用原文、Web 可操作 |
+| M3 安全试点 | 8 | 越权、撤权、删除、提示注入测试通过 |
+| M4 知识复利与 Agent | 9–10 | Wiki claim 可失效，复杂问题可由有界 Agent 处理 |
+| M5 发布候选 | 11–12 | 评测门禁、可观测、压测和备份恢复完成 |
+
+---
+
+## 2. 最终验收定义
+
+完成 Step 12 后，系统必须能完成以下端到端场景：
+
+1. 在本地用一条命令启动 PostgreSQL、OpenSearch、MinIO、Keycloak、解析 Worker、API 和 Web。
+2. 测试用户 A 上传 PDF、DOCX、Markdown，文件先进入隔离区，再解析、质检、建索引和发布。
+3. 系统能显示每个文档的版本、解析质量、索引状态、ACL 和当前可见性。
+4. 用户 A 搜索时得到混合检索结果和带页码/坐标/块定位的答案引用。
+5. 用户 B 无权限时，无法在检索、API、Web、缓存、引用下载和 Step 10 之后的 Agent 工具中看到该文档。
+6. 删除文档或撤权后，原文、Wiki、缓存和 Agent 会话都不能继续返回旧内容。
+7. 已发布 Wiki claim 有来源血缘；来源更新后旧 claim 立即失效；页面标题、摘要和 snippet 不泄露不可见 claim。
+8. 复杂问题可由有界 Agent 多步检索，但预算耗尽时能降级，且每步工具调用均经过授权。
+9. `make eval-ci` 在固定快照上用 mock 验证链路与安全；`make eval-baseline` 用真实已批准模型和 embedding 输出检索、引用、权限、Agent 和成本质量指标；安全用例失败会阻断。
+10. 系统具备 Trace、指标、审计、索引重建、备份恢复和发布回滚说明。
+
+**不在本计划自动完成的内容**：
+
+- 真实企业 IdP、源系统连接器、生产 ACL 同步；
+- 真实 ClamAV/DLP/视觉模型/企业模型网关的生产部署；
+- 300～800 条由业务专家签字的正式评测集；
+- 异步高风险问答的人工审核工作流（本期只有 Wiki 发布审核）；
+- 多活、跨区域容灾、正式等保/合规认证；
+- 大规模生产容量与安全渗透测试结论。
+
+这些属于 M5 之后的“生产就绪计划”，不得用本地试点结果替代。
+
+---
+
+## 3. 技术基线
+
+技术选型允许在 Step 0/1 通过 ADR 修改，但一旦业务代码开始依赖，后续 Step 必须沿用，不得频繁换栈。
+
+| 层 | 推荐实现 | 约束 |
+|---|---|---|
+| Monorepo | pnpm workspace | 锁定 Node、pnpm 版本；不在运行时使用 latest |
+| API/检索/Agent | Node.js + TypeScript + Fastify + Zod | Agent harness 必须使用官方 `openai` npm 包 |
+| 解析 Worker | Python + FastAPI/Worker | 复杂格式解析不强行塞进 Node 进程 |
+| Web | Next.js + TypeScript | 最小可用，不做大而全门户 |
+| 元数据 | PostgreSQL | 来源、版本、ACL、任务、manifest、Wiki、评测 |
+| 检索 | OpenSearch + 中文分析器插件 | BM25、k-NN、前置过滤、索引代际 |
+| 对象存储 | 本地 MinIO，生产 S3 兼容 | 不可变原文、页面图、解析产物 |
+| 队列 | PostgreSQL outbox + `FOR UPDATE SKIP LOCKED` 任务表 | 先保证可靠和幂等，不提前引入 Kafka |
+| 身份 | 本地 Keycloak，生产替换企业 OIDC | 测试身份和组固定、可重复 |
+| 模型 | OpenAI 兼容 Chat Completions + Function Calling | 通过 ModelGateway；Responses 可选 |
+| 解析 | PDF/DOCX 专用解析 + OCR；视觉模型适配器 | 库的具体版本在 Step 4 固定 |
+| 测试 | Vitest、pytest、Playwright、k6 | 外部模型调用在 CI 中用确定性 mock |
+| 可观测 | OpenTelemetry + Prometheus/Grafana | 日志默认脱敏，不记录原文全文 |
+
+### 3.1 建议目录
+
+```text
+knowledge-base/
+  AGENTS.md
+  README.md
+  Makefile
+  docs/
+    adr/
+    contracts/
+    runbooks/
+  apps/
+    api/                 # Fastify API、query、admin
+    web/                 # Next.js
+    ingestion-worker/    # Python 解析 Worker
+  packages/
+    contracts/           # JSON Schema、OpenAPI 生成物
+    retrieval/           # OpenSearch / PG 检索适配
+    agent-harness/       # 自研 TypeScript Harness
+    policy/              # Principal / ACL / PDP client
+    telemetry/           # Trace / metrics / redaction
+  infra/
+    compose/
+    opensearch/
+    keycloak/
+    migrations/
+  tests/
+    fixtures/
+    security/
+    e2e/
+    eval/
+  scripts/
+  .env.example
+```
+
+---
+
+### 3.2 可拆分的大步骤
+
+如果单个会话执行吃力，只在这几处拆分，不要改变依赖顺序：
+
+| 主步骤 | 拆分方式 | 拆分边界 |
+|---|---|---|
+| Step 1 | 1A 基础设施与 migration；1B API、契约与 CI | 1A 验收 `make up`/健康检查，1B 验收 API 测试 |
+| Step 4 | 4A PDF/DOCX/Markdown 解析与 DocumentIR；4B OCR、表格、质量门禁与复核 | 4A 不宣称扫描件完成，4B 才验收质量门禁 |
+| Step 8 | 8A 现有出口授权、撤权、缓存；8B 注入、SSE、日志与应急 runbook | 8A 安全矩阵通过后才做 8B |
+| Step 10 | 10A ModelGateway、工具注册、授权、预算；10B Agent API、SSE、降级、E2E | 10A 单元测试通过后才接路由 |
+| Step 11 | 11A 数据集与 runner；11B 指标、门禁与 CI | 11A 先固定 schema 和快照，11B 不修改金标准 |
+
+拆分时仍使用相同的 Step 编号和提示词，只在进度备注记录 `子步:4A` / `子步:4B`。全部子步骤通过后，AI 才把该 Step 的 `AI 状态` 改为 `[x]`，并把备注写成 `子步:完成`；`人工签收` 仍由人工填写。
+
+---
+
+## 4. 每一步的固定交付格式
+
+AI 完成每个 Step 时，必须在会话末尾输出以下格式，**前面还要有 §0.5 的执行宣言**：
+
+```text
+Step: N（子步: 4B / 无）
+执行宣言: 已输出，Step N
+变更摘要: ...
+新增/修改文件: ...
+执行的验收命令: ...（逐条，含退出码）
+真实验收输出摘要: ...（关键行；失败信息不得截断或省略）
+验收结论: 通过 / 未通过 / 阻塞
+台账更新: §1 Step N AI状态 [ ]→[x]；Step N 头部状态同步；派生指针按 §0.3 重算（通常仍停在 Step N，显示“待签收”）；备注: <hash> <结果摘要>
+提交: <hash> step(N): <一句话>
+已知限制 / 未完成项: ...
+回滚方式: git revert <hash>
+下一 Step 前置是否就绪: 是（等待人工签收） / 否（缺 …）
+本步结束。等待人工处理：<签收 / 提供 X / 裁定漂移>。
+```
+
+- 如果没有真实命令输出，不得标记 `[x]`。
+- 如果验收未通过而仍要移交，标 `[~]` 或 `[!]`，并写清楚剩余项；不得用“基本完成”含糊表述。
+- 输出完这段即停止，不得接着做下一个 Step。
+
+---
+
+## Step 0：项目冻结、ADR 与工程骨架
+
+**状态**：`[x]` AI 自验收通过，待人工签收  
+**依赖**：无  
+**目标**：把设计和实施边界冻结为仓库事实，避免 AI 在后续会话中自行改架构。
+
+### 本步做什么
+
+1. 读取配套设计文档，不重新设计总体架构。
+2. 初始化 Git、pnpm workspace、基础目录、`.gitignore`、`.env.example`、`README.md`。
+3. 建立 `AGENTS.md`，开头写明执行协议：每次会话先读计划 §1 表、按 §0.3 自行判定当前 Step、只做一个 Step、不得修改验收标准、不得绕过权限、外部凭据缺失必须停止。
+4. 写 ADR-0001，记录已确认的技术选型和本期边界。
+5. 写 `docs/contracts/README.md`，定义契约优先原则和 DocumentIR 初始 schema 文件位置。
+6. 初始化进度记录；只在本文对应位置更新状态，不创建另一套互相冲突的进度表。
+7. 建立 `scripts/verify_step0.py`，检查关键文件和目录存在。
+8. （建议）建立 `scripts/next_step.py`：只**读**本计划 §1 表，按 §0.3 输出当前 Step 的 JSON，字段为 `step`、`name`、`ai_status`、`human_signed`、`action`（`execute` / `await_signoff` / `blocked` / `done`）。可直接采用附录 A 的参考实现。它只读、不写台账，用于 AI 与人工对账；台账仍以 §1 表为准。
+
+### 不在本步做
+
+- 不实现上传、检索、登录或数据库业务。
+- 不安装无法锁定版本的大型依赖。
+- 不提前写空壳 Agent 或“演示用假答案”。
+
+### 产物
+
+- `AGENTS.md`
+- `README.md`
+- `Makefile`（可先只有帮助目标和占位命令）
+- `docs/adr/0001-stack-and-scope.md`
+- `docs/contracts/document-ir.schema.json`
+- `scripts/verify_step0.py`
+- `scripts/next_step.py`（只读判定当前 Step，建议）
+- 目录骨架
+
+### 验收
+
+```bash
+python3 scripts/verify_step0.py
+python3 scripts/next_step.py
+git status --short
+```
+
+`verify_step0.py` 必须检查：目录存在、ADR 存在、DocumentIR schema 是合法 JSON、`AGENTS.md` 包含“不可绕过权限”“一次一个 Step”和“§0.3 判定”规则。
+
+`next_step.py` 在初始状态必须输出 `step: 0`、`action: execute`；若它输出的 Step 与 §1 表不一致，以表为准并修正脚本。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+先读取 /Users/lishuangqi/Desktop/knowledge-base/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md 和本实施计划，只执行 Step 0。
+
+目标：建立可长期交接的工程骨架、AGENTS.md、ADR-0001、DocumentIR schema 初始版、verify_step0.py 和只读的 scripts/next_step.py。AGENTS.md 必须写入“每次会话按计划 §0.3 判定当前 Step、只做一个 Step”。遵守已确认技术基线，不实现任何上传、检索或 Agent 业务功能，不创建假答案。
+
+完成后必须运行 python3 scripts/verify_step0.py、python3 scripts/next_step.py 和 git status --short，把真实输出写进会话。只更新进度总表 Step 0、本 Step 头部状态和派生指针；如果缺依赖或权限，标记 [!] 并停止，不要伪造通过。最后按 §4 固定交付格式汇报。
+```
+
+---
+
+## Step 1：基础设施、数据库迁移与 API 骨架
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 0 已人工签收  
+**目标**：一条命令启动基础依赖，健康检查可重复，数据库和契约有版本管理。
+
+### 本步做什么
+
+1. 建立 Docker Compose：PostgreSQL、OpenSearch（含中文分析器）、MinIO；Keycloak 留在 Step 2。
+2. 为所有服务配置健康检查、持久卷、固定镜像 tag 和 `.env.example`。
+3. 建立 migration 工具与首批表：tenant、source_document、source_version、source_acl、query_visibility_manifest、job、outbox。
+4. 建立 Fastify API 骨架：`/healthz`、`/readyz`、OpenAPI 文档、统一错误结构、request_id。
+5. 生成 TypeScript 与 Python 共用契约：DocumentIR、健康响应、错误响应、Job 状态。
+6. 建立 Makefile：`up`、`down`、`health`、`migrate`、`test`、`lint`、`typecheck`。
+7. 建立 CI：依赖锁定、格式检查、类型检查、单元测试；外部服务可用容器启动。
+8. 写 `docs/runbooks/local-development.md`。
+
+### 产物
+
+- Compose 启动栈
+- SQL migrations
+- Fastify API
+- OpenAPI 和契约生成
+- Makefile 与 CI
+- 本地开发 runbook
+
+### 验收
+
+```bash
+make up
+make health
+make migrate
+make test
+make lint
+make typecheck
+```
+
+`make health` 必须输出 PostgreSQL、OpenSearch、MinIO 和 API 均为 healthy；migration 重复执行必须幂等或明确返回“无待执行迁移”。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计文档、本实施计划和仓库现状，只执行 Step 1。前置 Step 0 必须已在人工签收列为 [x]，否则立即停止。
+
+实现 Docker Compose（PostgreSQL、OpenSearch + 中文分析器、MinIO）、migration、核心元数据表、Fastify API 健康端点、OpenAPI 契约、Makefile 和 CI。所有镜像必须固定版本，健康检查必须真实可用。不要实现上传、检索和认证业务；不要通过删除或弱化测试让流水线变绿。
+
+运行 make up、make health、make migrate、make test、make lint、make typecheck，并粘贴真实输出。更新进度总表 Step 1 与本 Step 状态，提交独立 commit，按固定交付格式汇报。遇到端口冲突、镜像不可用或环境限制，标记 [!] 并说明最小修复方案。
+```
+
+---
+
+## Step 2：IdP、租户、ACL 与 PDP
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 1 已人工签收  
+**目标**：先建立权限边界，再允许任何文档进入系统。
+
+### 本步做什么
+
+1. 在 Compose 增加 Keycloak，使用可重复导入的测试 realm。
+2. 建立固定测试身份：
+   - `admin`：管理权限；
+   - `alice`：finance 组，可见 finance 文档；
+   - `bob`：hr 组，不可见 finance 文档；
+   - `carol`：两个组，验证多组和 deny 优先。
+3. 实现 JWT/JWKS 验证、租户上下文和 `PrincipalContext`；禁止信任前端传入的 user_id/tenant_id/group_ids。
+4. 实现 ACL 数据模型和 PDP：资源 + principal/group + allow/deny + tenant + security_domain + authz_generation；deny 优先。
+5. 实现批量授权接口或库，并支持“用户组成员变化后提升 authz_generation”。
+6. 建立策略测试矩阵：跨租户、deny 优先、组继承、未知资源 fail closed。
+7. 实现最小管理 API：创建测试文档资源 ACL（不实现上传）。
+
+### 产物
+
+- Keycloak realm 与测试用户
+- Principal 中间件
+- PDP / ACL schema
+- 权限测试套件
+- ACL 管理 API
+
+### 验收
+
+```bash
+make up
+make test-security
+make test-acl-matrix
+```
+
+最低要求：无 token 返回 401；伪造 tenant/user 头无效；bob 不能读取 finance 资源；deny 覆盖 allow；未知 ACL 默认拒绝。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计文档、计划和仓库，只执行 Step 2。Step 1 必须已人工签收。
+
+加入 Keycloak 测试 IdP，建立 admin/alice/bob/carol 固定身份和组关系；实现服务端 PrincipalContext、JWT/JWKS 校验、ACL/PDP、deny 优先和 authz_generation。安全边界必须在代码中执行，不能只靠 prompt 或前端隐藏。写权限矩阵测试，覆盖跨租户、组继承、deny 覆盖、未知资源 fail closed。暂不实现文档上传。
+
+运行 make test-security 和 make test-acl-matrix，粘贴真实输出。更新进度并提交独立 commit；任何权限测试失败都必须保持 [!]，不得通过跳过测试完成。
+```
+
+---
+
+## Step 3：上传、隔离扫描与可靠任务队列
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 2 已人工签收  
+**目标**：安全接收多格式文件，并把“文件已接收”和“内容已发布”严格分开。
+
+### 本步做什么
+
+1. 实现上传 API：multipart、文件大小限制、MIME + magic + 扩展名一致性、租户配额。
+2. 加入 ClamAV 隔离扫描容器；扫描失败或不可用时不进入解析。
+3. 防范压缩炸弹、路径穿越、嵌套压缩包和伪装文件；限制文件名长度。
+4. 原文写入 MinIO 不可变对象键：`tenant/doc/version/content_hash`。
+5. 建立 PostgreSQL outbox + Job 表，支持幂等键、状态机、重试、指数退避、死信、优先级和 `FOR UPDATE SKIP LOCKED`。
+6. 实现文档状态 API：uploaded/scanned/parsing/quality_review/indexed/published/blocked/failed。
+7. 建立最小管理 API：上传后设置文档业务域、权威级别、生效时间和 ACL（普通用户不能自行提权）。
+8. 建立上传测试：合法 PDF/DOCX/MD、超限文件、伪装 MIME、EICAR 测试文件、重复文件。
+
+### 产物
+
+- 上传 API
+- 隔离区和 ClamAV
+- 对象存储适配器
+- Job/outbox 状态机
+- 文档状态与 ACL 管理 API
+- 安全上传测试
+
+### 验收
+
+```bash
+make up
+make test
+make test-security
+make test-upload
+```
+
+验收必须证明：恶意文件不会进入解析；ClamAV 不可用时 fail closed；任务重试不会创建重复文档版本；状态转换不可从 failed 直接跳到 published。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计文档、计划和仓库，只执行 Step 3。Step 2 必须已人工签收。
+
+实现安全上传、ClamAV 隔离扫描、MinIO 不可变原文、PostgreSQL outbox + 可靠 Job 队列、文档状态机和最小 ACL 管理 API。严格区分“原文已保存”和“索引已发布”；扫描失败、ACL 不完整或文件不可信时必须阻断。不得把上传文件直接交给解析器或浏览器预览。
+
+写并运行上传、恶意文件、任务幂等、状态机测试，运行 make test、make test-security、make test-upload 并粘贴输出。更新进度、提交独立 commit。若 ClamAV 或容器环境不可用，[!] 停止并说明，不得用假扫描通过。
+```
+
+---
+
+## Step 4：混合解析与 DocumentIR
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 3 已人工签收  
+**目标**：把至少 PDF、DOCX、Markdown/TXT 变成带结构、页码、坐标和质量信息的统一文档表示。
+
+### 本步做什么
+
+1. 建立 Python ingestion worker，消费 Job，更新真实解析状态。
+2. 至少支持：文本型 PDF、扫描型 PDF（OCR）、DOCX、Markdown、TXT。
+3. 建立 DocumentIR v1：block 类型、标题层级、页码、bbox、表格行/列、列表、图片、语言、置信度。
+4. 实现格式专用解析器：
+   - PDF：版式与阅读顺序 + 页码/坐标；
+   - DOCX：标题、段落、表格、页眉页脚、批注；
+   - Markdown/TXT：编码和标题结构。
+5. 实现 OCR 和视觉复核适配器接口；真实 VLM 可后接，但低置信度必须进入 `quality_review`，不能伪装通过。
+6. 实现质量门禁：空文档、文本覆盖率、空白页比例、表格完整性、OCR 置信度、解析器异常。
+7. 固定解析器版本、OCR 版本和 DocumentIR schema 版本。
+8. 建立 golden fixtures 和解析回归测试。
+
+### 产物
+
+- Python Worker
+- DocumentIR v1
+- PDF/DOCX/Markdown/TXT 解析器
+- OCR 适配器
+- 质量门禁与复核队列
+- 解析 fixtures 与 pytest
+
+### 验收
+
+```bash
+make up
+make test
+make test-parse
+make test-quality
+```
+
+最低要求：所有 fixture 有页/块/坐标；空文档、损坏 PDF、低 OCR 置信度不能自动 published；重复解析同一原文的 DocumentIR hash 可重复。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计文档、计划和仓库，只执行 Step 4。Step 3 必须已人工签收。
+
+实现 Python ingestion worker 和 DocumentIR v1，至少覆盖文本 PDF、扫描 PDF、DOCX、Markdown、TXT。必须保留页码、bbox、标题层级、表格结构、语言和解析置信度。实现质量门禁、低置信度复核队列和解析器版本化。真实视觉模型不可用时保留明确适配器并阻断低置信度发布，不能用猜测文本填充。
+
+建立 golden fixtures 并运行 make test、make test-parse、make test-quality，粘贴真实输出。更新进度并提交独立 commit；无法可靠解析的文件应 fail closed，不得以空内容成功。
+```
+
+---
+
+## Step 5：切块、索引代际与可见性发布
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 4 已人工签收  
+**目标**：把可信 DocumentIR 变成可检索、可撤销、可重建的原文索引。
+
+### 本步做什么
+
+1. 实现结构感知切块与父子关系；表格按表头/单位/行组组织；保存证据定位。
+2. 建立 OpenAI 兼容 embedding 适配器；CI 使用确定性 embedding mock，真实 provider 通过环境变量配置。
+3. 配置 OpenSearch mapping：BM25 字段、k-NN 向量、tenant、ACL token、security_domain、状态、版本、时效、index_generation。
+4. 实现索引代际：building/ready/active/retired，蓝绿构建和 manifest 激活。
+5. 实现 `QueryVisibilityManifest`、fencing token、单文档 current/fallback 更新流程。
+6. 实现删除/撤权阻断栅栏和 tombstone；迟到任务不得复活旧版本。
+7. 实现索引对账：文档数、chunk 数、ACL 抽样、当前版本数。
+
+### 产物
+
+- 切块器与上下文前缀接口
+- embedding 适配器
+- OpenSearch mapping 与索引器
+- 索引代际和 manifest
+- 删除/撤权栅栏
+- 索引测试与对账脚本
+
+### 验收
+
+```bash
+make up
+make test-index
+make test-visibility
+make reconcile
+```
+
+验收必须证明：无 ACL 的 chunk 不会进入查询索引；新版本未激活时旧版本仍可查；删除/撤权后旧内容无法被激活；索引代际切换不导致空窗或旧版本复活。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 5。Step 4 必须已人工签收。
+
+实现结构感知切块、父子块、OpenAI 兼容 embedding 适配、OpenSearch raw 索引、索引代际、QueryVisibilityManifest、fencing token、删除/撤权阻断和索引对账。CI 不得依赖真实外部模型；用确定性 mock 验证链路，生产 provider 通过配置接入。任何无法确认 ACL 或版本的内容必须 fail closed。
+
+运行 make test-index、make test-visibility、make reconcile，并粘贴真实输出。更新进度和独立 commit；若 OpenSearch 中文分析器或 k-NN 环境不可用，记录 [!] 和最小修复，不得伪造索引成功。
+```
+
+---
+
+## Step 6：混合检索、重排、证据与引用 API
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 5 已人工签收  
+**目标**：把索引变成可解释、可引用、默认拒绝越权的问答链路。
+
+### 本步做什么
+
+1. 实现 `/query` API：principal 解析、查询规范化、确定性路由、直接 RAG 默认路径。
+2. 实现 BM25 + 向量并行召回，每个子查询都执行 tenant/ACL/版本/时效前置过滤。
+3. 实现 RRF 融合；重排接口先提供 deterministic 基线，HTTP cross-encoder 适配器可选。
+4. 实现父子块扩展、证据去重、多样性、冲突标记和 token 预算。
+5. 实现 `EvidencePack` 和 `evidence_id`；引用必须回到原文版本、页码、bbox/表格位置。
+6. 实现 OpenAI 兼容生成适配器：结构化 claims + evidence_ids；引用、版本和权限校验在代码中完成。
+7. 实现不可回答、部分回答、冲突和拒答策略；不把 Wiki-only 或模型记忆当作事实。
+8. 编写查询回归测试：精确编号、语义改写、无权限、无证据、过期版本。
+9. 基于 Step 4 的文档 fixtures 建立独立 `tests/eval/pre-baseline.queries.jsonl`：每条包含 question 与人工固定的 gold block/evidence 定位，禁止从检索结果反推标注。脚本计算 Recall@k、MRR，并把数据 hash、索引/embedding mock 版本和“仅链路回归、不代表语义质量”的声明写入 `docs/eval/pre-baseline.md`；并入 `make test-retrieval`，作为 Step 11 真实质量基线前的防退化保护。
+
+### 产物
+
+- `/query` API
+- 混合检索和 RRF
+- 重排适配器
+- EvidencePack
+- 结构化生成与引用验证
+- 检索回归测试、`tests/eval/pre-baseline.queries.jsonl` 与 `docs/eval/pre-baseline.md`
+
+### 验收
+
+```bash
+make up
+make test-retrieval
+make test-citation
+make test-query-security
+```
+
+至少通过：精确编号可命中；bob 查询不能出现 finance 证据；无证据问题能拒答；每个引用 ID 可打开且版本正确；`pre-baseline.queries.jsonl` 的标注不由检索结果生成；`docs/eval/pre-baseline.md` 记录可重复的 Recall@k/MRR，并明确它只验证链路与防退化，不代表真实语义质量。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 6。Step 5 必须已人工签收。
+
+实现混合检索 query API：BM25 + 向量并行召回，三路前置过滤，RRF 融合，可插拔重排，父子块证据包，结构化 claim 生成，引用/版本/权限确定校验，部分回答和拒答。不得让 LLM 做最终授权，不得把未授权候选送进上下文。CI 用 mock 模型验证，不依赖真实网络。基于 Step 4 文档 fixtures 人工固定 tests/eval/pre-baseline.queries.jsonl（question + gold block/evidence），不得用检索输出反推标注；计算 Recall@k/MRR 并写入 docs/eval/pre-baseline.md，明确它只做链路与防退化回归，不代表语义质量，真实质量基线在 Step 11。
+
+运行 make test-retrieval、make test-citation、make test-query-security，粘贴真实输出。更新进度并提交独立 commit；如果引用无法定位到页/块/表格，保持 [!]，不能以“答案看起来正确”替代引用验证。
+```
+
+---
+
+## Step 7：最小可用 Web UI 与管理页
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 6 已人工签收  
+**目标**：提供一个可实际演示完整链路的界面，而不是只靠 curl。
+
+### 本步做什么
+
+1. 登录页接到 Keycloak，展示当前用户、租户、组和权限上下文。
+2. 上传页：选择文档、填写业务属性、查看安全扫描/解析/索引状态。
+3. 问答页：显示答案、claims、引用、证据面板、版本和限制；证据可打开原文页/块定位。
+4. 管理页：文档列表、解析质量、索引代际、复核队列、删除/撤权入口。
+5. 错误态：401/403、解析失败、无证据和冲突必须有明确 UI；本期不实现异步高风险人工问答流程，因此不伪造 `pending_review` 触发源。
+6. 安全渲染：Markdown 禁止脚本、事件处理、未批准远程图片；链接显示目标。
+7. 增加反馈按钮和 `POST /feedback`：只保存租户、principal、query_id、answer_hash、evidence_ids、反馈类型和脱敏问题摘要，默认不保存问题/回答/证据全文。反馈只进入待审核队列，不直接成为评测金标准；evidence 被删除或撤权时，关联反馈按 evidence/version 级联失效，管理页不回显失效内容。
+8. Playwright E2E：登录、上传、轮询状态、查询、打开引用、提交反馈、撤权后不可见。
+
+### 产物
+
+- Next.js Web
+- 上传、问答、证据、管理页
+- 反馈 API 与待审核队列
+- 安全渲染
+- Playwright E2E
+
+### 验收
+
+```bash
+make up
+make test-e2e
+```
+
+E2E 必须真实使用测试 IdP 和 fixture 文档；不能 mock 掉权限过滤；bob 登录后看不到 alice 的文档；反馈提交成功但默认日志和普通 UI 不显示敏感原文全文；删除/撤权关联 evidence 后，对应反馈不可回显。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 7。Step 6 必须已人工签收。
+
+实现最小 Next.js Web：Keycloak 登录、上传与状态、查询与证据面板、文档管理、解析复核、删除/撤权入口、反馈按钮和 POST /feedback 待审核队列。反馈只存 query_id、answer_hash、evidence_ids、类型和脱敏摘要，不默认存问题/回答/证据全文；evidence 删除或撤权时反馈级联失效。UI 必须真实调用现有 API，不得在前端伪造权限或答案；本期不实现 pending_review 人工问答流程，不要造假触发源。Markdown/HTML 安全渲染，禁止脚本、事件和未批准远程资源。
+
+编写并运行 Playwright E2E：alice 可上传查询并打开引用、提交反馈，bob 不可见。运行 make test-e2e 并粘贴输出。更新进度、提交独立 commit；若 UI 只做静态假数据，不得标记完成。
+```
+
+---
+
+## Step 8：权限、安全、删除与撤权加固
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 7 已人工签收  
+**目标**：把“功能可用”提升为“默认安全”，形成 M3 安全试点门禁。
+
+### 本步做什么
+
+1. 审计当前已有数据出口：检索、引用下载、页面图片、缓存、会话、日志、SSE 和调试接口。Agent 工具出口在 Step 10 建立后单独补齐同等审计。
+2. 为每个出口加 PDP 复核和 fail closed；禁止用前端隐藏或模型提示代替授权。
+3. 实现安全缓存键：tenant、principal/权限指纹、authz_generation、index_generation、模型/prompt 版本。
+4. 删除/撤权/ACL 变更：同步阻断，异步 tombstone；高优先级事件与普通摄入任务隔离。
+5. 增加提示注入 fixture：文档正文、图片 alt、表格、邮件和网页；验证注入内容不能操纵检索、引用获取、答案或 SSE。工具结果通道和“调用未注册工具”的测试留到 Step 10。
+6. SSE 在终局验证前只发送安全进度；答案正文不绕过校验。
+7. 日志/trace 脱敏；禁止原文全文、token、证据内容进入普通日志。
+8. 写 `docs/runbooks/security-incident.md` 和越权应急处理脚本。
+
+### 产物
+
+- 全覆盖授权审计
+- 安全缓存
+- 撤权/删除栅栏
+- Prompt injection 测试
+- 安全审计与日志脱敏
+- 事件响应 runbook
+
+### 验收
+
+```bash
+make up
+make test-security
+make test-acl-matrix
+make test-injection
+make test-revocation
+```
+
+关键验收：跨租户泄露 0；撤权后旧缓存和旧会话不返回内容；删除任务失败时仍先阻断查询；检索/引用/SSE 不被注入内容操纵；SSE 不泄露未验证正文。注入与 Agent 工具越权的联合测试在 Step 10 单独执行。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 8。Step 7 必须已人工签收。
+
+对当前已有数据出口做授权审计：检索、下载、图片、缓存、会话、日志、SSE。实现安全缓存、删除/撤权同步阻断和异步清理、提示注入 fixtures、日志脱敏和事件响应 runbook。Agent 工具出口尚未建立，不在此 Step 伪造或实现；留到 Step 10 单独审计。所有未知权限 fail closed；不要把安全做成前端按钮或 prompt 提示。
+
+运行 make test-security、make test-acl-matrix、make test-injection、make test-revocation，粘贴真实输出。任何一项泄露风险未关闭都必须保持 [!]，不得以平均通过率掩盖。更新进度并提交独立 commit。
+```
+
+---
+
+## Step 9：LLM Wiki、claim 权限与失效
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 8 已人工签收  
+**目标**：建立“可综合但不可替代原文”的派生知识层。
+
+### 本步做什么
+
+1. 建立 wiki_page、wiki_claim、claim_source_ref、dependency_edge 数据模型。
+2. 只有在 DocumentPublished 后异步编译；按内容策略决定 wiki/no-op。
+3. claim 区分 required/supporting source_refs；页面标题、摘要、snippet 独立可见性投影。
+4. Wiki 索引与返回单元只允许 claim 或 ACL 同质片段，禁止全局页面全文。
+5. 实现状态机：draft/published/stale/conflict/deprecated；来源更新/删除/撤权立即失效。
+6. 实现审核队列：高风险 claim 人工审核，低风险抽样；好答案转 Wiki 必须重走来源和权限审核。
+7. 实现 Wiki 检索回查 raw；Wiki 与原文冲突时以原文证据处理。
+8. 加测试：混合 ACL 页面、标题泄露、撤权、旧 claim、冲突。
+
+### 产物
+
+- Wiki 数据模型
+- 编译器与依赖图
+- claim ACL/安全投影
+- 审核、失效、回滚
+- Wiki API 和最小管理 UI
+- Wiki 测试
+
+### 验收
+
+```bash
+make up
+make test-wiki
+make test-wiki-acl
+make test-wiki-invalidation
+```
+
+验收必须证明：命中可见 claim 不会带出页面其他不可见内容；来源删除后 claim 立即不可用；未审核页面不参与事实回答；Wiki 命中必须回查原文。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 9。Step 8 必须已人工签收。
+
+实现选择性 LLM Wiki：wiki_page/claim/source_refs/dependency_edge、异步编译、claim 级权限、安全页面投影、状态机、审核、失效和回滚。CI 使用确定性 mock 编译器验证状态机和权限，不依赖外部模型；真实编译通过已批准 provider 配置，缺凭据时真实 Wiki 保持草稿/阻断，不得用 mock 内容冒充真实知识。Wiki 只作为派生知识，不替代原文；页面标题、摘要、目录和 snippet 不得绕过 claim ACL。所有 Wiki 命中必须能回到当前原文。
+
+运行 make test-wiki、make test-wiki-acl、make test-wiki-invalidation，粘贴真实输出。更新进度并提交独立 commit。若无法证明页面投影权限，保持 [!]，不要以“只显示命中 claim”作为安全证明。
+```
+
+---
+
+## Step 10：自研 Harness 与有界 Agentic RAG
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 9 已人工签收  
+**目标**：让复杂问题可以多步补证，但 Agent 不能越权、不能无界循环、不能绕过终局验证。
+
+### 本步做什么
+
+1. 创建 `packages/agent-harness`，使用官方 `openai` npm 包和 Chat Completions 基线。
+2. 实现 ModelGateway：`baseURL`、API key 环境变量、provider profile、超时、限流、重试、AbortSignal、usage。
+3. 实现 ProviderProfile 契约测试：流式、Function Calling、JSON Schema、视觉、usage 可声明；ResponsesAdapter 可选。
+4. 实现 ToolRegistry：`search_raw`、`search_wiki`、`fetch_evidence`、可选 `query_business_api`；默认只读，拒绝任意 shell/HTTP/SQL。
+5. 实现预算预占：模型/工具/token/费用/轮次/deadline；单轮工具提议上限；循环检测；`finalizeOrDegrade`。
+6. 实现 `protocolTranscript` 与 `EvidenceLedger` 分离，正确回写 assistant tool_calls 和 tool results。
+7. 实现工具授权：schema → PDP → 参数校验 → 执行 → 证据账本；模型不能注入 principal。
+8. 实现 SSE 进度与已验证答案；终局验证不通过时返回部分答案/拒答。
+9. 用 mock provider 测试预算耗尽、非法 JSON、重复 call、越权工具、循环、降级和 transcript。
+10. 增加 Agent 工具出口授权审计：工具入参、结果、证据写入、SSE 和日志均不能绕过 principal；注入 fixture 必须覆盖检索原文、Wiki、工具结果和伪造 tool 输出。
+
+### 产物
+
+- `agent-harness` 包
+- OpenAI Chat Completions 适配器
+- 工具注册表和授权中间件
+- 预算/循环/降级
+- 协议 transcript
+- Agent API 和测试
+
+### 验收
+
+```bash
+make up
+make test-harness
+make test-agent-security
+make test-agent-budget
+make test-agent-e2e
+```
+
+必须证明：模型无法指定其他 principal；越权工具被拒；一次返回大量工具提议不能突破预算；预算耗尽能降级；Chat Completions transcript 可被下一次请求正确使用；检索文档、Wiki 或工具结果中的注入不能诱导新增未授权工具或改变 principal。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 10。Step 9 必须已人工签收。
+
+使用官方 openai npm 包实现自研 TypeScript harness：Chat Completions 兼容基线、工具注册表、PDP 授权、schema 校验、调用前预算预占、循环检测、协议 transcript/证据账本分离、可取消、SSE 安全进度和 finalizeOrDegrade。默认只读工具，禁止任意 shell/HTTP/SQL。模型只能提议工具，执行器决定是否执行。审计 Agent 工具出口：入参、结果、证据、SSE、日志均不能绕过 principal；注入 fixture 覆盖检索原文、Wiki、工具结果和伪造 tool 输出。
+
+用 mock provider 和真实内部 fixture 运行 make test-harness、make test-agent-security、make test-agent-budget、make test-agent-e2e，粘贴真实输出。更新进度并提交独立 commit；任何越权、预算穿透或 transcript 错误均为 [!]，不得通过减少工具或放宽权限“修复”。
+```
+
+---
+
+## Step 11：评测框架、种子集与 CI 门禁
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 10 已人工签收  
+**目标**：让后续改动可比较、可回归、可阻止安全退化。
+
+### 本步做什么
+
+1. 建立 eval_case schema：corpus_snapshot、question、principal_fixture、gold_evidence、expected_answer、answerability、tags、risk。
+2. 生成/整理至少 50 条种子用例（测试 fixture 级别），覆盖精确事实、语义改写、无证据、版本、表格、权限和提示注入；不足的业务样本必须明确标记待补。
+3. 建立双模式评测：
+   - **CI 管道/安全回归**：mock 模型和确定性 embedding，可频繁运行，只用于验证链路、权限、引用 ID 和状态机；
+   - **真实质量基线**：真实 Chat 模型 + 真实 embedding，可选真实重排，用于正确性、忠实度、拒答和消融。录制响应只能做回归，不能代替质量基线。
+4. 输出指标：Recall@k、nDCG@k、MRR、证据 precision/recall、引用正确率、回答正确性、拒答质量、ACL 泄露、延迟、token 和成本；mock 模式不得报告“回答质量”。
+5. 建立安全硬门禁：跨租户/越权泄露必须 0；撤权、删除、注入失败阻断。
+6. 建立消融配置：baseline、+rerank、+Wiki、+Agent；真实模型下输出同一快照对比。
+7. 接入 CI：仅有 `make eval-ci`、安全门禁通过才允许合并；真实质量基线报告写入 `docs/eval/baseline.md`，记录 provider、模型、embedding、prompt、索引和语料版本。
+
+### 产物
+
+- eval schema 和 runner
+- 50+ 种子用例
+- CI 回归与真实质量基线
+- 指标报告
+- 安全/质量门禁
+- CI 集成
+- `docs/eval/baseline.md`
+
+### 验收
+
+```bash
+make up
+make eval-ci
+make eval-security
+make eval-baseline
+```
+
+验收必须证明：`make eval-ci` 在 mock 下可重复；`make eval-security` 泄露即非零退出；`make eval-baseline` 使用真实已批准 provider/embedding 产出质量报告。缺少真实模型凭据或 embedding 配置时，本 Step 标 `[!]`，不能用 mock 结果冒充质量基线。每个切片与总结果、模型/prompt/索引/parser 版本和语料快照必须写入报告。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 11。Step 10 必须已人工签收。
+
+建立可重复评测框架和至少 50 条 fixture 种子用例，覆盖事实、改写、版本、表格、无证据、权限、撤权和注入。严格区分两种模式：CI 使用 mock 验证管道/安全，不报告回答质量；真实质量基线必须使用已批准的 Chat 模型和 embedding，输出 Recall/nDCG/MRR、证据、引用、答案、拒答、安全、延迟和成本。禁止用录制响应或 mock 结果充当质量基线。安全泄露必须硬失败；报告记录语料/parser/index/prompt/embedding/model 版本。未验证样本必须标记，不得冒充人工金标准。
+
+运行 make eval-ci、make eval-security、make eval-baseline，粘贴真实输出和报告路径。若缺少真实模型/embedding 凭据，保持 [!] 并说明需要什么；若安全门禁失败也不得降低门禁。更新进度并提交独立 commit。
+```
+
+---
+
+## Step 12：可观测性、压测、备份恢复与发布基线
+
+**状态**：`[ ]` 未开始  
+**依赖**：Step 11 已人工签收  
+**目标**：形成可交接、可诊断、可恢复、可回滚的企业级试点候选版本。
+
+### 本步做什么
+
+1. 接入 OpenTelemetry Trace：API → 路由 → 检索 → 重排 → PDP → Agent/模型 → 引用验证；默认脱敏。
+2. 指标：查询延迟、错误率、降级率、索引延迟、任务积压、撤权传播、token/成本、ACL 拒绝数。
+3. 建立 Prometheus/Grafana 或等价本地看板；区分简单查询和 Agent 查询。
+4. 写 k6 压测脚本：普通查询、上传、混合并发；记录 P50/P95/P99、错误率、资源瓶颈。
+5. 建立备份与恢复：PostgreSQL、MinIO、OpenSearch mapping/索引重建；至少执行一次本地恢复演练。
+6. 建立蓝绿索引重建、回滚、模型/prompt 配置回滚 runbook。
+7. 构建多阶段 Docker 镜像，固定版本和 non-root；加入依赖/镜像安全检查。
+8. 写最终 `README`、架构边界、部署说明、故障处理、已知限制和试点验收清单。
+
+### 产物
+
+- Trace/metrics/dashboards
+- 压测脚本和报告
+- 备份恢复演练记录
+- 蓝绿与回滚 runbook
+- 容器镜像与安全检查
+- 试点交接文档
+
+### 验收
+
+```bash
+make up
+make test
+make test-security
+make test-agent-e2e
+make test-e2e
+make eval-ci
+make eval-security
+make eval-baseline
+make perf-smoke
+make backup-restore-check
+```
+
+所有验收必须真实执行；恢复演练要证明文档、ACL、Wiki 血缘和索引代际可恢复；压测报告不得用“本地很快”代替数据。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 12。Step 11 必须已人工签收。
+
+补齐 OpenTelemetry、指标看板、k6 压测、备份恢复、蓝绿索引重建/回滚、non-root 镜像、依赖检查和试点交接文档。所有 trace/日志脱敏；恢复必须覆盖文档、ACL、Wiki 血缘和索引代际。不要宣称完成等保、生产多活或正式合规。
+
+运行 make test、make test-security、make test-agent-e2e、make test-e2e、make eval-ci、make eval-security、make eval-baseline、make perf-smoke、make backup-restore-check，粘贴真实输出和报告。更新进度并提交独立 commit；任何恢复失败或未脱敏日志均为 [!]。
+```
+
+---
+
+## Step 13（可选）：GraphRAG 对照实验
+
+**状态**：`[ ]` 未开始（可选，不纳入主交付）  
+**依赖**：Step 12 已人工签收 + 评测触发条件成立  
+**触发条件**：Step 11 评测显示多跳/关系/全语料归纳切片仍有明确缺口，且 raw + Wiki + bounded Agent 无法在预算内解决。
+
+### 本步做什么
+
+1. 固定一个小型、安全域隔离的图数据集。
+2. 建立实体/关系抽取、实体去重、来源血缘、ACL 继承。
+3. 实现 Local Search 或受控多跳查询；不生成跨安全域全局摘要。
+4. 与 raw 基线、Wiki、Agent 做同快照消融。
+5. 只有目标切片有净收益且权限/延迟/成本可接受，才进入后续产品化。
+
+### 验收
+
+```bash
+make up
+make test-graph
+make eval-graph
+```
+
+如果没有明确净收益，保留实验报告并停止，不把 GraphRAG 加入默认路径。
+
+### 交给 AI 的提示词（仅在人工强制指定本步时使用；默认走 §0.0）
+
+```text
+读取设计和计划，只执行 Step 13。只有主计划 Step 12 已签收且评测报告证明关系/多跳切片存在缺口时才执行。
+
+在隔离数据集上实现最小 GraphRAG 实验，保留来源血缘、安全域和可撤销性；不生成跨权限域摘要。与 raw/Wiki/Agent 同快照对照，运行 make test-graph、make eval-graph。若没有净收益，明确报告“不采用”并停止，不得为了技术完整度强行并入默认链路。
+```
+
+---
+
+## 5. 每步人工签收清单
+
+完成一个 Step 后，你只需要检查以下几项：
+
+- [ ] AI 是否先输出了执行宣言，且判定的 Step 与 §1 表一致（没有擅自跳步或续做下一步）。
+- [ ] AI 是否真的运行了验收命令，并给出非伪造的输出。
+- [ ] 是否产生了超出本 Step 范围的大量代码或架构改动。
+- [ ] 是否通过删除/跳过测试让结果变绿。
+- [ ] 是否存在权限、密钥、原文或证据进入日志/trace。
+- [ ] 是否只更新了 §1 表和 Step 头部状态（没有另建进度文件、没有改“人工签收”）。
+- [ ] 是否按 `step(N): ...` 提交独立 commit，可回滚。
+- [ ] 是否明确列出未完成、假设、外部依赖和已知限制。
+
+签收后，把对应行的“人工签收”改为 `[x]`。下一个 AI 会话会自动识别并推进到下一步，你不需要告诉它做哪一步。
+
+---
+
+## 6. 推荐实际推进顺序
+
+最小风险路线：
+
+```text
+Step 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12
+```
+
+不要改变以下顺序：
+
+- 先身份/ACL，再上传；
+- 先安全上传，再解析；
+- 先索引可见性，再问答；
+- 先原文引用和权限，再 Wiki；
+- 先安全与评测，再让 Agent 扩大能力；
+- GraphRAG 最后，且必须由评测触发。
+
+完成 Step 12 后，你可以得到一个可运行、可演示、可评测的企业级试点基线。下一阶段再决定是否接入真实 IdP、生产文档源、正式评测集、专用重排模型和生产高可用。
+
+---
+
+## 7. 一句话总结（给 AI 的最后提醒）
+
+> 你不是来问“做什么”的。读 §1 表，找到第一个“人工签收 ≠ `[x]`”的 Step，做它，跑验收，更新表，提交 `step(N):`，然后停下。人工负责签收，你负责一个 Step。
+
+---
+
+## 附录 A：`scripts/next_step.py` 参考实现
+
+Step 0 可以直接落地这份脚本到仓库 `scripts/next_step.py`。它只读计划文档，不写任何状态；计划路径默认取仓库根目录下的同名文件，可用环境变量 `KB_PLAN` 覆盖。
+
+```python
+#!/usr/bin/env python3
+"""只读解析实施计划 §1 进度表，输出当前应执行的 Step。不写入任何状态。"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+PLAN = Path(os.environ.get(
+    "KB_PLAN",
+    Path(__file__).resolve().parents[1] / "企业级知识库_可运行实施计划与AI任务包.md",
+))
+ROW = re.compile(
+    r"^\|\s*(\d{1,2})\s*\|([^|]*)\|([^|]*)\|"
+    r"\s*`\[(.)\]`\s*\|\s*`\[(.)\]`\s*\|([^|]*)\|\s*([^|]*)\|"
+)
+ACTION = {" ": "execute", "~": "continue", "x": "await_signoff", "!": "blocked"}
+
+
+def load_rows():
+    rows = []
+    for line in PLAN.read_text(encoding="utf-8").splitlines():
+        m = ROW.match(line.strip())
+        if m:
+            rows.append({
+                "step": int(m.group(1)),
+                "name": m.group(2).strip(),
+                "ai": m.group(4),
+                "human": m.group(5),
+                "commit": m.group(6).strip(),
+                "note": m.group(7).strip(),
+            })
+    if not rows:
+        sys.exit(json.dumps({"error": "进度表解析失败：请检查 §1 表格式"}, ensure_ascii=False))
+    return sorted(rows, key=lambda r: r["step"])
+
+
+def main():
+    rows = load_rows()
+    current = next((r for r in rows if r["human"] != "x"), None)
+    if current is None:
+        print(json.dumps({"step": None, "action": "done"}, ensure_ascii=False))
+        return
+
+    drift = []
+    for r in rows:
+        if r["step"] < current["step"] and (r["ai"] != "x" or r["human"] != "x"):
+            drift.append(f"Step {r['step']} 出现在 Step {current['step']} 之前但未双签")
+        if r["step"] > current["step"] and (r["ai"] == "x" or r["human"] == "x"):
+            drift.append(f"Step {r['step']} 越级完成，而 Step {current['step']} 尚未签收")
+    if drift:
+        print(json.dumps({
+            "step": current["step"],
+            "action": "drift",
+            "reason": "；".join(drift),
+        }, ensure_ascii=False))
+        return
+
+    if current["step"] == 13 and "启用" not in current["note"]:
+        print(json.dumps({"step": 13, "action": "skip_optional"}, ensure_ascii=False))
+        return
+
+    print(json.dumps({
+        "step": current["step"],
+        "name": current["name"],
+        "ai_status": f"[{current['ai']}]",
+        "human_signed": f"[{current['human']}]",
+        "action": ACTION.get(current["ai"], "drift"),
+        "note": current["note"],
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+使用约定：
+
+- `action: execute` → 执行该 Step；`continue` → 续做未完成部分；`await_signoff` → 停下等人工签收；`blocked` → 报告阻塞原因；`drift` → 输出漂移报告；`done` → 主计划完成。
+- 脚本只做判定，不做签收，也不能替代 §0.4 的证据检查。
+- 任何情况下不得让脚本自动改写 §1 表。

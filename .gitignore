@@ -1,0 +1,37 @@
+# ---- 系统 / 编辑器 / 工具残留 ----
+.DS_Store
+.v2c/
+.video_agent/
+
+# ---- 依赖与构建产物 ----
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.next/
+.turbo/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# ---- 环境与密钥（绝不提交）----
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+secrets/
+
+# ---- 本地数据卷 / 日志 ----
+data/
+*.log
+
+# ---- IDE ----
+.idea/
+.vscode/

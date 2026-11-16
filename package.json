@@ -1,0 +1,10 @@
+{
+  "name": "knowledge-base",
+  "private": true,
+  "version": "0.0.0",
+  "description": "企业级知识库试点基线：可信 RAG、有界 Agentic RAG 与 LLM Wiki",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
