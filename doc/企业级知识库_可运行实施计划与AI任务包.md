@@ -186,7 +186,7 @@ if drift:
 
 | Step | 交付里程碑 | 依赖 | AI 状态 | 人工签收 | Commit | 备注 |
 |---|---|---|---|---|---|---|
-| 0 | 项目冻结、ADR 与工程骨架 | 无 | `[x]` | `[ ]` | | 验收通过（verify_step0 全 PASS；next_step 初始输出 step:0/action:execute；make help 正常）；限制项：仅骨架与冻结文档，无业务代码 |
+| 0 | 项目冻结、ADR 与工程骨架 | 无 | `[x]` | `[ ]` | 35737c4 | 验收通过（verify_step0 全 PASS；next_step 初始输出 step:0/action:execute；make help 正常）；限制项：仅骨架与冻结文档，无业务代码 |
 | 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[ ]` | `[ ]` | | |
 | 2 | IdP、租户、ACL 与 PDP | 1 | `[ ]` | `[ ]` | | |
 | 3 | 上传、隔离扫描与可靠任务队列 | 2 | `[ ]` | `[ ]` | | |
