@@ -187,7 +187,7 @@ if drift:
 | Step | 交付里程碑 | 依赖 | AI 状态 | 人工签收 | Commit | 备注 |
 |---|---|---|---|---|---|---|
 | 0 | 项目冻结、ADR 与工程骨架 | 无 | `[x]` | `[x]` | 35737c4 | 验收通过（verify_step0 全 PASS；next_step 初始输出 step:0/action:execute；make help 正常）；限制项：仅骨架与冻结文档，无业务代码 |
-| 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[x]` | `[ ]` | | 验收通过（make up/health/migrate×2/test 10 通过/lint/typecheck 全 exit 0；smartcn 中文分词可用；对象存储按 ADR-0002 更换为 RustFS 1.0.6）；限制项：CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标；镜像经 daocloud 加速源拉取，postgres 因镜像源 blob 超时由 16.4 改固定为 16.9-alpine |
+| 1 | 基础设施、数据库迁移与 API 骨架 | 0 | `[x]` | `[ ]` | 017e2c6 | 验收通过（make up/health/migrate×2/test 10 通过/lint/typecheck 全 exit 0；smartcn 中文分词可用；对象存储按 ADR-0002 更换为 RustFS 1.0.6）；限制项：CI 未在远端真实执行（本仓库无远端），本地已运行同一套目标；镜像经 daocloud 加速源拉取，postgres 因镜像源 blob 超时由 16.4 改固定为 16.9-alpine |
 | 2 | IdP、租户、ACL 与 PDP | 1 | `[ ]` | `[ ]` | | |
 | 3 | 上传、隔离扫描与可靠任务队列 | 2 | `[ ]` | `[ ]` | | |
 | 4 | 混合解析与 DocumentIR | 3 | `[ ]` | `[ ]` | | |
