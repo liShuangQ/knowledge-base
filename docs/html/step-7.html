@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Step 7 · 完整可用 Web UI 与管理页</title>
+<meta name="description" content="Next.js BFF 会话、完整知识库 UI、管理治理页、反馈待审队列与 Playwright E2E 全流程。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">KB</span><span>企业级知识库<small>Engineering Docs</small></span></a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html">1 · 地基</a>
+      <a href="step-2.html">2 · 权限</a>
+      <a href="step-3.html">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html">6 · 检索</a>
+      <a href="step-7.html" aria-current="page">7 · Web</a>
+    </nav>
+    <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>本步状态</b>
+      <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span>（授权预签） · commit <span class="mono">7199399</span> + 修复 <span class="mono">c1271e1</span>。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">
+        <span class="badge">Step 7</span>
+        <span class="badge ok">已完成</span>
+        <span class="badge mono">7199399 · c1271e1</span>
+      </div>
+      <h1>把“能跑”变成“每天愿意用”</h1>
+      <p class="lede">
+        这一步不是“给 API 套个页面”，而是交付一个完整的知识库工作台：登录后能看到自己的权限上下文，
+        上传后能看见文件走到哪一步，提问后能打开引用原文，管理员能配 ACL、看复核队列、删除文档，
+        用户反馈能进入待审队列且在撤权后失效。界面必须真实调用后端，不能有假数据。
+      </p>
+      <div class="meta-chips">
+        <span class="badge">Next.js 15</span>
+        <span class="badge">BFF</span>
+        <span class="badge">httpOnly HMAC Cookie</span>
+        <span class="badge">Playwright E2E</span>
+        <span class="badge">安全 Markdown</span>
+        <span class="badge">反馈级联失效</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <h2 data-kicker="Problem">为什么“完整可用”是一个独立目标</h2>
+      <p>
+        ADR-0003 把 Step 7 从“最小可用”升级为“完整可用”。原因很现实：演示级 UI 通常只覆盖
+        “顺利路径”——上传一个文件、问一个问题、出现漂亮答案。但真实使用会立刻遇到：
+        文件还在扫描怎么办？解析失败怎么重试？引用打不开是权限问题还是版本问题？
+        管理员怎么给一个没有 ACL 的文档配权限？用户说答案不对，反馈去哪了？
+      </p>
+      <p>
+        这一步的定义是：<strong>知识库核心流程全覆盖，页面完成度达到可日常使用</strong>，
+        但仍不做大而全门户（无 IM、多语言、主题定制、移动端专项、数据大盘）。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="card accent"><div class="card-kicker">用户侧</div><h4>看得懂状态</h4><p>上传后不是转圈，而是看到 uploaded → scanning → parsing → quality_checked → indexing → published 的当前步骤。</p></div>
+        <div class="card teal"><div class="card-kicker">用户侧</div><h4>敢点引用</h4><p>答案里的每条 claim 都能展开证据抽屉：版本、页码、bbox、块 id、摘录、是否当前版本。</p></div>
+        <div class="card purple"><div class="card-kicker">管理侧</div><h4>管得住</h4><p>ACL、复核、删除、撤版、重索引、重建、配额、反馈队列，全部有入口且真实生效。</p></div>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：酒店前台 + 后台仓管</div>
+        <p>
+          客人看到的是前台：办理入住（登录）、寄存行李（上传）、询问信息（问答）、查看账单（引用）。
+          后台仓管看到的是另一套界面：房间钥匙怎么配（ACL）、哪些行李需要开箱检查（复核）、
+          哪些物品要下架（删除/撤版）、客人投诉怎么处理（反馈）。
+          两套界面共用同一个仓库，但前台的钥匙永远不会交给客人自己保管。
+        </p>
+      </div>
+
+      <h2 data-kicker="IA">信息架构：五个入口，一条主线</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>页面</th><th>路径</th><th>核心内容</th><th>谁能看</th></tr></thead>
+          <tbody>
+            <tr><td><b>登录</b></td><td class="mono">/login</td><td>用户名/密码；错误态；登录后回跳</td><td>所有人</td></tr>
+            <tr><td><b>文档列表</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、业务域、更新时间；搜索/筛选/分页</td><td>已登录（逐文档 PDP）</td></tr>
+            <tr><td><b>文档详情</b></td><td class="mono">/documents/[docId]</td><td>状态机可视化、版本卡、解析预览、ACL 摘要、删除/撤版入口（admin）</td><td>可见者；admin 全量</td></tr>
+            <tr><td><b>上传</b></td><td class="mono">/upload</td><td>选文件、业务属性、进度与状态轮询</td><td>已登录</td></tr>
+            <tr><td><b>问答</b></td><td class="mono">/ask</td><td>问题、as_of、业务域；答案、claims、证据抽屉、反馈按钮</td><td>已登录</td></tr>
+            <tr><td><b>管理首页</b></td><td class="mono">/admin</td><td>文档治理、ACL 编辑、配额、索引操作</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>复核队列</b></td><td class="mono">/admin/review</td><td>quality_review 条目；approve/reject</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>反馈队列</b></td><td class="mono">/admin/feedback</td><td>反馈类型、query 模式、证据有效性、脱敏摘要</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>运维操作</b></td><td class="mono">/admin/ops</td><td>ACL 代际提升、蓝绿重建、死信回放等</td><td class="mono">kb-admin</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>导航与权限上下文</h3>
+      <p>
+        顶部导航始终显示当前主体、租户、组、密级与授权代际。这不是装饰：用户能一眼确认
+        “我现在以什么身份在看”，管理员也能判断“为什么我看到/看不到某个文档”。
+        admin 才显示“管理”入口，但隐藏入口不是安全边界——后端仍然用
+        <span class="mono">requireAdmin</span> 校验角色。
+      </p>
+
+      <h2 data-kicker="BFF">BFF 登录：为什么浏览器拿不到 token</h2>
+      <p>
+        单页应用常见做法是把 access token 放 <span class="mono">localStorage</span>，
+        请求时由 JS 加 <span class="mono">Authorization</span> 头。这有两个问题：
+        XSS 一旦发生，token 可被直接读走；前端要自己处理刷新、过期、并发请求。
+        本仓库采用 <strong>BFF（Backend for Frontend）</strong>：浏览器只和 Next.js 服务通信，
+        token 保存在服务端签名的 httpOnly Cookie 里。
+      </p>
+
+      <div class="diagram">
+        <div class="lane">
+          <div class="lane-label">① 登录</div>
+          <div class="lane-body">
+            <span class="node"><b>浏览器</b><span>只发同源请求，无 token</span></span>
+            <span class="arrow">→</span>
+            <span class="node accent"><b>Next.js BFF</b><span>读 httpOnly Cookie</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal"><b>Keycloak</b><span>password grant（本地）</span></span>
+            <span class="arrow">→</span>
+            <span class="node purple"><b>签名会话</b><span>HMAC-SHA256 Cookie</span></span>
+          </div>
+        </div>
+        <div class="lane">
+          <div class="lane-label">② 请求</div>
+          <div class="lane-body">
+            <span class="node"><b>页面/客户端</b><span>fetch /api/proxy/*</span></span>
+            <span class="arrow">→</span>
+            <span class="node accent"><b>代理路由</b><span>附加 Bearer</span></span>
+            <span class="arrow">→</span>
+            <span class="node dark"><b>Fastify API</b><span>真正鉴权与业务</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal"><b>结果</b><span>不暴露 token</span></span>
+          </div>
+        </div>
+      </div>
+
+      <h3>会话 Cookie 的结构</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/web/src/lib/session.ts</span></div>
+        <pre><code>value = base64url(JSON payload) + "." + HMAC_SHA256(payload, SESSION_SECRET)
+cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
+
+<span class="c">// payload 含 access_token / refresh_token / expires_at / username / me</span></code></pre>
+      </div>
+
+      <p>
+        注意：Cookie 是<strong>签名</strong>而不是<strong>加密</strong>。这看起来不够安全，
+        但威胁模型不同：token 本身由 Keycloak 签发，攻击者拿到它等价于拿到登录态；
+        签名的目的是防止篡改（比如把 tenant 改成别人）。真正的保密靠 httpOnly +
+        SameSite + 不把 token 回显给浏览器 JS。
+      </p>
+
+      <div class="callout warn">
+        <div class="callout-title">这是本地试点的简化，不是生产最终形态</div>
+        <p>
+          本地使用 Keycloak password grant（公共客户端 <span class="mono">kb-test</span>），
+          因为要跑无浏览器的 E2E。生产应使用标准 OIDC 授权码 + PKCE，由 BFF 完成回调，
+          并注入强随机 <span class="mono">WEB_SESSION_SECRET</span>、启用 HTTPS/Secure Cookie。
+          台账把这一点列为限制项。
+        </p>
+      </div>
+
+      <h3>静默刷新：用户不应该被频繁踢回登录页</h3>
+      <p>
+        access token 默认 15 分钟过期。BFF 在会话里记 <span class="mono">expires_at</span>
+        （提前 30 秒视为过期）。当代理请求收到 401 时，用 refresh token 换新 token，
+        重试一次原请求；刷新失败才清会话、返回 401，前端统一跳转 <span class="mono">/login</span>。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/web/src/app/api/proxy/[...path]/route.ts（核心逻辑）</span></div>
+        <pre><code><span class="k">let</span> res = <span class="k">await</span> fetch(target, buildInit(session.access_token));
+<span class="k">if</span> (res.status === 401) {
+  <span class="k">const</span> refreshed = <span class="k">await</span> tryRefresh(session);
+  <span class="k">if</span> (!refreshed) {
+    <span class="k">await</span> clearSession();
+    <span class="k">return</span> unauthorized();       <span class="c">// 前端统一跳 /login</span>
+  }
+  res = <span class="k">await</span> fetch(target, buildInit(refreshed.access_token));
+}</code></pre>
+      </div>
+
+      <p>
+        代理还负责透传 multipart：如果 <span class="mono">content-type</span> 是
+        <span class="mono">multipart/form-data</span>，不能手工设置 boundary，
+        而是把 <span class="mono">req.formData()</span> 交给 fetch 重新编码。否则上传会 400。
+      </p>
+
+      <h2 data-kicker="Next Image" id="sec-next-image">镜像内部：Next.js standalone 是怎么打的</h2>
+      <p>
+        Web 镜像也采用多阶段构建。build 阶段安装依赖并 <span class="mono">next build</span>，
+        产出 <span class="mono">.next/standalone</span>——这是 Next.js 的“自包含运行产物”：
+        它把服务端需要的 node_modules 子集、编译后的页面与路由都收进一个目录，
+        运行时不需要完整源码和 dev 依赖。
+      </p>
+
+      <div class="stack">
+        <div class="stack-row"><b>build 阶段</b><span><span class="mono">node:20-alpine</span> + corepack + pnpm install + next build。</span><span class="tag badge">编译</span></div>
+        <div class="stack-row"><b>standalone 产物</b><span>server.js、必要依赖、静态资源清单。</span><span class="tag badge">自包含</span></div>
+        <div class="stack-row"><b>运行阶段</b><span>同样是 <span class="mono">node:20-alpine</span>，只复制 standalone 与 static，<span class="mono">USER node</span>。</span><span class="tag badge">小镜像</span></div>
+      </div>
+
+      <p>
+        Next.js 15 的 App Router 把组件分成 Server Component 与 Client Component：
+        页面默认在服务端渲染，可以直接读 Cookie、调 API，不把 token 发到浏览器；
+        需要交互的部分（上传表单、问答面板）才标 <span class="mono">"use client"</span>。
+        这正好契合 BFF：服务端组件负责“取数据 + 判定权限”，客户端组件负责“交互 + 展示”。
+      </p>
+
+      <h2 data-kicker="Flows">三条核心用户流程</h2>
+
+      <h3>流程一：上传与状态机可视化</h3>
+      <div class="timeline">
+        <div class="timeline-item"><b>选择文件 + 业务属性</b><span>文件名、业务域、权威级别、生效时间；提交到 <span class="mono">/api/proxy/documents</span>。</span></div>
+        <div class="timeline-item"><b>上传成功</b><span>返回 doc_id，跳转详情页；页面显示状态机与当前步骤。</span></div>
+        <div class="timeline-item"><b>轮询状态</b><span>前端定时刷新文档详情；状态从 quarantined → scanning → parsing → quality_checked → indexing → published。</span></div>
+        <div class="timeline-item ok"><b>已发布</b><span>版本卡显示 current、解析器版本、质量结论；可预览解析块。</span></div>
+      </div>
+
+      <p>
+        状态机可视化的关键不是“画一排圆点”，而是<strong>只认当前真实状态</strong>。
+        E2E 曾经踩过一个坑：页面把“所有步骤标签”都渲染出来，测试用“包含某文字”判断，
+        结果在还没到那一步时就假通过了。修复后只认 <span class="mono">.step.current</span>
+        高亮和版本卡徽标。
+      </p>
+
+      <h3>流程二：问答与证据抽屉</h3>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">答案区</div>
+          <h4>claims + 模式</h4>
+          <p>回答完成 / 本次未作答 / 部分回答；正文由 claims 渲染；下方列出 evidence 卡片。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">证据抽屉</div>
+          <h4>可核对</h4>
+          <p>点击证据打开抽屉：文档标题、版本、页码、bbox、块 id、摘录、是否当前可见版本、召回来源。</p>
+        </div>
+      </div>
+
+      <p>
+        抽屉打开时调用 <span class="mono">GET /query/evidence/:id</span>，而不是直接用前端手里的摘要。
+        这样撤权/删除后，抽屉会显示“证据不可访问”，而不是继续展示旧内容。
+        这是“引用可失效”在 UI 上的最后一公里。
+      </p>
+
+      <h3>流程三：反馈提交与级联失效</h3>
+      <p>
+        用户点“有帮助 / 没帮助 / 已过期”时，前端只提交：
+        <span class="mono">query_id</span>、<span class="mono">answer_hash</span>、
+        <span class="mono">evidence_ids</span>、类型、脱敏问题摘要（≤64 字符）。
+        不提交问题全文、答案全文、证据正文。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;反馈请求体（最小化）</span></div>
+        <pre><code>{
+  <span class="s">"query_id"</span>: <span class="s">"q:..."</span>,
+  <span class="s">"answer_hash"</span>: <span class="s">"&lt;sha256(answer)&gt;"</span>,
+  <span class="s">"evidence_ids"</span>: [<span class="s">"ev:..."</span>],
+  <span class="s">"feedback_type"</span>: <span class="s">"not_helpful"</span>,
+  <span class="s">"question_summary"</span>: <span class="s">"差旅住宿标准..."</span>
+}</code></pre>
+      </div>
+
+      <h3>服务端四道校验</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>校验</th><th>失败返回</th><th>目的</th></tr></thead>
+          <tbody>
+            <tr><td>query_id 属于当前主体与租户</td><td class="mono">404</td><td>防止对他人查询提反馈</td></tr>
+            <tr><td>answer_hash 与 query_run 一致</td><td class="mono">409</td><td>防止对旧答案/伪造答案提反馈</td></tr>
+            <tr><td>evidence_ids ⊆ 该次查询证据</td><td class="mono">400</td><td>防止挂靠他人证据</td></tr>
+            <tr><td>同主体同查询同类型幂等</td><td>返回既有 id</td><td>重复点击不产生多条</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>读取时级联失效：为什么不在写入时删反馈</h3>
+      <p>
+        文档被删除/撤权/撤版时，系统不必去扫描所有反馈并删掉。管理端读取反馈队列时，
+        对每条证据实时复核四件事：证据行存在 → manifest 未阻断 → 版本仍在 current/fallback →
+        PDP 对反馈主体 allow。任何一项失败，反馈标记为失效，<strong>且不回显摘要</strong>。
+      </p>
+
+      <div class="grid grid-4">
+        <div class="card red"><div class="card-kicker">失效原因</div><h4>evidence_missing</h4><p>证据账本行已清理</p></div>
+        <div class="card red"><div class="card-kicker">失效原因</div><h4>document_blocked</h4><p>文档被删除/阻断</p></div>
+        <div class="card amber"><div class="card-kicker">失效原因</div><h4>version_retired</h4><p>证据版本退出可见集</p></div>
+        <div class="card amber"><div class="card-kicker">失效原因</div><h4>access_revoked</h4><p>反馈主体已无权访问</p></div>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">懒判定 vs 事件级联</div>
+        <p>
+          写入时删除需要知道“哪些反馈引用了这个证据”，要维护反向索引，还可能在删除事务里失败。
+          读取时复核是幂等的：无论中间发生过多少次撤权/恢复，读的那一刻按当前事实裁决。
+          代价是每次读队列要多跑几次查询；对管理端低频操作完全可接受。
+        </p>
+      </div>
+
+      <h2 data-kicker="Admin">管理页：治理不是“再写几个按钮”</h2>
+      <p>
+        管理页是 Step 2/3/5 已有能力的真实入口。每个操作都必须调用后端 API，不能前端直接改状态。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>能力</th><th>调用</th><th>关键约束</th></tr></thead>
+          <tbody>
+            <tr><td>文档列表/搜索</td><td class="mono">GET /documents?q=...</td><td>admin 看本租户全量；普通用户逐文档 PDP</td></tr>
+            <tr><td>ACL 编辑</td><td class="mono">POST /admin/acl</td><td>整体替换；deny 优先由 PDP 保证</td></tr>
+            <tr><td>授权代际提升</td><td class="mono">POST /admin/authz/bump</td><td>组变更后让缓存失效</td></tr>
+            <tr><td>解析质量复核</td><td class="mono">POST /admin/quality-review/:id/decision</td><td>approve → quality_checked；reject → failed</td></tr>
+            <tr><td>删除文档</td><td class="mono">DELETE /documents/:docId</td><td>同步栅栏 + tombstone；异步清理</td></tr>
+            <tr><td>撤版</td><td class="mono">POST /documents/:docId/versions/:vid/retire</td><td>有 fallback 回退，否则阻断</td></tr>
+            <tr><td>重索引</td><td class="mono">POST .../reindex</td><td>ACL 补齐后重放被拒版本</td></tr>
+            <tr><td>蓝绿重建</td><td class="mono">POST /admin/index/rebuild</td><td>新代际 building→ready→active</td></tr>
+            <tr><td>配额</td><td class="mono">GET/PUT /admin/quota</td><td>字节数 + 文件数</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">admin 的元数据豁免只限元数据</div>
+        <p>
+          为了让 admin 能给“还没有 ACL”的文档配权限，文档列表/详情对 kb-admin 豁免逐文档 PDP。
+          但检索、问答、证据打开、解析预览仍然逐条 PDP。这个边界在 Step 3/7 台账里明确记录，
+          避免“管理员可以看所有原文”的误解。
+        </p>
+      </div>
+
+      <h2 data-kicker="Safe Render">安全渲染：为什么不用 dangerouslySetInnerHTML</h2>
+      <p>
+        模型输出或文档内容可能包含 Markdown/HTML。直接 <span class="mono">dangerouslySetInnerHTML</span>
+        会引入 XSS；即使 sanitize，也很难覆盖所有边缘情况。本仓库实现了一个小型安全渲染器
+        <span class="mono">SafeMarkdown</span>：
+      </p>
+      <ul class="checklist">
+        <li>输出全部是 React 元素/文本节点，<strong>没有 dangerouslySetInnerHTML</strong>，脚本与事件属性在构造上不可能出现。</li>
+        <li>不支持任何图片，包括远程图片；避免“加载图片即回连”造成数据外泄。</li>
+        <li>链接只允许 <span class="mono">http/https</span>，并在链接后显示目标地址，用户能看见要去哪。</li>
+        <li>支持子集：标题、列表、代码块、粗体/斜体、行内代码、链接、段落；不支持任意 HTML。</li>
+      </ul>
+
+      <h2 data-kicker="E2E">E2E：11 条用例，跑真实链路</h2>
+      <p>
+        Playwright 用例不是 mock 数据，而是真实使用 Keycloak、真实上传 fixture、真实 ClamAV、
+        真实 Worker 解析、真实索引与查询。测试串行执行，因为共用一套文档与反馈状态。
+      </p>
+
+      <div class="timeline">
+        <div class="timeline-item"><b>alice 登录</b><span>显示租户/组/权限上下文；错误密码显示明确错误态；无会话统一引导登录。</span></div>
+        <div class="timeline-item"><b>alice 上传</b><span>上传 fixture → owner ACL → 状态机可视化 → admin 追加 group:finance allow。</span></div>
+        <div class="timeline-item"><b>走完管线</b><span>真实 ClamAV 扫描、Worker 解析、索引，轮询直到 published；必要时重建索引。</span></div>
+        <div class="timeline-item"><b>alice 问答</b><span>答案含 SECRET；引用可打开证据抽屉（版本 current/页码/bbox/块/摘录）；提交反馈。</span></div>
+        <div class="timeline-item"><b>bob 对照</b><span>列表/详情 404；问答零泄露；管理页 403。</span></div>
+        <div class="timeline-item"><b>admin 反馈队列</b><span>看到有效反馈与脱敏摘要；不包含证据原文数值。</span></div>
+        <div class="timeline-item bad"><b>admin 删除</b><span>删除文档后反馈级联失效、不回显摘要；alice 立即不可见。</span></div>
+        <div class="timeline-item ok"><b>结果</b><span>11/11，两轮稳定复现。</span></div>
+      </div>
+
+      <h3>E2E 里的三个“反作弊”设计</h3>
+      <div class="grid grid-3">
+        <div class="card accent"><div class="card-kicker">反作弊 1</div><h4>真实 IdP</h4><p>不注入假 JWT；用 Keycloak 取 token，验证认证链路本身。</p></div>
+        <div class="card teal"><div class="card-kicker">反作弊 2</div><h4>真实扫描/解析</h4><p>不 mock ClamAV/Worker；状态必须真的走到 published。</p></div>
+        <div class="card purple"><div class="card-kicker">反作弊 3</div><h4>状态判据</h4><p>只认当前步骤高亮/版本徽标，不把“常驻步骤标签”当通过依据。</p></div>
+      </div>
+
+      <div class="callout info">
+        <div class="callout-title">E2E 的清理逻辑</div>
+        <p>
+          <span class="mono">beforeAll</span> 用 admin API 清理 <span class="mono">doc:upload-*</span>
+          残留，避免开发库里的旧文档污染“删除后反馈失效”的断言。这不是测试作弊，
+          而是让测试在非干净库上也能稳定复现；CI 干净库不受影响。
+        </p>
+      </div>
+
+      <h2 data-kicker="Verification">验收：11 + 5 + 5</h2>
+      <div class="grid grid-3">
+        <div class="card accent"><div class="card-kicker">test-e2e</div><h4>11/11</h4><p>登录、上传、状态机、问答、证据、反馈、bob 零泄漏、管理页 403、删除级联。</p></div>
+        <div class="card teal"><div class="card-kicker">test-feedback</div><h4>5/5</h4><p>提交 201；幂等重放；伪造 answer_hash 409；他人 query_id 404；挂靠证据 400；摘要脱敏；撤权/删除级联。</p></div>
+        <div class="card purple"><div class="card-kicker">test-documents-preview</div><h4>5/5</h4><p>文件名保留、q 搜索、解析预览、业务域过滤、删除后普通用户列表隐藏。</p></div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 7 验收（台账记录）</span></div>
+        <pre><code>$ make up          <span class="c"># 八个服务 healthy，含 web:3300/healthz</span>
+$ make migrate     <span class="c"># 应用 014</span>
+$ make test-e2e    <span class="c"># 11/11，两轮稳定</span>
+$ make test-feedback # 5/5
+$ make test-documents-preview # 5/5
+
+<span class="c"># 回归</span>
+policy 19 + retrieval 46 + api 75 全过
+test-security 10 / test-acl-matrix 14 / test-upload 22
+test-parse 56 / test-quality 18 / test-index 9 / test-visibility 6
+test-retrieval 11 / test-citation 6 / test-query-security 7
+reconcile checks_passed=5 failures=[]
+lint / typecheck exit 0</code></pre>
+      </div>
+
+      <h2 data-kicker="Pitfalls">踩坑与限制</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>宿主 3000 被占用</td><td>本机其他 dev server</td><td><span class="mono">WEB_PORT</span> 固定 3300，env/compose/E2E 三处一致</td></tr>
+            <tr><td>web healthcheck 失败</td><td>node:20-alpine 新 digest 的 busybox wget 把 localhost 解析为 ::1</td><td>healthcheck 改 127.0.0.1</td></tr>
+            <tr><td>文档详情 404/代理路径错</td><td>App Router 动态 params 是未解码原文，二次编码变 %253A</td><td>详情页与代理各解码一次</td></tr>
+            <tr><td>E2E 假通过</td><td>状态机常驻步骤标签被当作状态判据</td><td>只认当前步骤高亮/版本卡徽标</td></tr>
+            <tr><td>反馈级联断言被旧数据污染</td><td>开发库残留 doc:upload-*</td><td>beforeAll admin 清理</td></tr>
+            <tr><td>删除后普通用户仍看到文档</td><td>列表未过滤 blocked</td><td>普通用户列表隐藏 blocked；admin 治理视图保留</td></tr>
+            <tr><td>生产安全</td><td>password grant、开发默认会话密钥</td><td>生产换 OIDC 授权码 + 强密钥 + HTTPS</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Hands-on">上手：加一个页面</h2>
+      <ol>
+        <li>在 <span class="mono">apps/web/src/app/(main)/</span> 下建路由；默认 Server Component，需要交互才标 <span class="mono">"use client"</span>。</li>
+        <li>服务端取数用 <span class="mono">apiJson()</span> + <span class="mono">requireSession()</span>；客户端请求走 <span class="mono">/api/proxy/*</span>。</li>
+        <li>不要在浏览器存 token；不要在前端判断权限后跳过 API 校验。</li>
+        <li>所有渲染用户/模型内容用 <span class="mono">SafeMarkdown</span>，不要用 <span class="mono">dangerouslySetInnerHTML</span>。</li>
+        <li>补一条 Playwright 用例：登录 → 操作 → 断言真实状态；不要用常驻文本冒充状态。</li>
+      </ol>
+
+      <div class="step-nav">
+        <a href="step-6.html"><span class="dir">← 上一步</span><span class="title">Step 6 · 混合检索、重排、证据与引用 API</span></a>
+        <a class="next" href="index.html"><span class="dir">返回 →</span><span class="title">文档总览</span></a>
+      </div>
+
+      <div class="footer">
+        <p><b>对应提交：</b><span class="mono">7199399 step(7): 完整可用 Web UI 与管理页、反馈 API 与 Playwright E2E</span>；复核修复 <span class="mono">c1271e1</span>。</p>
+        <p><b>关键文件：</b><span class="mono">apps/web/src/lib/{session,auth,keycloak,api}.ts</span>、<span class="mono">apps/web/src/app/api/{auth,proxy}</span>、<span class="mono">apps/web/src/app/(main)/*</span>、<span class="mono">apps/api/src/services/feedbackService.ts</span>、<span class="mono">tests/e2e/main-flow.spec.ts</span>。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

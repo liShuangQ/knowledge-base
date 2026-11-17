@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Step 3 · 上传、隔离扫描与可靠任务队列</title>
+<meta name="description" content="文件先关小黑屋：上传门禁、对象存储不可变写入、ClamAV 真实扫描、PG outbox 与 SKIP LOCKED 任务队列。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">KB</span><span>企业级知识库<small>Engineering Docs</small></span></a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html">1 · 地基</a>
+      <a href="step-2.html">2 · 权限</a>
+      <a href="step-3.html" aria-current="page">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html">6 · 检索</a>
+      <a href="step-7.html">7 · Web</a>
+    </nav>
+    <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>本步状态</b>
+      <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span> · commit <span class="mono">29c62da</span>。ClamAV 官方镜像仅 amd64，Apple Silicon 经 Rosetta。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">
+        <span class="badge amber">Step 3</span>
+        <span class="badge ok">已完成</span>
+        <span class="badge mono">29c62da</span>
+      </div>
+      <h1>文件进门先过安检，再谈解析</h1>
+      <p class="lede">
+        这是系统第一次真正接触“不可信输入”。目标不是“尽量接收”，而是
+        <strong>在确认安全之前，任何字节都不进入解析器</strong>。同时把“文件已保存”和
+        “内容已发布”彻底分开：前者只是收件，后者要经过扫描、解析、质检、索引四道关。
+      </p>
+      <div class="meta-chips">
+        <span class="badge">multipart</span>
+        <span class="badge">magic / MIME / 扩展名三方一致</span>
+        <span class="badge">ZIP 中央目录深检</span>
+        <span class="badge">ClamAV 1.4.3</span>
+        <span class="badge">RustFS 不可变对象</span>
+        <span class="badge">outbox + SKIP LOCKED</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <h2 data-kicker="Problem">上传为什么是全系统最危险的入口</h2>
+      <p>
+        上传接口接收的是攻击者可以完全控制的字节流：文件名、MIME、压缩包结构、文件头、
+        内部嵌套、解压后大小，全部可以伪造。历史上大量漏洞都出在“先存下来再慢慢处理”：
+        解析器在特权进程里打开了恶意文件，或者压缩炸弹把磁盘撑满，或者伪装成 PDF 的可执行文件
+        被后续流程当成文档。
+      </p>
+      <p>
+        Step 3 的防线不是单一过滤器，而是<strong>一串必须全部通过的关卡</strong>。
+        任何一关失败，文件都不会进入解析；扫描器不可用时，系统宁可停住也不放行。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="card red"><div class="card-kicker">攻击 1</div><h4>伪装文件</h4><p>把 <span class="mono">.exe</span> 改名成 <span class="mono">.pdf</span>，或声明 MIME 为 <span class="mono">application/pdf</span>。仅看扩展名必死。</p></div>
+        <div class="card red"><div class="card-kicker">攻击 2</div><h4>压缩炸弹</h4><p>一个几 KB 的 ZIP 解压出几十 GB；或嵌套多层压缩包绕过单层限制。</p></div>
+        <div class="card red"><div class="card-kicker">攻击 3</div><h4>路径穿越</h4><p>ZIP 条目名写成 <span class="mono">../../etc/passwd</span>，解压时覆盖系统文件。</p></div>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：机场安检 + 行李寄存</div>
+        <p>
+          上传不是“把行李直接拎上飞机”，而是先过 X 光（格式检查）、再开箱抽查（ZIP 深检）、
+          再送隔离区（quarantine）。只有安检通过的行李才会被送到分拣线（解析）。
+          安检机坏了怎么办？不是“免检放行”，而是全部停在原地等修好。
+        </p>
+      </div>
+
+      <h2 data-kicker="Pipeline">上传主流程：一次事务，五个事实一起落账</h2>
+      <p>
+        一次上传在代码里分成两段：<strong>事务外</strong>做不可变对象写入（因为 S3 不在 PG 事务里），
+        <strong>事务内</strong>做配额、幂等、文档身份、ACL、outbox、任务入队和状态推进。
+        任何一步失败，数据库事务回滚；对象存储里可能留下一个孤儿对象，但它内容寻址、不可变、
+        不产生业务事实，后续可被清理。
+      </p>
+
+      <div class="diagram">
+        <div class="flow wrap">
+          <span class="node"><b>multipart</b><span>单文件、大小上限</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent"><b>文件名校验</b><span>长度/分隔符/控制字符</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent"><b>三方一致</b><span>扩展名 × MIME × magic</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber"><b>ZIP 深检</b><span>条目/炸弹/穿越/嵌套/加密</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple"><b>SHA-256</b><span>内容寻址</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal"><b>RustFS 写入</b><span>不可变对象</span></span>
+        </div>
+        <div class="flow wrap" style="margin-top:12px">
+          <span class="node"><b>PG 事务</b><span>锁租户行</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>幂等查重</b><span>同 hash 返回既有版本</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>配额</b><span>字节数 + 文件数</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent"><b>文档身份 + 版本</b><span>supersedes 血缘</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple"><b>上传者 ACL</b><span>allow 自己</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber"><b>outbox + job</b><span>同事务写入</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal"><b>quarantined</b><span>等待扫描</span></span>
+        </div>
+      </div>
+
+      <h3>为什么版本号由内容 hash 派生</h3>
+      <p>
+        <span class="mono">versionId = "ver:" + sha256(content).slice(0, 24)</span>。
+        这样同一内容重复上传（包括任务重试、网络重放、用户误操作）天然落到同一个版本号，
+        配合数据库唯一约束与幂等查询，不会产生第二份事实。
+      </p>
+      <p>
+        反过来，如果版本号用随机 UUID，重试就会生成多个版本；如果版本号用时间戳，
+        同一内容在两次上传中会被当成两个不同版本，导致索引里出现重复 chunk。
+        <strong>内容寻址是幂等的根基。</strong>
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/services/uploadService.ts（节选）</span></div>
+        <pre><code><span class="k">const</span> contentHash = <span class="s">`sha256:${createHash("sha256").update(bytes).digest("hex")}`</span>;
+<span class="k">const</span> versionId = <span class="s">`ver:${contentHash.slice(7, 31)}`</span>;
+
+<span class="c">// 对象键：raw/{tenant}/{doc}/{version}/{content_hash}</span>
+<span class="k">const</span> storageKey = S3ObjectStore.quarantineKey(tenantId, docId, versionId, contentHash);
+<span class="k">await</span> deps.objectStore.putImmutable(storageKey, bytes, guarded.declaredMime);
+
+<span class="c">// 同一事务：锁租户 → 查重 → 配额 → 文档/版本/ACL/outbox/job → quarantined</span>
+<span class="k">await</span> client.query(<span class="s">"BEGIN"</span>);
+<span class="k">const</span> tenant = <span class="k">await</span> client.query(<span class="s">"SELECT ... FROM tenant WHERE tenant_id=$1 FOR UPDATE"</span>);</code></pre>
+      </div>
+
+      <h2 data-kicker="Guards">上传门禁：三层一致性 + 一层压缩包深检</h2>
+      <p>
+        <span class="mono">runFileGuards()</span> 是上传路径的核心防线。它不接受“未知类型放行”，
+        任何不一致都抛 <span class="mono">FileGuardError</span>，路由层映射为 400。
+      </p>
+
+      <div class="stack">
+        <div class="stack-row"><b>① 文件名</b><span>非空、≤255 字节、无 <span class="mono">/</span> <span class="mono">\\</span> <span class="mono">NUL</span>、无控制字符；拒绝 <span class="mono">.</span> 与 <span class="mono">..</span>。</span><span class="tag badge">防注入</span></div>
+        <div class="stack-row"><b>② 扩展名白名单</b><span>只允许设计 §4.1 的格式矩阵（音视频除外）；未知扩展名明确拒绝。</span><span class="tag badge">收窄面</span></div>
+        <div class="stack-row"><b>③ MIME 白名单</b><span>声明 MIME 必须映射到同一家族；不在清单的 MIME 直接拒绝。</span><span class="tag badge">防伪造</span></div>
+        <div class="stack-row"><b>④ magic 嗅探</b><span>读文件头判断真实家族：PDF、ZIP、OLE2、PNG/JPEG/TIFF/WebP、可解码 UTF-8 文本。</span><span class="tag badge">看真相</span></div>
+        <div class="stack-row"><b>⑤ 三方一致</b><span>扩展名期望家族 = 声明 MIME 家族 = 实测 magic 家族，否则 <span class="mono">magic_mismatch</span>。</span><span class="tag badge">交叉验证</span></div>
+        <div class="stack-row"><b>⑥ OOXML 标记</b><span>docx/xlsx/pptx 必须含 <span class="mono">[Content_Types].xml</span>，防“随便一个 zip 冒充 docx”。</span><span class="tag badge">结构</span></div>
+      </div>
+
+      <h3>ZIP 深检：只读中央目录，不解压</h3>
+      <p>
+        压缩包最危险的地方在于“声明的大小”和“实际解压后的大小”可以差几个数量级。
+        <span class="mono">parseZipCentralDirectory()</span> 只读 EOCD 与中央目录元数据，
+        不解压任何条目，就能拿到条目数、压缩/未压缩大小、是否加密、文件名。
+        然后 <span class="mono">inspectZipEntries()</span> 做五项检查：
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>检查</th><th>阈值 / 规则</th><th>攻击示例</th></tr></thead>
+          <tbody>
+            <tr><td>条目数</td><td><span class="mono">maxZipEntries=2000</span></td><td>海量小文件耗尽 inode/内存</td></tr>
+            <tr><td>展开总量</td><td><span class="mono">maxZipTotalUncompressed=256MB</span></td><td>几 KB 解压出几十 GB</td></tr>
+            <tr><td>单条压缩比</td><td><span class="mono">&gt; 100</span> 即拒绝</td><td>全零字节的“炸弹”条目</td></tr>
+            <tr><td>路径穿越</td><td>拒绝 <span class="mono">..</span>、绝对路径、反斜杠、盘符、NUL</td><td><span class="mono">../../etc/passwd</span></td></tr>
+            <tr><td>嵌套压缩</td><td>条目扩展名属于 zip/gz/7z/rar/tar… 即拒绝</td><td>zip 套 zip 绕过单层限制</td></tr>
+            <tr><td>加密条目</td><td>flag bit 0 置位即拒绝</td><td>加密内容绕过扫描</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">为什么加密 ZIP 直接拒绝，而不是“先解密再扫”</div>
+        <p>
+          系统没有密码，也不应该猜密码。允许加密条目进入管线，等于允许一段无法扫描的内容
+          在系统里流转。设计文档明确“不能绕过安全扫描”，所以这里选择 fail closed：
+          加密压缩包在试点阶段不支持，明确报错，而不是留一个“以后再说”的口子。
+        </p>
+      </div>
+
+      <h3>一个容易被忽略的细节：multipart 会剥离文件名路径</h3>
+      <p>
+        <span class="mono">@fastify/multipart</span> 在解析层会去掉文件名里的路径部分，
+        所以“文件名穿越”防线实际上由 <span class="mono">fileGuards</span> 的单元测试保证，
+        而不是靠真实上传请求触发。台账里如实记录了这个限制，避免误以为端到端测试覆盖了它。
+      </p>
+
+      <h2 data-kicker="Object Store">RustFS 不可变写入：为什么键里要带 hash</h2>
+      <p>
+        对象键是 <span class="mono">raw/{tenant}/{doc}/{version}/{content_hash}</span>。
+        它同时承担三个职责：租户隔离、文档/版本定位、内容校验。写入采用“已存在即不覆盖”：
+        先 <span class="mono">HEAD</span>，存在且大小一致就复用；存在但大小不一致则视为存储损坏，
+        fail closed。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="card accent"><div class="card-kicker">好处 1</div><h4>重传零成本</h4><p>同一内容第二次上传直接命中已有对象，不重复占用存储。</p></div>
+        <div class="card teal"><div class="card-kicker">好处 2</div><h4>不可变审计</h4><p>对象 key 含 hash，内容一旦写入就不会被覆盖；版本血缘可追溯。</p></div>
+        <div class="card purple"><div class="card-kicker">好处 3</div><h4>可校验</h4><p>解析 Worker 取回原文后重新算 hash，与数据库记录比对，防止存储层损坏。</p></div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/lib/objectStore.ts（不可变写入）</span></div>
+        <pre><code><span class="k">async</span> putImmutable(key, bytes, contentType) {
+  <span class="k">const</span> existing = <span class="k">await</span> <span class="k">this</span>.head(key);
+  <span class="k">if</span> (existing) {
+    <span class="k">if</span> (existing.size !== bytes.length) {
+      <span class="k">throw new</span> ObjectStoreError(<span class="s">"对象键已存在但大小不一致（疑似存储损坏）"</span>);
+    }
+    <span class="k">return</span> { alreadyPresent: <span class="k">true</span> };   <span class="c">// 内容寻址：等价于已保存</span>
+  }
+  <span class="k">await</span> <span class="k">this</span>.client.send(<span class="k">new</span> PutObjectCommand({ Bucket, Key, Body: bytes, ContentType }));
+  <span class="k">return</span> { alreadyPresent: <span class="k">false</span> };
+}</code></pre>
+      </div>
+
+      <h2 data-kicker="ClamAV" id="sec-clamav">ClamAV：真实病毒引擎，不是“假扫描”</h2>
+      <p>
+        隔离扫描的价值在于“真的能查出病毒”。用一个返回 <span class="mono">clean</span> 的桩，
+        测试会全绿，但系统毫无安全性。本仓库使用 ClamAV 官方镜像
+        <span class="mono">clamav/clamav:1.4.3</span>，用 EICAR 测试文件验证“真的会拒收”。
+      </p>
+
+      <h3>镜像内部：clamd 守护进程 + 特征库</h3>
+      <div class="stack">
+        <div class="stack-row"><b>freshclam</b><span>启动时下载/更新病毒特征库到 <span class="mono">/var/lib/clamav</span>，持久化到命名卷。</span><span class="tag badge">特征</span></div>
+        <div class="stack-row"><b>clamd</b><span>常驻扫描守护进程，加载特征库到内存；支持 INSTREAM 流式扫描。</span><span class="tag badge">引擎</span></div>
+        <div class="stack-row"><b>签名匹配</b><span>对字节流做多模式匹配（特征码、启发式、压缩包解包扫描）。</span><span class="tag badge">检测</span></div>
+        <div class="stack-row"><b>clamdscan --ping</b><span>健康检查：能 PING/PONG 才说明引擎已加载就绪。</span><span class="tag badge">就绪</span></div>
+      </div>
+
+      <h3>INSTREAM 协议：为什么不是把文件先落盘</h3>
+      <p>
+        API 已经从 RustFS 取到字节，最直接的做法是写临时文件再调 <span class="mono">clamscan</span>。
+        但临时文件涉及权限、清理、并发与磁盘占用。clamd 的 INSTREAM 允许通过 TCP 直接推流：
+        先发 <span class="mono">zINSTREAM\0</span>，然后每个 chunk 前加 4 字节大端长度，
+        最后发一个零长度块表示结束。响应以 NUL 结尾，<span class="mono">stream: OK</span> 或
+        <span class="mono">stream: &lt;signature&gt; FOUND</span>。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/lib/clamd.ts（核心协议）</span></div>
+        <pre><code>socket.write(<span class="s">"zINSTREAM\0"</span>);
+<span class="k">for</span> (<span class="k">let</span> off = 0; off &lt; bytes.length; off += CHUNK_SIZE) {
+  <span class="k">const</span> chunk = bytes.subarray(off, off + CHUNK_SIZE);
+  <span class="k">const</span> header = Buffer.alloc(4);
+  header.writeUInt32BE(chunk.length, 0);
+  socket.write(Buffer.concat([header, chunk]));
+}
+socket.write(Buffer.from([0, 0, 0, 0]));   <span class="c">// 零长度块 = 结束</span>
+
+<span class="c">// 响应 "stream: OK\0" 或 "stream: Eicar-Test-Signature FOUND\0"</span></code></pre>
+      </div>
+
+      <h3>失败策略：clamd 不可用时，版本停在 scanning</h3>
+      <p>
+        <span class="mono">clamdScan()</span> 把任何网络/协议错误归一为
+        <span class="mono">ClamdUnavailableError</span>。扫描任务捕获后：
+        版本 <span class="mono">scan_verdict=unavailable</span>，状态仍留在 <span class="mono">scanning</span>，
+        任务抛错由队列退避重试；超过最大次数进死信，等人工处置。
+        <strong>永远不会进入 parsing。</strong>
+      </p>
+
+      <div class="callout warn">
+        <div class="callout-title">ClamAV 首次启动为什么要等 2–5 分钟</div>
+        <p>
+          <span class="mono">freshclam</span> 需要下载上百 MB 的病毒库。这期间 clamd 还没就绪，
+          API 的上传扫描会 fail closed。Compose 里 API <span class="mono">depends_on</span> ClamAV
+          只要求 <span class="mono">service_started</span>，不要求 healthy——因为等待它 healthy 会拖慢整个栈启动；
+          这期间上传会明确失败，等引擎就绪后自动恢复。这是“可用性让位于安全性”的一个具体取舍。
+        </p>
+      </div>
+
+      <details class="deep">
+        <summary>深潜：Apple Silicon 上为什么 ClamAV 要跑 amd64</summary>
+        <div class="deep-body">
+          <p>
+            官方 ClamAV 镜像只发布 <span class="mono">linux/amd64</span>。在 M 系列 Mac 上，
+            Docker 会用 Rosetta 2（或 QEMU）模拟 amd64 指令。引擎、特征库、扫描逻辑都不变，
+            只是执行指令需要翻译，速度略慢。
+          </p>
+          <p>
+            这是“真实引擎”与“本地可运行”之间的妥协。台账明确记录：镜像仅 amd64，
+            经模拟运行，引擎不变。没有伪造一个“本机原生”的假象，也没有因为跑不起来就换成假扫描。
+          </p>
+        </div>
+      </details>
+
+      <h2 data-kicker="Queue">可靠任务队列：为什么不用 Kafka</h2>
+      <p>
+        上传后要做扫描、解析、索引，这些都不应该阻塞 HTTP 请求。常见做法是引入 Kafka/RabbitMQ，
+        但试点阶段引入消息中间件会带来额外的一致性难题：数据库事务提交了，消息没发出去怎么办？
+        消息发了，数据库回滚了怎么办？
+      </p>
+      <p>
+        本系统用 <strong>PostgreSQL 事务型 outbox + job 表</strong>：任务和业务数据在同一个事务里写入，
+        要么都成功，要么都回滚。消费者用 <span class="mono">FOR UPDATE SKIP LOCKED</span> 认领，
+        天然支持多 worker 并行，不需要额外中间件。
+      </p>
+
+      <h3>SKIP LOCKED 到底解决了什么</h3>
+      <div class="diagram">
+        <div class="flow wrap">
+          <span class="node"><b>worker A</b><span>SELECT ... FOR UPDATE SKIP LOCKED</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent"><b>锁住 job #1</b><span>跳过已被锁的行</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal"><b>执行 / 完成</b><span>status=succeeded</span></span>
+        </div>
+        <div class="flow wrap" style="margin-top:12px">
+          <span class="node"><b>worker B</b><span>同时认领</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple"><b>锁住 job #2</b><span>不会等 A，也不会重复拿 #1</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>并行执行</b><span>互不阻塞</span></span>
+        </div>
+      </div>
+
+      <p>
+        如果没有 <span class="mono">SKIP LOCKED</span>，两个 worker 会争同一行：一个拿到锁，
+        另一个阻塞等待，吞吐上不去；如果用普通 <span class="mono">SELECT</span> 再 <span class="mono">UPDATE</span>，
+        两个 worker 可能同时读到同一行，重复执行。SKIP LOCKED 让“认领”变成原子操作。
+      </p>
+
+      <h3>幂等、重试、死信、优先级</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>机制</th><th>实现</th><th>为什么</th></tr></thead>
+          <tbody>
+            <tr><td>幂等</td><td><span class="mono">UNIQUE(job_type, idempotency_key)</span>；重复入队返回既有行</td><td>重试/重放不产生第二个任务</td></tr>
+            <tr><td>退避</td><td><span class="mono">min(base·2^(n-1), max)·(1±jitter)</span></td><td>避免故障时所有任务同时重试打爆依赖</td></tr>
+            <tr><td>死信</td><td>超过 <span class="mono">max_attempts</span> → <span class="mono">dead</span></td><td>不让坏任务无限循环；等人工回放</td></tr>
+            <tr><td>优先级</td><td><span class="mono">priority</span> 小者先执行</td><td>治理操作（删除/撤权）可插队</td></tr>
+            <tr><td>崩溃恢复</td><td><span class="mono">running</span> 且锁龄超阈值 → 回到 <span class="mono">pending</span></td><td>worker 被杀不会永久占住任务</td></tr>
+            <tr><td>分类消费</td><td><span class="mono">claimJobs(types)</span> 按 job_type 过滤</td><td>TS API 与 Python Worker 共用表但互不抢任务</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：银行取号机</div>
+        <p>
+          任务表就是取号机：每个人拿一个号（job），柜台（worker）叫号时跳过已经被别人拿走的号，
+          不会两个人同时办同一笔业务。办失败可以重排（重试），反复失败就转到“疑难窗口”（死信）。
+        </p>
+      </div>
+
+      <h2 data-kicker="State Machine">文档版本状态机：数据库也会说“不”</h2>
+      <p>
+        设计文档 §4.2 定义了 13 个状态。代码里有两道校验：TS 的
+        <span class="mono">ALLOWED_TRANSITIONS</span> 映射，以及数据库触发器
+        <span class="mono">enforce_version_status_transition()</span>。
+        后者保证即使有人手工写 SQL，也不能把 <span class="mono">failed</span> 直接改成
+        <span class="mono">published</span>。
+      </p>
+
+      <div class="stateflow">
+        <span class="state">uploaded</span><span class="state-arrow">→</span>
+        <span class="state">quarantined</span><span class="state-arrow">→</span>
+        <span class="state">scanning</span><span class="state-arrow">→</span>
+        <span class="state warn">rejected</span>
+        <span class="state-arrow">/</span>
+        <span class="state active">parsing</span><span class="state-arrow">→</span>
+        <span class="state warn">quality_review</span><span class="state-arrow">→</span>
+        <span class="state">quality_checked</span><span class="state-arrow">→</span>
+        <span class="state">indexing</span><span class="state-arrow">→</span>
+        <span class="state done">published</span><span class="state-arrow">→</span>
+        <span class="state">superseded</span>
+        <span class="state-arrow">/</span>
+        <span class="state bad">blocked</span><span class="state-arrow">→</span>
+        <span class="state bad">tombstoned</span>
+        <span class="state-arrow">|</span>
+        <span class="state bad">failed</span><span class="state-arrow">→</span>
+        <span class="state active">parsing</span>
+      </div>
+
+      <h3>三个终态与一条修复路径</h3>
+      <div class="grid grid-3">
+        <div class="card red"><div class="card-kicker">终态</div><h4>rejected</h4><p>扫描检出恶意内容，不允许恢复；重新上传干净文件即可。</p></div>
+        <div class="card"><div class="card-kicker">终态</div><h4>superseded</h4><p>新版本已激活，旧版本退出可见；历史仍在，但不再作为当前事实。</p></div>
+        <div class="card red"><div class="card-kicker">终态</div><h4>tombstoned</h4><p>删除后的最终状态；物理内容由 tombstone 异步清理。</p></div>
+      </div>
+      <p>
+        <span class="mono">failed</span> 不是终态：解析器修复或文件补齐后，可以
+        <span class="mono">failed → parsing</span> 重跑。这是“失败可修复，但不可伪造”的体现。
+      </p>
+
+      <div class="callout decision">
+        <div class="callout-title">为什么状态机要放在数据库里</div>
+        <p>
+          应用层校验会被绕过：运维手工修数据、另一个服务直接写库、未来新增的脚本忘了调用校验函数。
+          数据库触发器是最后一道闸：任何写入都必须满足转换集。TS 侧映射与 SQL 触发器由测试做一致性断言，
+          防止两边定义漂移。
+        </p>
+      </div>
+
+      <h2 data-kicker="Governance">治理 API：上传之后还要能管</h2>
+      <p>
+        ADR-0004 要求 Step 3 就交付完整治理 API，而不是“以后再说”。本步提供的端点包括：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>端点</th><th>作用</th><th>权限</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">POST /documents</td><td>上传（multipart，可选 doc_id 追新版）</td><td>已认证</td></tr>
+            <tr><td class="mono">GET /documents</td><td>文档列表（筛选/搜索/分页）</td><td>普通用户逐文档 PDP；admin 全量</td></tr>
+            <tr><td class="mono">GET /documents/:docId</td><td>详情 + 版本列表 + manifest 摘要</td><td>同上，deny 404</td></tr>
+            <tr><td class="mono">GET /documents/:docId/versions/:versionId</td><td>状态机只读视图、扫描裁决、血缘</td><td>同上</td></tr>
+            <tr><td class="mono">PATCH /documents/:docId</td><td>业务域、权威级别、生效时间</td><td>kb-admin</td></tr>
+            <tr><td class="mono">PUT /admin/acl</td><td>整体替换 ACL</td><td>kb-admin</td></tr>
+            <tr><td class="mono">GET/PUT /admin/quota</td><td>租户配额</td><td>kb-admin</td></tr>
+            <tr><td class="mono">GET /admin/quality-review</td><td>复核队列</td><td>kb-admin</td></tr>
+            <tr><td class="mono">POST /admin/quality-review/:id/decision</td><td>approve → quality_checked；reject → failed</td><td>kb-admin</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout info">
+        <div class="callout-title">为什么 admin 可以看未授权文档的元数据</div>
+        <p>
+          管理页要能给“刚上传、还没有任何 ACL”的文档配权限。如果 admin 也逐文档 PDP，
+          他会看不到这个文档，永远无法完成治理。所以元数据出口对 kb-admin 豁免（同租户内），
+          但<strong>内容出口</strong>（检索、证据、预览原文）仍逐条 PDP。这个边界记录在 Step 7 的台账里。
+        </p>
+      </div>
+
+      <h2 data-kicker="Verification">验收：22 条上传测试覆盖了什么</h2>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">合法路径</div>
+          <h4>能正常进管线</h4>
+          <ul>
+            <li>MD / PDF / DOCX → quarantined → 扫描 clean → parsing</li>
+            <li>同内容重传 → 幂等，返回既有版本</li>
+            <li>配额内上传成功；超限 413</li>
+            <li>容器端到端冒烟通过</li>
+          </ul>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">恶意路径</div>
+          <h4>全部 fail closed</h4>
+          <ul>
+            <li>EICAR → rejected</li>
+            <li>伪装 MIME / 扩展名不一致 → 400</li>
+            <li>ZIP 炸弹 / 路径穿越 / 嵌套 / 加密 → 400</li>
+            <li>伪装 docx（缺 Content_Types）→ 400</li>
+            <li>clamd 不可用 → 停在 scanning，不解析</li>
+            <li>failed → published 被数据库触发器拒绝</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 3 验收（台账记录）</span></div>
+        <pre><code>$ make up
+<span class="c"># 六个服务 healthy，含 clamd PING</span>
+
+$ make test          # 58/58
+$ make test-security # 10/10
+$ make test-upload   # 22/22
+$ make test-acl-matrix # 14/14
+$ make lint          # exit 0
+$ make typecheck     # exit 0</code></pre>
+      </div>
+
+      <h2 data-kicker="Pitfalls">踩坑与限制</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>ClamAV 镜像在 M 系列 Mac 上跑不起来</td><td>官方只有 amd64</td><td>声明 <span class="mono">platform: linux/amd64</span>，经 Rosetta/QEMU；引擎不变</td></tr>
+            <tr><td>上传路径穿越测试端到端打不中</td><td>multipart 解析层已剥离路径</td><td>由 <span class="mono">fileGuards</span> 单元测试覆盖；台账如实记录</td></tr>
+            <tr><td>加密 ZIP/PDF 被拒</td><td>fail closed，无法扫描就不放行</td><td>“待处理队列”属后续能力；当前明确拒绝</td></tr>
+            <tr><td>GBK 文本上传失败</td><td>只接受 UTF-8 文本</td><td>明确限制；遗留编码需先转码</td></tr>
+            <tr><td>首次扫描很慢/失败</td><td>freshclam 还在下载病毒库</td><td>等 2–5 分钟；期间 fail closed 是预期行为</td></tr>
+            <tr><td>测试认领到开发库残留任务</td><td><span class="mono">jobs.test</span> 无类型过滤</td><td>测试清理自身任务；干净库不受影响</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Hands-on">上手：加一种新格式</h2>
+      <ol>
+        <li>在 <span class="mono">EXTENSION_FAMILY</span> 与 MIME 白名单里加映射，并补 magic 嗅探分支。</li>
+        <li>如果它是容器格式（如 tar），先决定是否允许、如何限制展开；不要在未限制前放行。</li>
+        <li>在 Step 4 的解析器注册表加 parser；如果语义变化，递增 <span class="mono">PARSE_PIPELINE_VERSION</span>。</li>
+        <li>补上传测试：合法样例、伪装样例、超限样例、损坏样例。</li>
+        <li>补解析测试：空内容必须 failed，不能“解析为空但成功”。</li>
+      </ol>
+
+      <div class="step-nav">
+        <a href="step-2.html"><span class="dir">← 上一步</span><span class="title">Step 2 · IdP、租户、ACL 与 PDP</span></a>
+        <a class="next" href="step-4.html"><span class="dir">下一步 →</span><span class="title">Step 4 · 混合解析与 DocumentIR</span></a>
+      </div>
+
+      <div class="footer">
+        <p><b>对应提交：</b><span class="mono">29c62da step(3): 上传、隔离扫描与可靠任务队列</span>。</p>
+        <p><b>关键文件：</b><span class="mono">apps/api/src/services/{uploadService,scanService}.ts</span>、<span class="mono">apps/api/src/lib/{fileGuards,clamd,queue,stateMachine,objectStore}.ts</span>、<span class="mono">infra/migrations/010_upload_governance.sql</span>。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

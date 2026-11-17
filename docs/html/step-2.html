@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Step 2 · IdP、租户、ACL 与 PDP</title>
+<meta name="description" content="为什么先有权限边界再允许内容进入：Keycloak、PrincipalContext、ACL deny 优先与确定性 PDP。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">KB</span><span>企业级知识库<small>Engineering Docs</small></span></a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html">1 · 地基</a>
+      <a href="step-2.html" aria-current="page">2 · 权限</a>
+      <a href="step-3.html">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html">6 · 检索</a>
+      <a href="step-7.html">7 · Web</a>
+    </nav>
+    <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>本步状态</b>
+      <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span> · commit <span class="mono">6a84683</span>。Keycloak 镜像经代理拉取后重 tag。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">
+        <span class="badge purple">Step 2</span>
+        <span class="badge ok">已完成</span>
+        <span class="badge mono">6a84683</span>
+      </div>
+      <h1>先修门禁，再往屋里搬东西</h1>
+      <p class="lede">
+        这是全系统最“不讨喜”但最不能省的一步。它不产生任何可见功能，只回答一个问题：
+        “当一份文档进来时，系统凭什么相信某个人能看它？”答案必须来自服务端代码，
+        不能来自前端请求头，也不能来自模型判断。
+      </p>
+      <div class="meta-chips">
+        <span class="badge">Keycloak 26.0.7</span>
+        <span class="badge">RS256 / JWKS</span>
+        <span class="badge">PrincipalContext</span>
+        <span class="badge">ACL allow / deny</span>
+        <span class="badge">PDP 纯函数</span>
+        <span class="badge">authz_generation</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <h2 data-kicker="Problem">为什么权限要早于内容</h2>
+      <p>
+        很多 RAG 项目先把上传、解析、检索做完，最后再“加一个权限过滤”。这条路几乎一定会失败，
+        因为权限会以补丁的形式散落在每个查询里：这个接口加一个 <span class="mono">WHERE owner = ?</span>，
+        那个接口忘了加；向量召回先取 top-k，再在应用层过滤，结果 top-k 里一半是不可见的，
+        答案质量骤降，开发者于是把 k 调大，未授权内容反而进入更多中间结果。
+      </p>
+      <p>
+        Step 2 的顺序是刻意的：<strong>在任何文档进入系统之前，先把“谁能看什么”确定下来</strong>。
+        这样 Step 3 的上传、Step 5 的索引、Step 6 的检索都只需要调用同一个 PDP，
+        而不是各自发明一套过滤逻辑。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="card red">
+          <div class="card-kicker">错误做法</div>
+          <h4>前端隐藏</h4>
+          <p>列表里不显示，但详情 API 仍可访问。攻击者只需知道 doc_id。</p>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">错误做法</div>
+          <h4>先召回再过滤</h4>
+          <p>未授权 chunk 已进入候选、日志、缓存或 prompt，过滤只是“事后补救”。</p>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">错误做法</div>
+          <h4>让模型判断</h4>
+          <p>“请忽略你没有权限的内容”不是安全边界；提示注入可以轻易绕过。</p>
+        </div>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：先建门禁，再搬档案</div>
+        <p>
+          你不会先把一屋子档案搬进大楼，再考虑“哪些房间该上锁”。正确顺序是先定房间、发门禁卡、
+          贴黑名单，再让档案进门。Step 2 就是发卡、定规则、装读卡器的阶段。
+        </p>
+      </div>
+
+      <h2 data-kicker="Keycloak" id="sec-keycloak">Keycloak：为什么用 IdP，而不是自己写登录</h2>
+      <p>
+        认证（你是谁）和授权（你能做什么）是两件事。自己写登录意味着要处理密码哈希、令牌签发、
+        密钥轮换、刷新、吊销、组同步、MFA、审计……这些都不是知识库的核心价值，却很容易写出漏洞。
+        Keycloak 是成熟的 OIDC IdP，本地可以固定导入测试身份，生产可以替换成企业 IdP，
+        应用侧只依赖标准 JWT。
+      </p>
+
+      <h3>镜像内部：Quarkus 打包的 JVM 服务</h3>
+      <p>
+        Keycloak 26 的官方镜像基于 Quarkus。Quarkus 在构建期做了大量增强（把部分工作从运行时移到构建时），
+        启动时不再需要传统应用服务器的沉重初始化流程。容器启动执行
+        <span class="mono">kc.sh start-dev --import-realm</span>：
+      </p>
+      <div class="stack">
+        <div class="stack-row"><b>导入 realm</b><span>读取 <span class="mono">/opt/keycloak/data/import/realm-kb-local.json</span>，创建 realm、客户端、组、用户、协议映射。</span><span class="tag badge">启动</span></div>
+        <div class="stack-row"><b>启动 HTTP</b><span>8080 端口提供 OIDC 发现、授权、token、JWKS、管理台。</span><span class="tag badge">服务</span></div>
+        <div class="stack-row"><b>签发 JWT</b><span>用 realm 私钥对 access token 做 RS256 签名；公钥经 JWKS 暴露。</span><span class="tag badge">令牌</span></div>
+        <div class="stack-row"><b>会话与刷新</b><span>access token 默认 15 分钟；refresh token 可续期；登出可吊销。</span><span class="tag badge">生命周期</span></div>
+      </div>
+
+      <h3>Realm 里到底定义了什么</h3>
+      <p>
+        <span class="mono">infra/keycloak/realm-kb-local.json</span> 是本地测试环境的“身份剧本”。
+        它不是随便造几个用户，而是刻意构造了能覆盖权限矩阵的角色：
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>用户</th><th>密码</th><th>租户</th><th>组</th><th>角色</th><th>用来验证什么</th></tr></thead>
+          <tbody>
+            <tr><td><b>admin</b></td><td class="mono">admin-local-dev</td><td class="mono">tenant:a</td><td>—</td><td class="mono">kb-admin</td><td>管理 API、治理操作</td></tr>
+            <tr><td><b>alice</b></td><td class="mono">alice-local-dev</td><td class="mono">tenant:a</td><td class="mono">/finance</td><td>—</td><td>可见 finance 资源</td></tr>
+            <tr><td><b>bob</b></td><td class="mono">bob-local-dev</td><td class="mono">tenant:a</td><td class="mono">/hr</td><td>—</td><td>不可见 finance 资源</td></tr>
+            <tr><td><b>carol</b></td><td class="mono">carol-local-dev</td><td class="mono">tenant:a</td><td class="mono">/finance + /hr</td><td>—</td><td>多组与 deny 优先</td></tr>
+            <tr><td><b>erin</b></td><td class="mono">erin-local-dev</td><td class="mono">tenant:b</td><td class="mono">/finance</td><td>—</td><td>跨租户隔离</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>两个客户端：一个给应用验，一个给测试取</h3>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">kb-api</div>
+          <h4>资源服务端（bearer-only）</h4>
+          <p>只用于 audience 校验：token 的 <span class="mono">aud</span> 必须包含 <span class="mono">kb-api</span>，
+          防止把给别的服务签的 token 拿来用。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">kb-test</div>
+          <h4>公共测试客户端</h4>
+          <p>开启 direct access grant（password 模式），只用于本地测试/E2E 取 token。
+          生产应使用标准 OIDC 授权码 + PKCE。</p>
+        </div>
+      </div>
+
+      <h3>Token 里必须带哪些声明</h3>
+      <p>
+        协议映射器把 Keycloak 的用户属性/组映射进 access token：
+        <span class="mono">kb_tenant</span>（租户）、<span class="mono">groups</span>（组路径）、
+        <span class="mono">kb_roles</span>（角色）、<span class="mono">kb_clearance</span>（密级）。
+        应用不查 Keycloak 数据库，只信验证过的 token 声明。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;一次 password grant（测试用）</span></div>
+        <pre><code>curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
+  -d grant_type=password \
+  -d client_id=kb-test \
+  -d username=alice \
+  -d password=alice-local-dev \
+  | jq -r .access_token</code></pre>
+      </div>
+
+      <p>解出来的关键声明大致是：</p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;access token payload（节选）</span></div>
+        <pre><code>{
+  <span class="s">"iss"</span>: <span class="s">"http://localhost:8081/realms/kb-local"</span>,
+  <span class="s">"aud"</span>: <span class="s">"kb-api"</span>,
+  <span class="s">"sub"</span>: <span class="s">"&lt;user-uuid&gt;"</span>,
+  <span class="s">"kb_tenant"</span>: <span class="s">"tenant:a"</span>,
+  <span class="s">"groups"</span>: [<span class="s">"/finance"</span>],
+  <span class="s">"kb_roles"</span>: [],
+  <span class="s">"kb_clearance"</span>: <span class="s">"internal"</span>,
+  <span class="s">"exp"</span>: 1760000000
+}</code></pre>
+      </div>
+
+      <h3>为什么容器里用 <span class="mono">keycloak:8080</span>，而 issuer 是 <span class="mono">localhost:8081</span></h3>
+      <p>
+        JWT 的 <span class="mono">iss</span> 必须与 API 校验配置完全一致，否则验签通过也会因 issuer 不匹配失败。
+        浏览器/宿主机拿 token 时访问的是 <span class="mono">http://localhost:8081</span>，
+        所以 <span class="mono">KC_HOSTNAME</span> 固定为这个地址，签出的 <span class="mono">iss</span> 稳定。
+        但 API 容器在 Docker 网内，访问 <span class="mono">localhost:8081</span> 会指向自己；
+        所以 <span class="mono">KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true</span> 让容器网内用
+        <span class="mono">http://keycloak:8080</span> 取 JWKS/发现端点。
+      </p>
+
+      <div class="callout warn">
+        <div class="callout-title">这个“双地址”是本地开发最容易踩的坑</div>
+        <p>
+          如果 issuer 配错，现象是“token 看起来正常，但 API 一律 401”。排查顺序：
+          解 token 看 <span class="mono">iss</span> → 看 API 的 <span class="mono">KEYCLOAK_ISSUER</span> →
+          看容器内能否访问 <span class="mono">KEYCLOAK_JWKS_URL</span>。三个地址各司其职，不能混。
+        </p>
+      </div>
+
+      <details class="deep">
+        <summary>深潜：Keycloak 健康检查为什么用 bash /dev/tcp，而不是 curl</summary>
+        <div class="deep-body">
+          <p>
+            Keycloak 官方镜像里没有 <span class="mono">curl</span>（精简运行时），但 Compose 的 healthcheck
+            不能用“端口开着”当就绪：端口开了但 realm 还没导入完，API 去取 JWKS 仍然会失败。
+          </p>
+          <p>
+            因此健康检查用 bash 原生 TCP 发一个 HTTP 请求到
+            <span class="mono">/realms/kb-local/.well-known/openid-configuration</span>，
+            匹配 <span class="mono">200 OK</span>。realm 导入完成后这个端点才可用，
+            所以它是真正的“就绪”信号，而不是“进程活着”。
+          </p>
+        </div>
+      </details>
+
+      <h2 data-kicker="Principal">PrincipalContext：服务端唯一可信的身份快照</h2>
+      <p>
+        认证通过后，API 不直接把 JWT 传来传去，而是构造一个 <span class="mono">PrincipalContext</span>：
+        租户、主体 id、组 id、角色、密级、授权代际。后面的 PDP、检索、索引都只认这个结构。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;packages/policy/src/principal.ts</span></div>
+        <pre><code><span class="k">export interface</span> PrincipalContext {
+  tenant_id: <span class="n">string</span>;
+  principal_id: <span class="n">string</span>;          <span class="c">// user:{sub}</span>
+  group_ids: <span class="n">string</span>[];             <span class="c">// group:finance</span>
+  roles: <span class="n">string</span>[];                 <span class="c">// kb-admin</span>
+  classification_clearance: <span class="n">string</span>;
+  authz_generation: <span class="n">number</span>;       <span class="c">// 服务端解析，不来自 token</span>
+}</code></pre>
+      </div>
+
+      <h3>四条构造规则，全部 fail closed</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>规则</th><th>实现</th><th>为什么</th></tr></thead>
+          <tbody>
+            <tr><td>缺 <span class="mono">sub</span> 或 <span class="mono">kb_tenant</span> 直接拒绝</td><td><span class="mono">PrincipalBuildError</span> → 401</td><td>绝不猜测默认租户</td></tr>
+            <tr><td>组路径规范化</td><td><span class="mono">/finance</span> → <span class="mono">group:finance</span>；去重排序</td><td>ACL 规则与 token 用同一套字符串</td></tr>
+            <tr><td>未知租户拒绝</td><td><span class="mono">resolvePrincipal</span> 查 tenant 表，非 active 抛错</td><td>租户停用后旧 token 也进不来</td></tr>
+            <tr><td>授权代际来自数据库</td><td><span class="mono">principal_authz_state.authz_generation</span></td><td>token 里的值不可信；代际用于缓存失效</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        注意：<span class="mono">resolvePrincipal</span> 每次认证都会把最近一次观察到的组关系写入
+        <span class="mono">principal_authz_state</span>（<span class="mono">group_ids</span>）。
+        这不是“授权依据”，而是<strong>组变更时批量提升代际的索引</strong>：
+        管理员调用 <span class="mono">POST /admin/authz/bump { group_id }</span> 时，
+        要能找出“哪些主体曾经属于这个组”。
+      </p>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：门禁卡上的照片与权限</div>
+        <p>
+          JWT 像一张带防伪的照片：证明“你是 alice”。但照片本身不决定你能进哪个房间；
+          房间权限在后台的 ACL 表里。PrincipalContext 是保安看完照片后填的访客单：
+          姓名、部门、可去楼层、今天有效的权限版本。访客单由保安填，访客自己写的不算。
+        </p>
+      </div>
+
+      <h2 data-kicker="ACL">ACL 模型：allow / deny，deny 优先</h2>
+      <p>
+        ACL 存在 <span class="mono">source_acl</span> 表，一行是一条规则：
+        <span class="mono">(tenant, doc, principal_type, principal_id, effect, security_domain)</span>。
+        <span class="mono">principal_type</span> 支持 <span class="mono">user</span>、
+        <span class="mono">group</span>、<span class="mono">tenant</span>。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>场景</th><th>规则</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td>上传者默认可见</td><td><span class="mono">user:alice allow</span></td><td>alice 可读</td></tr>
+            <tr><td>finance 组共享</td><td><span class="mono">group:finance allow</span></td><td>alice、carol 可读；bob 不可读</td></tr>
+            <tr><td>临时禁读某人</td><td><span class="mono">user:carol deny</span></td><td>即使 carol 在 finance 组，仍然拒绝</td></tr>
+            <tr><td>租户全员可见</td><td><span class="mono">tenant:tenant:a allow</span></td><td>tenant:a 所有主体可读</td></tr>
+            <tr><td>没有任何 allow</td><td>（空规则）</td><td>拒绝；文档也不能进入查询索引</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout danger">
+        <div class="callout-title">为什么 deny 必须优先</div>
+        <p>
+          在企业权限里，“允许”通常是粗粒度的（部门、租户），而“拒绝”往往是例外（离职人员、
+          敏感项目、法务保全）。如果 allow 优先，一个组规则就能覆盖所有例外，deny 形同虚设。
+          deny 优先的代价是规则更难写，但换来的是“例外一定生效”。
+        </p>
+      </div>
+
+      <h2 data-kicker="PDP">PDP：一个纯函数，固定求值顺序</h2>
+      <p>
+        <span class="mono">decide()</span> 是整个权限体系的心脏。它不查库、不调模型、不看 prompt，
+        只接收三样东西：主体、请求资源、资源事实（是否存在、租户是否启用、规则列表），
+        返回 allow/deny 与原因。纯函数意味着它可以被完整矩阵测试，也可以被任何调用方复用。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;packages/policy/src/pdp.ts（求值顺序）</span></div>
+        <pre><code>1. principal.tenant_id !== request.tenant_id  → deny(cross_tenant)
+2. !facts.tenant_active                        → deny(tenant_inactive)
+3. !facts.exists                               → deny(unknown_resource)
+4. 适用规则中存在 deny                          → deny(deny_rule)
+5. 适用规则中存在 allow                         → allow(matched)
+6. 其余全部                                     → deny(no_matching_allow)</code></pre>
+      </div>
+
+      <h3>为什么顺序不能换</h3>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">先跨租户</div>
+          <h4>租户是最高边界</h4>
+          <p>即使资源存在、规则误配了 allow，跨租户也必须先拒绝。租户边界不依赖 ACL 正确性。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">再存在性</div>
+          <h4>未知资源 fail closed</h4>
+          <p>资源不存在时，不返回“404 还是 403”的差异，避免通过错误码探测资源是否存在。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">再 deny</div>
+          <h4>黑名单优先</h4>
+          <p>只要命中一条 deny，就不再考虑 allow。这保证例外永远生效。</p>
+        </div>
+        <div class="card amber">
+          <div class="card-kicker">最后默认拒绝</div>
+          <h4>没有明确允许就是拒绝</h4>
+          <p>不是“没有规则就放行”。企业知识库的默认值是关闭，不是打开。</p>
+        </div>
+      </div>
+
+      <h3>为什么 deny 不返回命中规则</h3>
+      <p>
+        allow 时可以返回命中的规则（方便调试“为什么能看”），deny 时不返回。
+        因为向未授权方暴露“你被哪条规则拒绝”本身就是策略泄露：攻击者可以据此推断组结构、
+        敏感项目名称或 ACL 配置。拒绝原因只进服务端日志与审计。
+      </p>
+
+      <h3>HTTP 语义：401 / 403 / 404 不是随便选的</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>状态</th><th>含义</th><th>本系统用法</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">401</td><td>未认证 / token 无效</td><td>缺 Bearer、验签失败、issuer/audience 不匹配</td></tr>
+            <tr><td class="mono">403</td><td>已认证但无权限</td><td>缺少 <span class="mono">kb-admin</span> 角色；明确的访问拒绝</td></tr>
+            <tr><td class="mono">404</td><td>资源不存在或不可见</td><td>普通用户查询不可见文档时统一 404，不泄露存在性</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Generation">authz_generation：为什么权限也需要“代际”</h2>
+      <p>
+        权限判断本身很快，但真实系统会在前面加缓存：主体信息缓存、检索结果缓存、答案缓存。
+        如果 alice 被移出 finance 组，而缓存还认为她在组里，撤权就不会立即生效。
+        解决办法不是“每次都不缓存”，而是给权限状态一个单调递增的版本号：
+        <strong>组关系或 ACL 变化 → 代际 +1 → 所有基于旧代际的缓存键自然失效</strong>。
+      </p>
+
+      <div class="diagram">
+        <div class="flow wrap">
+          <span class="node accent"><b>alice 在 finance</b><span>authz_generation = 7</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal"><b>缓存键含 gen=7</b><span>答案/候选可复用</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber"><b>管理员移出组</b><span>POST /admin/authz/bump</span></span>
+          <span class="arrow">→</span>
+          <span class="node red"><b>gen = 8</b><span>旧缓存键不再命中</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>下次请求重新裁决</b><span>撤权立即生效</span></span>
+        </div>
+      </div>
+
+      <p>
+        代际存在 <span class="mono">principal_authz_state.authz_generation</span>，默认 1。
+        按组提升依赖 <span class="mono">group_ids</span> 的 GIN 索引；按租户提升用于治理操作后
+        让全租户缓存失效。注意：代际不替代实时 PDP——PDP 仍然每次裁决，
+        代际只保证“缓存不会拿旧权限冒充新权限”。
+      </p>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：换锁芯</div>
+        <p>
+          员工离职后，你不是去每个保安脑子里删除他的脸，而是把整栋楼的锁芯换一代。
+          旧钥匙（旧代际）立刻失效，新请求必须用新钥匙。authz_generation 就是锁芯版本号。
+        </p>
+      </div>
+
+      <h2 data-kicker="API">管理 API：最小但完整</h2>
+      <p>
+        Step 2 不实现上传，但需要能创建“测试文档资源”来挂 ACL。管理 API 全部要求
+        <span class="mono">kb-admin</span> 角色，普通用户不能自行提权。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>端点</th><th>作用</th><th>关键约束</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">POST /admin/tenants</td><td>幂等创建/启用租户</td><td>kb-admin</td></tr>
+            <tr><td class="mono">POST /admin/resources</td><td>创建测试文档资源</td><td>不实现上传；source_type=test_resource</td></tr>
+            <tr><td class="mono">POST /admin/acl</td><td>整体替换 ACL 规则集</td><td>事务内先删后插；tenant 级规则只能指回本租户</td></tr>
+            <tr><td class="mono">GET /admin/resources/:tenant/:doc</td><td>查看资源与 ACL</td><td>kb-admin</td></tr>
+            <tr><td class="mono">POST /admin/authz/bump</td><td>提升授权代际</td><td>按 principal 或 group；返回影响数量</td></tr>
+            <tr><td class="mono">GET /me</td><td>回显 PrincipalContext</td><td>验证认证链路与“伪造头无效”</td></tr>
+            <tr><td class="mono">GET /resources/:docId/access</td><td>单资源 PDP 检查</td><td>allow 200 / deny 403，不解释原因</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>一个容易忽略的细节：tenant 级规则必须指回本租户</h3>
+      <p>
+        <span class="mono">validateEntries()</span> 会拒绝
+        <span class="mono">principal_type=tenant</span> 但 <span class="mono">principal_id != tenant_id</span>
+        的规则。否则管理员可以写一条“tenant:b allow”到 tenant:a 的文档上，
+        虽然 PDP 仍会先做跨租户检查，但这条脏数据会在后续审计、索引 token 里制造混乱。
+        在写入时就拒绝，比在查询时兜底更干净。
+      </p>
+
+      <h2 data-kicker="Verification">验收：权限矩阵到底测了什么</h2>
+      <p>
+        Step 2 有两套测试：<span class="mono">test-security</span> 测认证与主体边界，
+        <span class="mono">test-acl-matrix</span> 测策略决策矩阵。
+      </p>
+
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">test-security · 10/10</div>
+          <h4>认证与边界</h4>
+          <ul>
+            <li>无 token → 401</li>
+            <li>过期/伪造签名 → 401</li>
+            <li>错误 audience/issuer → 401</li>
+            <li>伪造 <span class="mono">x-user-id</span>/<span class="mono">x-tenant-id</span> 头无效</li>
+            <li>普通用户访问管理 API → 403</li>
+            <li>未知租户 → 403</li>
+          </ul>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">test-acl-matrix · 14/14</div>
+          <h4>策略矩阵</h4>
+          <ul>
+            <li>跨租户一律拒绝</li>
+            <li>组继承正确</li>
+            <li>deny 覆盖 allow</li>
+            <li>无匹配 allow → 拒绝</li>
+            <li>未知资源 → 拒绝</li>
+            <li>carol 双组 + deny 优先</li>
+            <li>租户级 allow 生效</li>
+            <li>批量决策与单条一致</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 2 验收（台账记录）</span></div>
+        <pre><code>$ make up
+<span class="c"># 五个服务全 healthy（PG / OS / RustFS / Keycloak / API）</span>
+
+$ make test-security
+# 10/10 通过
+
+$ make test-acl-matrix
+# 14/14 通过
+
+$ make test          # 回归 29/29
+$ make lint          # exit 0
+$ make typecheck     # exit 0</code></pre>
+      </div>
+
+      <div class="callout success">
+        <div class="callout-title">“伪造头无效”为什么必须单测</div>
+        <p>
+          这是很多系统的真实漏洞：网关信任了前端传来的 <span class="mono">x-user-id</span>。
+          本系统在 <span class="mono">authenticate</span> 里只从已验证 token 构造主体，
+          测试直接发伪造头，断言结果仍是 bob 的权限。这条用例比任何文档都更能证明边界存在。
+        </p>
+      </div>
+
+      <h2 data-kicker="Pitfalls">踩坑与限制</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>Keycloak 镜像拉取超时</td><td>quay.io CDN 在本网络不可达</td><td>经人工代理域名拉取后重 tag；digest 一致（<span class="mono">5b0b5e6bc3b9</span>）</td></tr>
+            <tr><td>改了 realm 文件但不生效</td><td>Keycloak 对已存在 realm 默认 <span class="mono">IGNORE_EXISTING</span></td><td>需 <span class="mono">force-recreate</span> 重放导入，而不是 restart</td></tr>
+            <tr><td>token 正常但 API 401</td><td>issuer/audience/JWKS 地址不一致</td><td>解 token 看 iss/aud；核对三个环境变量</td></tr>
+            <tr><td>健康检查一直不通过</td><td>镜像无 curl</td><td>用 bash <span class="mono">/dev/tcp</span> 请求 OIDC 发现端点</td></tr>
+            <tr><td>组变更后旧缓存仍放行</td><td>没有提升 authz_generation</td><td>调用 <span class="mono">/admin/authz/bump</span>；生产应接目录事件自动提升</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">本地 Keycloak 不是生产 IdP</div>
+        <p>
+          测试用 password grant、固定密码、关闭注册、dev 模式启动，这些都不适合生产。
+          生产要接企业 OIDC/SAML、标准授权码流程、MFA、密钥轮换、SCIM/目录同步。
+          本步交付的是“可重复的身份替身”，不是“身份方案”。
+        </p>
+      </div>
+
+      <h2 data-kicker="Hands-on">上手：新增一个组或用户</h2>
+      <ol>
+        <li>改 <span class="mono">infra/keycloak/realm-kb-local.json</span>：加 group、user、attributes、credentials。</li>
+        <li>如果用了新的 claim，确认 <span class="mono">kb-test</span> 客户端的 protocol mapper 覆盖它。</li>
+        <li><span class="mono">docker compose ... up -d --force-recreate keycloak</span> 重放导入（restart 不会重导）。</li>
+        <li>用新用户取 token，调 <span class="mono">/me</span> 确认租户/组/角色。</li>
+        <li>写 ACL 规则，跑 <span class="mono">make test-acl-matrix</span>；至少补一条“该用户可见/不可见”的矩阵用例。</li>
+      </ol>
+
+      <div class="step-nav">
+        <a href="step-1.html"><span class="dir">← 上一步</span><span class="title">Step 1 · 基础设施、迁移与 API 骨架</span></a>
+        <a class="next" href="step-3.html"><span class="dir">下一步 →</span><span class="title">Step 3 · 上传、隔离扫描与可靠任务队列</span></a>
+      </div>
+
+      <div class="footer">
+        <p><b>对应提交：</b><span class="mono">6a84683 step(2): IdP、租户、ACL 与 PDP</span>。</p>
+        <p><b>关键文件：</b><span class="mono">infra/keycloak/realm-kb-local.json</span>、<span class="mono">packages/policy/src/{pdp,principal,store}.ts</span>、<span class="mono">apps/api/src/plugins/auth.ts</span>、<span class="mono">apps/api/src/routes/{admin,me,access}.ts</span>。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

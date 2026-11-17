@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Step 6 · 混合检索、重排、证据与引用 API</title>
+<meta name="description" content="BM25 + 向量双路召回、RRF 融合、确定性/Cross-encoder 重排、证据包与 claims 引用校验的完整查询链路。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">KB</span><span>企业级知识库<small>Engineering Docs</small></span></a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html">1 · 地基</a>
+      <a href="step-2.html">2 · 权限</a>
+      <a href="step-3.html">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html" aria-current="page">6 · 检索</a>
+      <a href="step-7.html">7 · Web</a>
+    </nav>
+    <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>本步状态</b>
+      <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span> · commit <span class="mono">fd4dbe3</span>。生成/重排缺省 mock，真实 provider 经 env 接入。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">
+        <span class="badge purple">Step 6</span>
+        <span class="badge ok">已完成</span>
+        <span class="badge mono">fd4dbe3</span>
+      </div>
+      <h1>让答案落到一条能打开的引用上</h1>
+      <p class="lede">
+        检索系统最容易被高估的能力是“答得像”；最容易被低估的是“答错了能查、答对了能证”。
+        这一步把检索、融合、重排、证据包、结构化生成和确定性校验串成一条链路：
+        模型只写草稿，能不能发出去由代码决定。
+      </p>
+      <div class="meta-chips">
+        <span class="badge">BM25 + kNN</span>
+        <span class="badge">RRF</span>
+        <span class="badge">cross-encoder 适配器</span>
+        <span class="badge">EvidencePack</span>
+        <span class="badge">claims + evidence_id</span>
+        <span class="badge">pre-baseline</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <div class="callout info">
+        <div class="callout-title">本步没有引入新的基础设施镜像</div>
+        <p>
+          查询链路复用 Step 1 的 OpenSearch 与 Node API 运行时；生成与重排 provider 通过环境变量接入，
+          不新增常驻服务。缺省使用确定性 mock，配置真实 provider 后才发起外部模型调用。
+        </p>
+      </div>
+
+      <h2 data-kicker="Problem">只做“向量 top-k”会漏掉什么</h2>
+      <div class="grid grid-3">
+        <div class="card red">
+          <div class="card-kicker">漏掉 1</div>
+          <h4>精确编号</h4>
+          <p>“KB-2024-001”在向量空间里没有优势，但在 BM25 的 keyword 字段里是精确命中。</p>
+        </div>
+        <div class="card amber">
+          <div class="card-kicker">漏掉 2</div>
+          <h4>语义改写</h4>
+          <p>用户问“出差住宿能报多少”，原文写“一线城市每晚上限 500 元”，纯 BM25 可能一个词都对不上。</p>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">漏掉 3</div>
+          <h4>权限与版本</h4>
+          <p>先召回再过滤，未授权内容已经进入候选；旧版本没被 manifest 终审，可能被当成当前事实。</p>
+        </div>
+      </div>
+
+      <p>
+        所以查询链路不是“一个检索器”，而是<strong>一组有序的关卡</strong>：
+        先规范化，再两路召回，再融合重排，再证据收敛，再生成草稿，最后逐条校验。
+        每一关都只做一件事，任何一关失败都有明确的降级或拒绝路径。
+      </p>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：两位侦探 + 一位资深编辑 + 一位律师</div>
+        <p>
+          关键词侦探（BM25）擅长查编号、条款；语义侦探（向量）擅长理解“换个说法”。
+          两人各自交一份嫌疑人名单，编辑（RRF + 重排）把两份名单合并排序，
+          整理成一份证据袋（EvidencePack）。律师（确定性校验）逐条核对：
+          你引用的证据真的在袋子里吗？数字对得上吗？这个证据现在还能打开吗？
+          对不上就删掉这条结论，而不是“整体看起来差不多”。
+        </p>
+      </div>
+
+      <h2 data-kicker="Gates">查询期五道门，在代码里的具体位置</h2>
+      <div class="gates">
+        <div class="gate">
+          <span class="gate-num">1</span>
+          <span><b>入口授权</b><span>Bearer → JWKS 验签 → PrincipalContext；租户/组/角色服务端解析</span></span>
+          <span class="where">plugins/auth.ts</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">2</span>
+          <span><b>检索前置过滤</b><span>BM25 与 kNN 同一套 tenant / ACL token / state=active / 时效 filter</span></span>
+          <span class="where">search.ts · buildPrefilter</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">3</span>
+          <span><b>入上下文前复核</b><span>manifest 版本终审（current/fallback/blocked）+ PDP 批量裁决（deny 优先）</span></span>
+          <span class="where">queryService.ts · gateByManifest / gateByPdp</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">4</span>
+          <span><b>证据打开授权</b><span>每次打开 evidence 重新 PDP + manifest；撤权/删除/撤版立即 404</span></span>
+          <span class="where">queryService.ts · openEvidence</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">5</span>
+          <span><b>输出前校验</b><span>答案只由通过校验的 claims 渲染；未知 id / 数值不匹配的 claim 删除</span></span>
+          <span class="where">queryService.ts + verify.ts</span>
+        </div>
+      </div>
+
+      <h2 data-kicker="Normalize">查询规范化与路由：先决定“这是哪类问题”</h2>
+      <p>
+        <span class="mono">normalizeQuery()</span> 做三件事：折叠空白、抽取精确编号（含数字的字母数字串）、
+        抽取语义 token（拉丁词 + CJK 单字/二元组，去停用词）。
+        然后 <span class="mono">routeQuery()</span> 做确定性路由：
+      </p>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">exact 路由</div>
+          <h4>问题里含编号/型号/错误码</h4>
+          <p>BM25 的 <span class="mono">codes</span> 字段加权从 2 提到 8；重排时编号命中占主导。
+          适合“KB-2024-001 的报销上限是多少”。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">semantic 路由</div>
+          <h4>没有精确编号</h4>
+          <p>正常 BM25 + 向量双路召回，RRF 融合。适合“出差住宿怎么报”。</p>
+        </div>
+      </div>
+
+      <p>
+        注意：规范化<strong>不做同义改写</strong>，保留编号、时间、否定词。改写属于查询扩展，
+        需要独立评测证明收益，本期不默认启用。确定性路由的好处是可解释、可回归：
+        同一个问题每次都走同一条路径。
+      </p>
+
+      <h2 data-kicker="Recall">双路召回：并行，但共享同一套过滤</h2>
+      <p>
+        <span class="mono">hybridSearch()</span> 用 <span class="mono">Promise.all</span> 并行执行两路：
+        BM25 的 <span class="mono">multi_match</span>（标题^3、章节^2、正文、前缀^1.5）
+        和 kNN 的 <span class="mono">query.knn</span>。两路都用
+        <span class="mono">buildPrefilter()</span> 生成的同一个过滤结构。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;packages/retrieval/src/search.ts（并行召回）</span></div>
+        <pre><code><span class="k">const</span> [bm25Hits, vectorHits] = <span class="k">await</span> Promise.all([
+  bm25Recall(os, generation.physical_index, nq, route, prefilter, k),
+  vectorRecall(os, embedder, generation.physical_index, nq, prefilter, k),
+]);
+<span class="k">const</span> candidates = fuseRRF(bm25Hits, vectorHits);</code></pre>
+      </div>
+
+      <p>
+        每路默认召回 50（<span class="mono">recallK</span>），这是初始实验值，不是生产真理。
+        候选数应该由 Recall@k、P95 延迟和成本共同决定。
+      </p>
+
+      <h3>为什么 kNN 的 filter 必须写在 knn 子句里</h3>
+      <p>
+        OpenSearch 2.17 的 kNN 查询把 <span class="mono">filter</span> 作为
+        <span class="mono">knn.embedding.filter</span> 传入，而不是放在 bool 的兄弟键。
+        如果写成普通的 <span class="mono">bool.filter</span>，要么语法报错（Unknown key），
+        要么变成“先取 top-k 再过滤”，正是设计文档禁止的 post_filter 行为。
+        代码注释里记录了这个实测约束。
+      </p>
+
+      <h2 data-kicker="RRF">RRF：为什么用“排名”而不是“分数”</h2>
+      <p>
+        BM25 的分数和向量距离的量纲完全不同：BM25 可能是 12.7，向量相似度可能是 0.83。
+        直接加权平均需要校准，而校准会随语料、模型、查询变化。RRF
+        （Reciprocal Rank Fusion）只用排名：
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;RRF 公式</span></div>
+        <pre><code>score(d) = Σ_i  1 / (k + rank_i(d))
+
+<span class="c"># k = 60（标准值）；rank 从 1 开始</span>
+<span class="c"># 未命中某一路，该路贡献为 0</span></code></pre>
+      </div>
+
+      <h3>一个具体的例子</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>文档</th><th>BM25 排名</th><th>向量排名</th><th>RRF 分数</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td>chunk A</td><td>1</td><td>1</td><td>1/61 + 1/61 = <b>0.03279</b></td><td>双路命中，排第一</td></tr>
+            <tr><td>chunk B</td><td>1</td><td>—</td><td>1/61 = <b>0.01639</b></td><td>仅关键词命中</td></tr>
+            <tr><td>chunk C</td><td>—</td><td>1</td><td>1/61 = <b>0.01639</b></td><td>仅语义命中</td></tr>
+            <tr><td>chunk D</td><td>5</td><td>8</td><td>1/65 + 1/68 = <b>0.03009</b></td><td>双路都靠前，仍高于单路第一</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        这个例子的关键洞察：<strong>两路都“还不错”的文档，往往比只在一路“第一”的文档更可信</strong>。
+        它同时满足词法和语义，误召回概率更低。RRF 不需要知道两路分数怎么分布，因此在异构检索器之间特别稳健。
+      </p>
+
+      <h3>排序稳定性</h3>
+      <p>
+        RRF 同分时按 <span class="mono">chunk_id</span> 字典序兜底。这看起来无关紧要，
+        但如果没有稳定排序，同一查询两次可能返回不同顺序，pre-baseline 无法复现，
+        E2E 也会偶发失败。确定性是测试的前提。
+      </p>
+
+      <h2 data-kicker="Rerank">重排：只改变顺序，不引入新候选</h2>
+      <p>
+        融合后的候选进入重排。系统有两种 provider：
+      </p>
+
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">deterministic-v1</div>
+          <h4>内置确定性重排</h4>
+          <p>分数 = 编号命中率 × 4 + 词法重叠率 + 双路命中奖励 0.15 + RRF 分（上限 0.1）。
+          同输入必得同输出，不依赖网络；CI/缺省路径。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">cross-encoder</div>
+          <h4>HTTP 重排适配器</h4>
+          <p>POST <span class="mono">{url}/rerank</span>，传 query + documents，收 relevance_score；
+          批大小 64，超时 10s，校验返回数量与 index。</p>
+        </div>
+      </div>
+
+      <h3>降级策略：失败回退，但如实标记</h3>
+      <p>
+        cross-encoder 调用失败时，系统回退到确定性重排，并在响应 meta 里标记
+        <span class="mono">rerank_provider="cross-encoder:...→deterministic..."</span>、
+        <span class="mono">rerank_degraded=true</span>。这是“fail-safe”而不是“fail-open”：
+        候选集合不变，授权状态不受影响，只是排序质量下降。降级不静默，前端和评测能看到。
+      </p>
+
+      <div class="callout danger">
+        <div class="callout-title">重排绝不能做“二次召回”</div>
+        <p>
+          有些实现会在重排阶段根据模型输出再去库里捞文档。这是危险的：新捞的文档可能没经过
+          前置过滤和 PDP 复核。本系统的重排输入是<strong>已授权候选</strong>，输出只是同一集合的新顺序。
+          接口签名也只返回分数数组，物理上无法引入新文档。
+        </p>
+      </div>
+
+      <h2 data-kicker="Evidence">证据包：从“命中块”到“可打开的原文”</h2>
+      <p>
+        重排后的候选进入 <span class="mono">buildEvidencePack()</span>。它做五件事：
+        父块扩展、去重、多样性、预算裁剪、冲突标记。
+      </p>
+
+      <div class="stack">
+        <div class="stack-row"><b>父块扩展</b><span>子块命中后，用 <span class="mono">parent_chunk_id</span> 批量 mget 父块，用父块正文作为证据；缺失则回退子块。</span><span class="tag badge">语义完整</span></div>
+        <div class="stack-row"><b>去重</b><span>同一父块只保留首个命中；同 <span class="mono">chunk_hash</span> 也去重。</span><span class="tag badge">不重复</span></div>
+        <div class="stack-row"><b>多样性</b><span>单文档最多 3 条证据，避免一份文档挤占全部上下文。</span><span class="tag badge">覆盖</span></div>
+        <div class="stack-row"><b>预算</b><span>证据正文总字符上限 12000；超限跳过候选，不截断单条原文（保证引用忠实）。</span><span class="tag badge">上下文</span></div>
+        <div class="stack-row"><b>冲突</b><span>同一文档出现多个版本（过渡期 current/fallback）时标记 <span class="mono">conflict</span>。</span><span class="tag badge">版本</span></div>
+      </div>
+
+      <p>
+        每条证据带：<span class="mono">evidence_id</span>、文档/版本/chunk、父块、正文、上下文前缀、
+        章节路径、block_ids、页码、bbox、table_ref、chunk_hash、权威级别、生效窗、安全域、
+        召回来源（bm25/vector）、RRF 排名、重排分数、冲突标记。这就是“引用可打开”的物理基础。
+      </p>
+
+      <div class="callout info">
+        <div class="callout-title">为什么预算裁剪不截断单条原文</div>
+        <p>
+          如果为了塞进更多证据，把一条证据截成半句话，引用就可能失真：用户点开看到的前半句
+          和答案里的意思不一致。系统宁愿少放一条证据，也不篡改任何一条已选证据的正文。
+        </p>
+      </div>
+
+      <h2 data-kicker="Generation">生成：模型只写“结构化草稿”</h2>
+      <p>
+        生成器的输出不是一段自由文本，而是一个 JSON：claims 数组，每条 claim 带 text 和
+        evidence_ids；另有 coverage、conflicts、missing_evidence。
+        用户看到的答案由服务端根据“通过校验的 claims”重新渲染，而不是直接转发模型文本。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;生成草稿结构</span></div>
+        <pre><code>{
+  <span class="s">"claims"</span>: [
+    { <span class="s">"text"</span>: <span class="s">"一线城市住宿上限为每晚 500 元。"</span>, <span class="s">"evidence_ids"</span>: [<span class="s">"ev:..."</span>] }
+  ],
+  <span class="s">"coverage"</span>: <span class="s">"complete"</span>,
+  <span class="s">"conflicts"</span>: [],
+  <span class="s">"missing_evidence"</span>: []
+}</code></pre>
+      </div>
+
+      <h3>两种 provider，两种用途</h3>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">deterministic-mock-v1</div>
+          <h4>抽取式 mock</h4>
+          <p>从每条证据里选与问题词法重叠最高的句子作 claim；没有重叠就不生成。
+          它<strong>只验证链路、引用与权限</strong>，不宣称语义质量。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">OpenAI 兼容</div>
+          <h4>真实生成</h4>
+          <p>POST <span class="mono">{base}/v1/chat/completions</span>，system prompt 强制 JSON、
+          只允许使用输入中的 evidence_id。失败 fail closed，不降级拼凑答案。</p>
+        </div>
+      </div>
+
+      <h3>模型自报的 coverage 不可信</h3>
+      <p>
+        代码里保留了 <span class="mono">self_reported_coverage</span>，但最终
+        <span class="mono">mode</span> 由服务端计算：claims 为空 → refusal；
+        有 claim 被删除或模型报 partial → partial；否则 answer。
+        模型说“complete”不算数，代码删了一条 claim 就是 partial。
+      </p>
+
+      <h2 data-kicker="Verify">确定性校验：三条硬规则</h2>
+      <p>
+        草稿进入 <span class="mono">runQuery()</span> 的 claim 循环，每条 claim 依次检查：
+      </p>
+
+      <div class="timeline">
+        <div class="timeline-item">
+          <b>规则 1 · evidence_id 必须存在且属于本次证据包</b>
+          <span>模型可能编造 id，或引用别的查询的 id。只要有一条引用的 id 不在本次
+          <span class="mono">byId</span> 映射里，整条 claim 删除，并记入 gaps。</span>
+        </div>
+        <div class="timeline-item">
+          <b>规则 2 · 数值/编号必须被证据覆盖</b>
+          <span><span class="mono">verifyClaimSupport()</span> 提取 claim 中的数字与字母数字编号，
+          在引用证据的正文里查找（全角/半角、千分位归一后）。找不到就删除 claim。
+          这防止模型把“500”改成“800”，或把“KB-2024-001”写成“KB-2024-002”。</span>
+        </div>
+        <div class="timeline-item">
+          <b>规则 3 · 版本与权限必须仍然有效</b>
+          <span>证据包在构建前已经过 manifest + PDP；打开证据时还会再复核一次。
+          如果查询过程中发生撤权/删除，已生成的答案仍可能在响应里，但引用打不开——
+          因此 Step 7 的反馈与 Step 8 会进一步收紧；当前至少保证“打开时 404”。</span>
+        </div>
+        <div class="timeline-item ok">
+          <b>渲染</b>
+          <span>答案 = 通过校验的 claim 文本 + 可选“部分回答”提示 + 可选“存在冲突”提示。
+          没有 claim 就拒答，不输出“我认为……”式自由文本。</span>
+        </div>
+      </div>
+
+      <div class="callout success">
+        <div class="callout-title">“删除 claim”比“整体拒答”更诚实</div>
+        <p>
+          如果 3 条 claim 里有 1 条引用了不存在证据，整体拒答会丢掉另外 2 条正确信息；
+          保留 2 条、删掉 1 条并标注 gap，既回答了用户，又暴露了缺口。模式变为
+          <span class="mono">partial</span>，用户知道这不是完整答案。
+        </p>
+      </div>
+
+      <h2 data-kicker="Refusal">拒答与部分回答：三种模式</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>模式</th><th>触发</th><th>用户看到什么</th><th>账本记录</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">answer</td><td>至少一条 claim，且无删除、无 partial</td><td>claims 组成的答案</td><td>claim_count、dropped=0</td></tr>
+            <tr><td class="mono">partial</td><td>有 claim 被删除，或模型报 partial</td><td>剩余 claims + 缺口提示</td><td>dropped_claims &gt; 0</td></tr>
+            <tr><td class="mono">refusal</td><td>无证据 / 生成不可用 / 全部 claim 被删</td><td>明确说明不能回答的原因</td><td>refusal_reason</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        拒答原因有三种：<span class="mono">no_evidence</span>（证据包为空）、
+        <span class="mono">unanswerable</span>（有证据但没有 claim 通过校验）、
+        <span class="mono">generation_unavailable</span>（生成服务失败）。
+        前端据此显示不同文案，而不是统一“系统错误”。
+      </p>
+
+      <h2 data-kicker="Ledger">查询账本：为什么问题与答案原文不落库</h2>
+      <p>
+        <span class="mono">query_run</span> 只记路由、模式、拒答原因、代际、检索/重排/生成版本、
+        证据数、claim 数、删除数、召回计数和 <span class="mono">answer_hash</span>。
+        它<strong>不记问题、答案、证据正文</strong>。原因有两个：
+      </p>
+      <div class="grid grid-2">
+        <div class="card red">
+          <div class="card-kicker">安全</div>
+          <h4>日志与账本不应成为泄露面</h4>
+          <p>问题可能包含敏感信息；答案可能包含未授权内容。只记计数与 hash，
+          满足审计与防退化，又不制造新的数据副本。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">反馈</div>
+          <h4>answer_hash 是一致性锚点</h4>
+          <p>反馈提交时带 <span class="mono">answer_hash</span>，服务端与 query_run 比对；
+          不一致说明答案已变，拒绝受理，避免“对着旧答案提反馈”。</p>
+        </div>
+      </div>
+
+      <p>
+        <span class="mono">query_evidence</span> 会存证据摘录（上限 2000 字符）与定位信息，
+        但它归属于发起查询的主体，打开时逐条复核 PDP + manifest。保留策略属于 Step 12；
+        当前至少保证“撤权/删除后打不开”。
+      </p>
+
+      <h2 data-kicker="Baseline">pre-baseline：12 条查询与三个指标</h2>
+      <p>
+        Step 6 建立了一个独立的回归集 <span class="mono">tests/eval/pre-baseline.queries.jsonl</span>：
+        每条包含问题与人工固定的 gold block/evidence 定位，<strong>禁止从检索结果反推标注</strong>。
+        脚本计算 Recall@5、Recall@10、MRR@10，并把数据 hash、索引/embedding mock 版本写入
+        <span class="mono">docs/eval/pre-baseline.md</span>。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="metric"><b>1.000</b><span>Recall@5</span><small>12 条查询，门禁 ≥ 0.92</small></div>
+        <div class="metric"><b>1.000</b><span>Recall@10</span><small>门禁 1.0</small></div>
+        <div class="metric"><b>1.000</b><span>MRR@10</span><small>门禁 ≥ 0.85</small></div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">这三个 1.000 不是“检索效果很好”</div>
+        <p>
+          它只说明：在 12 条固定查询、固定 fixture、确定性 mock embedding 下，
+          链路没有退化，gold 块能被召回。真实用户换个说法、真实 embedding、真实语料下，
+          指标会显著不同。真实质量基线在 Step 11，需要真实模型与专家评测集。
+        </p>
+      </div>
+
+      <h2 data-kicker="Verification">验收：检索 11 / 引用 6 / 安全 7</h2>
+      <div class="grid grid-3">
+        <div class="card accent">
+          <div class="card-kicker">test-retrieval · 11/11</div>
+          <h4>召回与排序</h4>
+          <ul>
+            <li>精确编号 exact 路由 top1</li>
+            <li>语义改写命中</li>
+            <li>BM25 + kNN 双路召回，RRF 双命中块存在</li>
+            <li>bob 对 alice-only 文档 0 命中</li>
+            <li>过期版本时效过滤挡回</li>
+            <li>重发版后仅 v2 可见</li>
+            <li>阻断文档 manifest 终审拒</li>
+            <li>确定性重排同输入同输出</li>
+          </ul>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">test-citation · 6/6</div>
+          <h4>引用与拒答</h4>
+          <ul>
+            <li>claims 引用全可打开，版本 = manifest current</li>
+            <li>伪造 evidence_id / 数值不一致 claim 被删除进 gaps</li>
+            <li>模型冲突 id 有效保留、无效丢弃</li>
+            <li>无证据拒答 no_evidence 落账本</li>
+            <li>他人证据 404</li>
+          </ul>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">test-query-security · 7/7</div>
+          <h4>零泄漏</h4>
+          <ul>
+            <li>无 token 401</li>
+            <li>bob/erin/伪造头按 token 主体裁决</li>
+            <li>响应全文扫描：零 finance 泄漏</li>
+            <li>carol 被 deny 优先挡下</li>
+            <li>ACL 替换撤权后旧 evidence_id 立即 404</li>
+            <li>删除文档后旧 evidence_id 立即 404</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 6 验收（台账记录）</span></div>
+        <pre><code>$ make test-retrieval   # 11/11
+$ make test-citation    # 6/6
+$ make test-query-security # 7/7
+
+<span class="c"># pre-baseline：12 条查询</span>
+Recall@5=1.000  Recall@10=1.000  MRR@10=1.000  过期泄漏=0
+
+<span class="c"># 回归</span>
+policy 19 + retrieval 46 + api 65 全过
+test-security 10 / test-acl-matrix 14 / test-upload 22
+test-parse 56 / test-quality 18 / test-index 9 / test-visibility 6
+reconcile ok=true
+lint / typecheck exit 0</code></pre>
+      </div>
+
+      <h2 data-kicker="Pitfalls">踩坑与限制</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>kNN 查询报 unknown key / 过滤不生效</td><td>OS 2.17 要求 filter 写在 <span class="mono">knn.embedding</span> 内</td><td>按实测语法写；BM25 与 kNN 共用同一 filter 结构</td></tr>
+            <tr><td>mock 生成器永远选不出 claim</td><td>中文整串分词导致重叠为 0</td><td>复用 embedding 的 CJK 单字/二元组分词</td></tr>
+            <tr><td>重排结果不稳定</td><td>同分没有稳定排序</td><td>分数 → RRF → chunkId 三级排序</td></tr>
+            <tr><td>默认 <span class="mono">make test</span> 偶发失败</td><td>治理路由入队 priority=1 任务，抢走 jobs.test 认领</td><td>query-security/visibility 用独立目标；已知竞态记录在台账</td></tr>
+            <tr><td>证据摘录只存 2000 字符</td><td>PG 账本控制体积</td><td>引用面板够用；保留策略属 Step 12</td></tr>
+            <tr><td>语义冲突裁决未实现</td><td>本期只有“版本过渡并存 + 模型上报校验”两路</td><td>记录为限制项，后续 Step 处理</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Hands-on">上手：换一个真实生成模型</h2>
+      <ol>
+        <li>配置 <span class="mono">GENERATION_PROVIDER=openai</span>、<span class="mono">GENERATION_MODEL</span>、<span class="mono">GENERATION_BASE_URL/API_KEY</span>。</li>
+        <li>启动 API；配置不完整会直接抛错（fail closed），不会静默换 mock。</li>
+        <li>用同一组问题对比 mock 与真实模型：重点看 claim 的 evidence_ids 是否合法、数值是否被证据覆盖。</li>
+        <li>如果模型经常引用不存在的 id，检查 system prompt 与输出解析；不要放宽校验来“让它过”。</li>
+        <li>真实质量评估需要 Step 11 的评测集；不要用 pre-baseline 的 1.000 作结论。</li>
+      </ol>
+
+      <div class="step-nav">
+        <a href="step-5.html"><span class="dir">← 上一步</span><span class="title">Step 5 · 切块、索引代际与可见性发布</span></a>
+        <a class="next" href="step-7.html"><span class="dir">下一步 →</span><span class="title">Step 7 · 完整可用 Web UI 与管理页</span></a>
+      </div>
+
+      <div class="footer">
+        <p><b>对应提交：</b><span class="mono">fd4dbe3 step(6): 混合检索、重排、证据与引用 API</span>。</p>
+        <p><b>关键文件：</b><span class="mono">packages/retrieval/src/{search,rerank,evidence,verify}.ts</span>、<span class="mono">apps/api/src/services/{queryService,generationService}.ts</span>、<span class="mono">apps/api/src/routes/query.ts</span>、<span class="mono">tests/eval/pre-baseline.queries.jsonl</span>。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

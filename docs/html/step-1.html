@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Step 1 · 基础设施、数据库迁移与 API 骨架</title>
+<meta name="description" content="一条命令拉起 PostgreSQL、OpenSearch、RustFS 与 Fastify API：镜像内部机制、迁移幂等与健康检查设计。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">KB</span><span>企业级知识库<small>Engineering Docs</small></span></a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html" aria-current="page">1 · 地基</a>
+      <a href="step-2.html">2 · 权限</a>
+      <a href="step-3.html">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html">6 · 检索</a>
+      <a href="step-7.html">7 · Web</a>
+    </nav>
+    <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>本步状态</b>
+      <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span> · commit <span class="mono">017e2c6</span>。对象存储按 ADR-0002 改为 RustFS。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">
+        <span class="badge accent">Step 1</span>
+        <span class="badge ok">已完成</span>
+        <span class="badge mono">017e2c6</span>
+      </div>
+      <h1>先把地基、管线和总闸装好</h1>
+      <p class="lede">
+        这一步不碰任何知识库业务，只解决三件事：依赖能不能一条命令起来、数据库结构能不能版本化、
+        API 能不能在依赖没齐时诚实地说“我还没准备好”。后面所有能力，都踩在这块地基上。
+      </p>
+      <div class="meta-chips">
+        <span class="badge">PostgreSQL 16.9-alpine</span>
+        <span class="badge">OpenSearch 2.17.1</span>
+        <span class="badge">RustFS 1.0.6</span>
+        <span class="badge">Fastify</span>
+        <span class="badge">SQL migrations</span>
+        <span class="badge">OpenAPI</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <h2 data-kicker="Problem">为什么“起环境”值得单独一个 Step</h2>
+      <p>
+        在本地跑过 RAG demo 的人都知道那种场景：Postgres 是同事机器上装的、OpenSearch 是
+        <span class="mono">docker run</span> 随手拉的、对象存储是另一个版本，向量维度在某人电脑上能跑、
+        在你这里报错。代码还没开始写，时间已经花在“环境不对”上。
+      </p>
+      <p>
+        Step 1 的目标不是“能跑”，而是<strong>可重复地跑</strong>：
+        同一份 <span class="mono">.env.example</span>、同一组固定 tag、同一套健康检查，
+        在谁的机器上都得到同一个结论。CI 也用同一套 Makefile 目标，而不是另写一套脚本。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="card accent">
+          <div class="card-kicker">目标 1</div>
+          <h4>一条命令启动</h4>
+          <p><span class="mono">make up</span> 之后，PG / OpenSearch / RustFS / API 都进入健康状态，不需要手工建库、建索引、建桶。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">目标 2</div>
+          <h4>结构有版本</h4>
+          <p>每个 SQL 迁移文件只追加、不修改；执行记录与文件哈希落库，重复执行明确返回“无待执行迁移”。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">目标 3</div>
+          <h4>健康要真实</h4>
+          <p>存活探针只证明进程在；就绪探针真的连 PG、查 OpenSearch 集群、访问 RustFS <span class="mono">/health</span>。</p>
+        </div>
+      </div>
+
+      <h2 data-kicker="Stack">启动栈：四个服务，各自负责一种“真相”</h2>
+      <p>
+        Step 1 的 Compose 只有四个服务。Keycloak、ClamAV、Worker、Web 分别在 Step 2/3/4/7 加入。
+        这种“按需长出来”的方式，让每一步的故障面都可控。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>服务</th><th>镜像</th><th>它保存什么真相</th><th>健康检查</th><th>数据卷</th></tr></thead>
+          <tbody>
+            <tr><td><b>postgres</b></td><td class="mono">postgres:16.9-alpine</td><td>租户、文档、版本、ACL、任务、manifest、审计</td><td><span class="mono">pg_isready</span></td><td class="mono">pg_data</td></tr>
+            <tr><td><b>opensearch</b></td><td class="mono">opensearchproject/opensearch:2.17.1</td><td>可检索的 chunk、向量、ACL token、证据定位</td><td><span class="mono">GET /_cluster/health</span></td><td class="mono">os_data</td></tr>
+            <tr><td><b>rustfs</b></td><td class="mono">rustfs/rustfs:1.0.6</td><td>不可变原文（S3 对象）</td><td><span class="mono">GET /health</span></td><td class="mono">rustfs_data</td></tr>
+            <tr><td><b>api</b></td><td>本地构建（node:20-alpine）</td><td>不保存状态；提供健康、契约、后续业务 API</td><td><span class="mono">GET /healthz</span></td><td>无</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="diagram">
+        <div class="flow wrap">
+          <span class="node dark"><b>make up</b><span>docker compose</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>postgres</b><span>pg_isready</span></span>
+          <span class="node accent"><b>opensearch</b><span>smartcn + kNN</span></span>
+          <span class="node amber"><b>rustfs</b><span>S3 API</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal"><b>api</b><span>/readyz 汇总依赖</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>make health</b><span>退出码 0/1</span></span>
+        </div>
+      </div>
+
+      <h2 data-kicker="Docker">镜像到底是什么：从 Dockerfile 到容器进程</h2>
+      <p>
+        “拉一个镜像”经常被当成魔法。其实它非常机械：镜像是一组<strong>只读层</strong>的叠加，
+        每一条 Dockerfile 指令生成一层；容器启动时在最上面加一个可写层，然后执行
+        <span class="mono">ENTRYPOINT/CMD</span>。层是内容寻址的，所以不同镜像共享基础层时不会重复下载。
+      </p>
+
+      <div class="stack">
+        <div class="stack-row"><b>可写层</b><span>容器运行时的改动（本仓库尽量不依赖它，数据都在命名卷里）。</span><span class="tag badge">临时</span></div>
+        <div class="stack-row"><b>应用层</b><span>复制代码、安装依赖、编译产物。</span><span class="tag badge">镜像</span></div>
+        <div class="stack-row"><b>依赖层</b><span>apt/pip/npm 安装的库；顺序设计为“先清单后源码”以命中缓存。</span><span class="tag badge">缓存</span></div>
+        <div class="stack-row"><b>基础层</b><span>OS 用户态 + 运行时（alpine/slim/debian）。</span><span class="tag badge">共享</span></div>
+      </div>
+
+      <p>
+        本仓库所有服务都用固定 tag，并且尽量以非 root 运行。固定 tag 保证“今天构建”和“下个月重建”
+        拿到同一套二进制；非 root 降低容器逃逸后的破坏面。数据卷则与镜像生命周期解耦：
+        <span class="mono">make down</span> 不会删数据，只有 <span class="mono">down -v</span> 才会。
+      </p>
+
+      <h2 data-kicker="PostgreSQL" id="sec-pg-internals">PostgreSQL：为什么是 16.9-alpine</h2>
+      <p>
+        PostgreSQL 在本系统里不是“存点元数据”，而是<strong>真相账本</strong>：
+        文档身份、版本状态、ACL、可见性 manifest、任务队列、查询账本、反馈都在这里。
+        选它的理由很直接：需要事务、行锁、唯一约束、JSONB、数组、部分索引、
+        <span class="mono">FOR UPDATE SKIP LOCKED</span>，而这些恰好都是 PG 的原生能力。
+      </p>
+
+      <h3>镜像内部：一个进程，多个后端</h3>
+      <p>
+        官方 <span class="mono">postgres</span> 镜像启动时执行 <span class="mono">docker-entrypoint.sh</span>：
+        如果是空数据目录，先 <span class="mono">initdb</span> 初始化集群，再启动 <span class="mono">postmaster</span>。
+        postmaster 本身不处理 SQL，它为每个客户端连接 <span class="mono">fork</span> 一个后端进程。
+      </p>
+
+      <div class="stack">
+        <div class="stack-row"><b>postmaster</b><span>监听端口、接受连接、fork 后端；崩溃恢复的协调者。</span><span class="tag badge">主进程</span></div>
+        <div class="stack-row"><b>backend</b><span>每个连接一个进程，执行 SQL、持有事务与锁。</span><span class="tag badge">隔离</span></div>
+        <div class="stack-row"><b>shared buffers</b><span>共享内存里的页缓存；读写先经过它，再由后台写回磁盘。</span><span class="tag badge">缓存</span></div>
+        <div class="stack-row"><b>WAL</b><span>预写日志：先写日志再改数据页；崩溃后用 WAL 重放恢复。</span><span class="tag badge">持久</span></div>
+        <div class="stack-row"><b>MVCC</b><span>每行有事务可见性信息；读不阻塞写，写不阻塞读。</span><span class="tag badge">并发</span></div>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：银行柜台的“双人记账”</div>
+        <p>
+          WAL 像银行的流水登记簿：每笔业务先在簿子上写一行，再动金库。哪怕停电，
+          第二天也能照流水把金库补平。MVCC 像给每个客户发一张“截至你进门时的账本快照”：
+          你看到的余额始终一致，不会因为别人正在转账而看到半笔交易。
+        </p>
+      </div>
+
+      <h3>为什么不是 16.4，为什么是 alpine</h3>
+      <p>
+        初始计划写的是 16.4，但本网络环境下该 tag 的镜像层在镜像源上反复超时。
+        换成 <span class="mono">16.9-alpine</span> 后拉取稳定，镜像体积也更小（约 95MB）。
+        alpine 使用 musl libc 而非 glibc，对 PG 这种以 C 为主、依赖简单的服务没有行为差异；
+        但要注意：如果某个扩展依赖 glibc，就不能用 alpine。本仓库没有这种扩展。
+      </p>
+      <div class="callout warn">
+        <div class="callout-title">固定小版本，不追 latest</div>
+        <p>
+          <span class="mono">16.9-alpine</span> 而不是 <span class="mono">16-alpine</span>：
+          小版本升级可能带行为修复或默认值变化。知识库的索引与审计依赖“同一输入同一结果”，
+          基础组件不应在背后悄悄变化。
+        </p>
+      </div>
+
+      <h3>首批八张表 + 一个种子：为什么先建这些</h3>
+      <p>
+        Step 1 的迁移建立了 <span class="mono">tenant</span>、<span class="mono">source_document</span>、
+        <span class="mono">source_version</span>、<span class="mono">source_acl</span>、
+        <span class="mono">query_visibility_manifest</span>、<span class="mono">outbox</span>、
+        <span class="mono">job</span>、<span class="mono">principal_authz_state</span> 和测试租户种子。
+        这不是“把设计文档的表全抄一遍”，而是按依赖顺序先立住四个边界：
+      </p>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">边界 1</div>
+          <h4>租户边界</h4>
+          <p><span class="mono">tenant</span> 是所有业务实体的根；没有租户行，后续任何主体认证都 fail closed。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">边界 2</div>
+          <h4>文档身份 vs 版本</h4>
+          <p><span class="mono">source_document</span> 是不随版本变化的逻辑身份；<span class="mono">source_version</span> 是不可变原文版本，状态机挂在版本上。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">边界 3</div>
+          <h4>权限与可见性分离</h4>
+          <p><span class="mono">source_acl</span> 回答“谁能看”；<span class="mono">query_visibility_manifest</span> 回答“现在哪个版本可见”。两者不能合并。</p>
+        </div>
+        <div class="card amber">
+          <div class="card-kicker">边界 4</div>
+          <h4>可靠异步</h4>
+          <p><span class="mono">outbox</span> 与 <span class="mono">job</span> 从第一天就在，避免后续“先双写、再补一致性”的债务。</p>
+        </div>
+      </div>
+
+      <details class="deep">
+        <summary>深潜：为什么 manifest 在 Step 1 就建，而发布逻辑在 Step 5</summary>
+        <div class="deep-body">
+          <p>
+            因为“可见性”是查询的<strong>读取契约</strong>，不是发布功能的附属品。如果等到 Step 5
+            才建 manifest，Step 3/4 的查询接口会先长出一套“直接看 source_version 状态”的临时逻辑，
+            Step 5 再拆掉，容易留下绕过栅栏的旧路径。
+          </p>
+          <p>
+            先建表、留空，等于提前声明：任何“这个版本是否可见”的判断，最终都必须走 manifest。
+            Step 1 不写发布代码，但把未来的唯一裁决点钉住了。
+          </p>
+        </div>
+      </details>
+
+      <h2 data-kicker="OpenSearch">OpenSearch：为什么一个引擎要同时做两件事</h2>
+      <p>
+        传统做法是“向量库 + 搜索引擎”两套系统：BM25 走 Elasticsearch，向量走 Milvus/pgvector。
+        这带来一个非常难处理的问题：<strong>两套系统之间没有事务</strong>。
+        文档更新时，一边成功一边失败，就会出现“关键词能搜到旧版、向量能搜到新版”的裂缝。
+      </p>
+      <p>
+        OpenSearch 同时提供 BM25、kNN 向量、结构化过滤和索引别名。选它不是为了“功能多”，
+        而是为了<strong>让一次查询的过滤条件只在一个系统里执行</strong>：
+        tenant、ACL token、state=active、时效窗口可以同时下推到词法路和向量路，不需要先取回再过滤。
+      </p>
+
+      <div class="grid grid-3">
+        <div class="card accent">
+          <div class="card-kicker">能力 1</div>
+          <h4>BM25 词法召回</h4>
+          <p>适合精确编号、条款号、型号、错误码；中文需要 smartcn 分词。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">能力 2</div>
+          <h4>kNN 向量召回</h4>
+          <p>适合语义改写、同义表达；用 HNSW 图做近似最近邻。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">能力 3</div>
+          <h4>过滤与别名</h4>
+          <p>term/terms/range 可直接下推；别名让蓝绿切换对查询透明。</p>
+        </div>
+      </div>
+
+      <p>
+        详细原理（倒排索引、段合并、refresh、smartcn、HNSW、为什么用 L2 而不是 cosine）
+        放在 <a href="step-5.html#sec-opensearch">Step 5 的 OpenSearch 深潜</a>，因为那一步才真正建索引。
+        这里先解释 Compose 里的三个关键选择：
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Compose 配置</th><th>为什么</th><th>生产要注意</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">single-node</td><td>本地试点不需要集群；单节点启动快、资源可控。</td><td>生产至少三节点，否则副本与脑裂策略无意义。</td></tr>
+            <tr><td class="mono">DISABLE_SECURITY_PLUGIN=true</td><td>本地调试方便，避免每个 curl 都配证书。</td><td><b>生产必须开启 TLS + 认证</b>；这是本地专用开关。</td></tr>
+            <tr><td class="mono">OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m</td><td>限制堆，避免 Docker Desktop 默认内存被吃满。</td><td>生产按数据量调大，并留出页缓存给 Lucene 段文件。</td></tr>
+            <tr><td class="mono">bootstrap.memory_lock=true</td><td>锁住堆内存，防止被 swap 导致停顿。</td><td>需要容器有足够的 <span class="mono">memlock</span> ulimit。</td></tr>
+            <tr><td class="mono">analysis-smartcn 启动时检查安装</td><td>镜像通常已捆绑；缺失时自动装一次，保证中文分词可用。</td><td>生产镜像应预装并做启动校验，不依赖运行时联网。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="RustFS" id="sec-rustfs">RustFS：为什么把 MinIO 换掉</h2>
+      <p>
+        ADR-0001 原本选 MinIO，Step 1 期间人工指令改为 RustFS，于是有了 ADR-0002。
+        换的理由不是“Rust 更快”，而是三条工程约束：
+      </p>
+      <div class="grid grid-3">
+        <div class="card teal">
+          <div class="card-kicker">理由 1</div>
+          <h4>许可证</h4>
+          <p>RustFS 是 Apache-2.0；MinIO 新版本是 AGPL v3。企业商业化场景下，AGPL 的网络分发条款会带来合规审查成本。</p>
+        </div>
+        <div class="card accent">
+          <div class="card-kicker">理由 2</div>
+          <h4>接口不变</h4>
+          <p>两者都兼容 S3 API。应用只依赖 <span class="mono">S3_ENDPOINT</span> 与基础 PUT/GET/DELETE，不绑定任何专有特性，生产可替换任意 S3 兼容存储。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">理由 3</div>
+          <h4>运维面</h4>
+          <p>内置控制台、<span class="mono">/health</span> 健康端点、非 root 运行；对本地试点足够，且资源占用更轻。</p>
+        </div>
+      </div>
+
+      <h3>镜像内部：Rust + Tokio + S3 语义</h3>
+      <p>
+        RustFS 是一个用 Rust 写的 S3 兼容服务。Rust 负责内存安全与低开销，Tokio 提供异步 I/O：
+        每个连接不是“一个线程”，而是由事件循环调度的任务。请求进来后解析 S3 的 HTTP 语义
+        （bucket、key、签名、range），再落到本地文件系统。
+      </p>
+      <p>
+        本仓库使用<strong>单节点单盘（SNSD）</strong>模式：<span class="mono">RUSTFS_VOLUMES=/data</span>。
+        这不是生产的高可用形态，但对“不可变原文副本 + 可重建派生物”的试点足够。
+        容器以 UID <span class="mono">10001</span> 运行，所以 Compose 里有一个
+        <span class="mono">rustfs-perm</span> 一次性服务，先把命名卷 <span class="mono">chown</span> 给 10001。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;infra/compose/docker-compose.yml（RustFS 段）</span></div>
+        <pre><code>rustfs-perm:
+  image: postgres:16.9-alpine       <span class="c"># 复用栈内镜像执行 chown，避免额外拉取</span>
+  command: ["sh", "-c", "chown -R 10001:10001 /data"]
+  volumes: ["rustfs_data:/data"]
+
+rustfs:
+  image: rustfs/rustfs:1.0.6
+  environment:
+    RUSTFS_VOLUMES: /data
+    RUSTFS_ADDRESS: 0.0.0.0:9000
+    RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+  volumes: ["rustfs_data:/data"]
+  depends_on:
+    rustfs-perm: { condition: service_completed_successfully }
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:9000/health"]</code></pre>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">为什么没有数据迁移负担</div>
+        <p>
+          换存储发生在 Step 1，业务代码尚未依赖对象存储；首个真实写入在 Step 3。
+          因此没有历史对象需要搬迁。如果换在 Step 3 之后，就必须写双读/双写/校验脚本，
+          成本完全不同。ADR 里“替换成本最低”的判断，指的就是这个时间窗口。
+        </p>
+      </div>
+
+      <h2 data-kicker="Migrations">迁移：为什么“只追加、不修改”</h2>
+      <p>
+        迁移工具很朴素：按文件名排序扫描 <span class="mono">infra/migrations/NNN_*.sql</span>，
+        在 <span class="mono">schema_migrations</span> 表里记录已执行文件名与 sha256。
+        每个文件在独立事务中执行；如果文件内容变了，哈希对不上，直接拒绝执行。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;执行语义</span></div>
+        <pre><code>BEGIN;
+  <span class="c">-- 读取 schema_migrations 判断是否已应用</span>
+  <span class="c">-- 未应用：执行整个 .sql 文件</span>
+  INSERT INTO schema_migrations (filename, sha256) VALUES (...);
+COMMIT;
+
+<span class="c"># 重复执行</span>
+$ make migrate
+无待执行迁移</code></pre>
+      </div>
+
+      <p>
+        这条规则看起来不近人情：明明只是改一行注释，为什么不让改？因为“已应用的迁移被修改”
+        意味着不同环境对同一文件名执行了不同 SQL，数据库结构从此无法仅凭文件名推断。
+        需要修结构时，写一个新的前向迁移，让所有环境都按同一顺序看到同一条变更。
+      </p>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：建筑改造必须留变更单</div>
+        <p>
+          你不能在小区的竣工图上偷偷把承重墙涂掉。正确做法是提交一张新的改造单：
+          “第 12 号变更：拆除某墙，加钢梁”，然后所有住户按同一张单子施工。
+          迁移文件就是这些变更单，<span class="mono">schema_migrations</span> 是签收记录。
+        </p>
+      </div>
+
+      <h2 data-kicker="API">Fastify 骨架：健康、错误、追踪、契约</h2>
+      <p>
+        API 在 Step 1 只有健康端点和 OpenAPI，但它已经定下了四个会影响后面所有接口的约定：
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>约定</th><th>实现</th><th>为什么重要</th></tr></thead>
+          <tbody>
+            <tr><td><b>request_id</b></td><td>每个请求生成 UUID，响应头 <span class="mono">x-request-id</span> 与错误体字段一致</td><td>用户报障时只给一个 id，就能串起日志与审计</td></tr>
+            <tr><td><b>统一错误体</b></td><td><span class="mono">{ error: { code, message, request_id, details? } }</span></td><td>前端、CLI、E2E 都能用同一套逻辑处理失败</td></tr>
+            <tr><td><b>存活 vs 就绪</b></td><td><span class="mono">/healthz</span> 不查依赖；<span class="mono">/readyz</span> 查五个依赖</td><td>容器编排不能用“进程还活着”冒充“能服务”</td></tr>
+            <tr><td><b>OpenAPI</b></td><td><span class="mono">/openapi.json</span> 由路由 schema 生成</td><td>契约与实现同源，减少“文档写着能调、实际不能”</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>一个被修复的骨架隐患：errorHandler 的挂载顺序</h3>
+      <p>
+        Fastify 的插件有封装上下文。错误处理器如果在路由插件注册<strong>之后</strong>才挂载，
+        已经注册的子插件不会使用它。Step 1 的骨架最初就有这个问题，Step 2 补路由时暴露出来：
+        业务错误没有走统一错误体，而是 Fastify 默认格式。
+      </p>
+      <p>
+        修复方式是把 <span class="mono">setErrorHandler</span> 和 <span class="mono">setNotFoundHandler</span>
+        移到所有路由注册之前。这个细节后来被写进 <span class="mono">app.ts</span> 的注释，
+        避免下一个人再踩。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/app.ts（顺序关键）</span></div>
+        <pre><code><span class="c">// 错误/404 处理器必须在路由插件注册之前挂载：
+// Fastify 在插件封装上下文构建时绑定 errorHandler，后挂载对已注册的子插件不生效</span>
+app.setNotFoundHandler(...);
+app.setErrorHandler(...);
+
+<span class="k">await</span> app.register(healthRoutes, ...);
+<span class="k">await</span> app.register(meRoutes);
+<span class="c">// ... 其他路由</span></code></pre>
+      </div>
+
+      <h3>readyz 的失败策略</h3>
+      <p>
+        <span class="mono">/readyz</span> 并行检查依赖，任何一个不健康就返回 503，但响应体仍然列出
+        每个依赖的状态、延迟和错误。这样编排系统知道“不能接流量”，运维知道“到底哪个依赖挂了”，
+        不需要靠猜。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;GET /readyz（示意）</span></div>
+        <pre><code>{
+  <span class="s">"status"</span>: <span class="s">"degraded"</span>,
+  <span class="s">"dependencies"</span>: [
+    { <span class="s">"name"</span>: <span class="s">"postgres"</span>, <span class="s">"status"</span>: <span class="s">"healthy"</span>, <span class="s">"latency_ms"</span>: 3 },
+    { <span class="s">"name"</span>: <span class="s">"opensearch"</span>, <span class="s">"status"</span>: <span class="s">"healthy"</span>, <span class="s">"latency_ms"</span>: 12 },
+    { <span class="s">"name"</span>: <span class="s">"rustfs"</span>, <span class="s">"status"</span>: <span class="s">"unhealthy"</span>, <span class="s">"error"</span>: <span class="s">"fetch failed"</span> }
+  ]
+}</code></pre>
+      </div>
+
+      <h2 data-kicker="Contracts">契约生成物：为什么 Schema 有两份</h2>
+      <p>
+        Step 0 的 Schema 在 <span class="mono">docs/contracts/</span>，Step 1 又在
+        <span class="mono">packages/contracts/schemas/</span> 放了一份。这不是重复，而是两种用途：
+        前者是<strong>人的单一事实源</strong>，后者是<strong>运行时可加载的包资源</strong>
+        （Python Worker 容器里只复制后者）。
+      </p>
+      <p>
+        两份内容必须逐字节一致，由测试守卫。TS 侧还导出了状态枚举、服务名、依赖名、解析管线版本等常量，
+        让 API、测试与 Python 侧不会各写一份字符串。
+      </p>
+
+      <div class="callout info">
+        <div class="callout-title">跨语言契约的真正难点不是格式，而是“语义版本”</div>
+        <p>
+          加一个可选字段很容易；难的是让所有人对“这个字段变了意味着什么”有共识。
+          所以 <span class="mono">PARSE_PIPELINE_VERSION</span> 这类版本号不放在文档里，
+          而是放进代码常量，并由 Worker 测试断言两侧一致。版本号一旦漂移，测试先失败。
+        </p>
+      </div>
+
+      <h2 data-kicker="Verification">验收：真实跑过什么</h2>
+      <p>本步的验收命令与台账记录如下（均为本机真实输出，未在远端 CI 复跑）：</p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 1 验收</span></div>
+        <pre><code>$ make up
+<span class="c"># postgres / opensearch / rustfs / api 启动，健康检查通过</span>
+
+$ make health
+postgres    healthy
+opensearch  healthy  <span class="c"># smartcn 中文分词可用</span>
+rustfs      healthy
+api         healthy
+
+$ make migrate          <span class="c"># 首次：应用 001–009</span>
+$ make migrate          <span class="c"># 再次：无待执行迁移</span>
+
+$ make test             <span class="c"># 10 个测试通过</span>
+$ make lint             <span class="c"># exit 0</span>
+$ make typecheck        <span class="c"># exit 0</span></code></pre>
+      </div>
+
+      <div class="callout success">
+        <div class="callout-title">“migrate 复跑无待执行”为什么是验收项</div>
+        <p>
+          它证明迁移工具不是“每次都把 SQL 再跑一遍”。重复执行安全，才敢把它放进 CI、
+          放进容器启动脚本、放进运维手册。
+        </p>
+      </div>
+
+      <h2 data-kicker="Pitfalls">踩坑与限制</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>Postgres 16.4 拉取反复超时</td><td>镜像源上该 tag 的 blob 不可达</td><td>改用固定 <span class="mono">16.9-alpine</span>，并在台账记录</td></tr>
+            <tr><td>OpenSearch 启动 OOM</td><td>Docker Desktop 默认内存不足；JVM 堆与页缓存争抢</td><td>堆限制 512m，宿主机给 ≥4GB；<span class="mono">bootstrap.memory_lock</span></td></tr>
+            <tr><td>RustFS 报 permission denied</td><td>容器以 UID 10001 运行，命名卷属主是 root</td><td><span class="mono">rustfs-perm</span> 一次性 chown</td></tr>
+            <tr><td>业务错误返回 Fastify 默认格式</td><td>errorHandler 挂载晚于路由插件</td><td>移到注册路由之前（Step 2 修复）</td></tr>
+            <tr><td>smartcn 不可用</td><td>镜像未捆绑插件</td><td>启动命令检查并安装；健康检查验证</td></tr>
+            <tr><td>CI 未在远端真实执行</td><td>本仓库无远端</td><td>本地运行同一套 Makefile 目标；台账如实记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Hands-on">上手：从这一层开始改</h2>
+      <h3>加一个依赖服务</h3>
+      <ol>
+        <li>在 <span class="mono">infra/compose/docker-compose.yml</span> 加服务，固定 tag、命名卷、真实 healthcheck。</li>
+        <li>在 <span class="mono">apps/api/src/lib/checks.ts</span> 加检查函数，并加入 <span class="mono">routes/health.ts</span> 的默认检查器。</li>
+        <li>在 <span class="mono">packages/contracts/index.js</span> 的 <span class="mono">DEPENDENCY_NAMES</span> 里登记。</li>
+        <li>更新 <span class="mono">.env.example</span> 与 <span class="mono">docs/runbooks/local-development.md</span>。</li>
+        <li>跑 <span class="mono">make up && make health</span>，确认失败时 <span class="mono">/readyz</span> 返回 503 且指出具体依赖。</li>
+      </ol>
+
+      <h3>加一张表</h3>
+      <ol>
+        <li>新建 <span class="mono">infra/migrations/0NN_*.sql</span>，只追加，不改历史文件。</li>
+        <li>如果表属于跨语言契约，同步 Schema 与 TS/Python 类型。</li>
+        <li>在迁移里加必要的唯一约束/索引，而不是指望应用层“应该不会重复”。</li>
+        <li>跑两次 <span class="mono">make migrate</span>，确认第二次无待执行。</li>
+      </ol>
+
+      <div class="step-nav">
+        <a href="step-0.html"><span class="dir">← 上一步</span><span class="title">Step 0 · 项目冻结与工程骨架</span></a>
+        <a class="next" href="step-2.html"><span class="dir">下一步 →</span><span class="title">Step 2 · IdP、租户、ACL 与 PDP</span></a>
+      </div>
+
+      <div class="footer">
+        <p><b>对应提交：</b><span class="mono">017e2c6 step(1): 基础设施、数据库迁移与 API 骨架</span>。</p>
+        <p><b>关键文件：</b><span class="mono">infra/compose/docker-compose.yml</span>、<span class="mono">infra/migrations/001–009</span>、<span class="mono">apps/api/src/app.ts</span>、<span class="mono">apps/api/src/lib/checks.ts</span>、<span class="mono">docs/adr/0002-object-storage-rustfs.md</span>。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

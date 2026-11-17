@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>企业级知识库 · 工程设计文档总览</title>
+<meta name="description" content="从零到可信 RAG：企业级知识库 Step 0-7 详细设计文档总览、架构、镜像选型与阅读路线。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">KB</span>
+      <span>企业级知识库<small>Engineering Docs</small></span>
+    </a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html" aria-current="page">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html">1 · 地基</a>
+      <a href="step-2.html">2 · 权限</a>
+      <a href="step-3.html">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html">6 · 检索</a>
+      <a href="step-7.html">7 · Web</a>
+      <a href="step-8.html">8 · 安全</a>
+    </nav>
+    <div class="top-actions">
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>这份文档集怎么用</b>
+      <span>先读总览建立地图，再按 Step 顺序深入。每篇都包含「为什么这样做 / 怎么做的 / 原理 / 验收证据 / 踩坑」。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero index">
+      <div class="eyebrow">
+        <span class="badge accent">工程实录</span>
+        <span class="badge ok">Step 0–7 已完成</span>
+        <span class="badge mono">2026-11</span>
+      </div>
+      <h1>从零到可信 RAG：<br>一套可审计的知识库如何长成</h1>
+      <p class="lede">
+        这不是一份“架构 PPT”，而是一份可以对照代码、命令和失败现场阅读的施工记录。
+        它解释每一个关键选择背后的权衡，拆开每个中间件的内部机制，并用日常类比把
+        “为什么非要多这一步”讲清楚。目标只有一个：让第一次接触这个仓库的人，
+        能在半天内建立完整心智模型，并敢动手改。
+      </p>
+      <div class="equation">
+        <span>📄 文件</span><span class="op">→</span>
+        <span>🛡️ 隔离扫描</span><span class="op">→</span>
+        <span>🧩 统一文档表示</span><span class="op">→</span>
+        <span>✂️ 结构切块</span><span class="op">→</span>
+        <span>🔍 BM25 + 向量</span><span class="op">→</span>
+        <span>✅ 带原文坐标的答案</span>
+      </div>
+      <div class="meta-chips">
+        <span class="badge">PostgreSQL 16.9</span>
+        <span class="badge">OpenSearch 2.17.1</span>
+        <span class="badge">RustFS 1.0.6</span>
+        <span class="badge">Keycloak 26.0.7</span>
+        <span class="badge">ClamAV 1.4.3</span>
+        <span class="badge">Fastify + Next.js + Python</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <h2 data-kicker="Orientation">先用一分钟建立坐标系</h2>
+      <p class="lede">
+        这个仓库要解决的不是“把文档丢进向量库然后问大模型”，而是四个更硬的问题：
+        <strong>内容可信吗、权限守得住吗、答案能举证吗、系统能重建吗</strong>。
+        前七个 Step 就是围绕这四件事，把一条最小但完整的生产链路立起来。
+      </p>
+
+      <div class="grid grid-4">
+        <div class="metric"><b>7</b><span>已完成 Step</span><small>0–7，均有验收与提交记录</small></div>
+        <div class="metric"><b>全格式</b><span>解析矩阵</span><small>TXT/MD/HTML/JSON/XML/Office/PDF/图片/邮件/ZIP</small></div>
+        <div class="metric"><b>8</b><span>本地服务</span><small>PG / OS / RustFS / Keycloak / ClamAV / Worker / API / Web</small></div>
+        <div class="metric"><b>5</b><span>查询期授权门</span><small>入口、检索前置、PDP 复核、证据打开、输出校验</small></div>
+      </div>
+
+      <div class="callout info">
+        <div class="callout-title">读法建议</div>
+        <p>
+          如果你只有 20 分钟：读本页的「全景架构」「一次完整旅程」「七个设计思想」。
+          如果你要接手开发：按 Step 0 → 7 顺序读，每篇末尾都有「上手改哪里」。
+          如果你只关心某个中间件：直接跳到对应 Step 的「镜像内部」折叠块，例如
+          <a href="step-5.html#sec-opensearch">OpenSearch 为什么能同时做 BM25 和向量</a>。
+        </p>
+      </div>
+
+      <h2 data-kicker="Architecture">全景架构：一条被切成两半的流水线</h2>
+      <p>
+        系统在逻辑上分成<strong>写入（摄入）</strong>和<strong>读取（查询）</strong>两个平面。
+        写入平面只关心“如何把一份不可信文件变成可撤销、可定位的索引内容”；
+        读取平面只关心“如何在当前权限与时效下，找到证据并把答案收敛到证据上”。
+        两个平面共享 PostgreSQL 的元数据与 OpenSearch 的索引，但<strong>不共享信任</strong>：
+        写入侧发布的每个版本都要经过可见性栅栏，读取侧每次查询都要重新裁决权限。
+      </p>
+
+      <div class="diagram">
+        <div class="lane">
+          <div class="lane-label">入口</div>
+          <div class="lane-body">
+            <span class="node accent"><b>浏览器 / API 客户端</b><span>只带 Bearer token</span></span>
+            <span class="arrow">→</span>
+            <span class="node"><b>Fastify API</b><span>认证 / 租户 / 限流 / 追踪</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal"><b>PrincipalContext</b><span>服务端解析，不信任前端头</span></span>
+          </div>
+        </div>
+        <div class="lane">
+          <div class="lane-label">写入平面</div>
+          <div class="lane-body">
+            <span class="node amber"><b>隔离区</b><span>RustFS 不可变对象</span></span>
+            <span class="arrow">→</span>
+            <span class="node red"><b>ClamAV</b><span>真实病毒引擎</span></span>
+            <span class="arrow">→</span>
+            <span class="node purple"><b>Python Worker</b><span>解析 / OCR / 质检</span></span>
+            <span class="arrow">→</span>
+            <span class="node accent"><b>DocumentIR</b><span>统一结构 + 坐标</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal"><b>索引器</b><span>切块 / 向量 / 代际</span></span>
+          </div>
+        </div>
+        <div class="lane">
+          <div class="lane-label">存储</div>
+          <div class="lane-body">
+            <span class="node dark"><b>PostgreSQL</b><span>真相账本 / 任务 / manifest</span></span>
+            <span class="node accent"><b>OpenSearch</b><span>BM25 + kNN 索引</span></span>
+            <span class="node"><b>RustFS</b><span>S3 兼容原文</span></span>
+            <span class="node"><b>Keycloak</b><span>身份与组</span></span>
+          </div>
+        </div>
+        <div class="lane">
+          <div class="lane-label">读取平面</div>
+          <div class="lane-body">
+            <span class="node"><b>查询规范化</b><span>保留编号/时间/否定</span></span>
+            <span class="arrow">→</span>
+            <span class="node accent"><b>BM25 召回</b><span>同构前置过滤</span></span>
+            <span class="arrow">+</span>
+            <span class="node teal"><b>向量召回</b><span>同构前置过滤</span></span>
+            <span class="arrow">→</span>
+            <span class="node purple"><b>RRF + 重排</b><span>只排序，不扩权</span></span>
+            <span class="arrow">→</span>
+            <span class="node"><b>证据包</b><span>父块 / 去重 / 预算</span></span>
+          </div>
+        </div>
+        <div class="lane">
+          <div class="lane-label">答案平面</div>
+          <div class="lane-body">
+            <span class="node amber"><b>结构化 claims</b><span>每个结论带 evidence_id</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal"><b>确定性校验</b><span>引用 / 数值 / 权限</span></span>
+            <span class="arrow">→</span>
+            <span class="node"><b>答案 / 引用 / 拒答</b><span>只由通过的 claim 渲染</span></span>
+          </div>
+        </div>
+      </div>
+      <p class="diagram-caption">图：逻辑架构。箭头表示数据流，不表示同步调用；写入与查询通过 manifest 解耦。</p>
+
+      <h3>组件职责边界</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>组件</th><th>只做的事</th><th>明确不做的事</th><th>对应 Step</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><b>API Gateway</b><br><span class="mono">apps/api</span></td><td>认证、租户解析、上传门禁、治理 API、查询编排</td><td>不把前端传入的 user_id/tenant_id 当授权依据；不让模型做最终授权</td><td>1–7</td></tr>
+            <tr><td><b>解析 Worker</b><br><span class="mono">apps/ingestion-worker</span></td><td>格式识别、结构化解析、OCR、质量门禁、DocumentIR</td><td>不决定检索 chunk；不发布索引；不伪造 OCR 结果</td><td>4</td></tr>
+            <tr><td><b>策略包</b><br><span class="mono">packages/policy</span></td><td>Principal、ACL 存取、纯函数 PDP</td><td>不调用模型、不读 prompt、不做“大概允许”</td><td>2</td></tr>
+            <tr><td><b>检索包</b><br><span class="mono">packages/retrieval</span></td><td>切块、向量、OpenSearch 适配、代际、检索、证据、重排</td><td>不持有租户策略真相；不做最终授权</td><td>5–6</td></tr>
+            <tr><td><b>Web BFF</b><br><span class="mono">apps/web</span></td><td>登录、会话、代理、页面渲染、管理操作</td><td>浏览器永远拿不到 access token；不伪造数据</td><td>7</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Journey">一次完整旅程：从上传到一条可打开的引用</h2>
+      <p>
+        下面这条时间线是全系统的“主叙事”。后面每一篇 Step 文档，都是把其中一段拆开讲透。
+        注意两个关键分界：<strong>“原文已保存”不等于“内容已发布”</strong>；
+        <strong>“检索命中”不等于“用户可见”</strong>。
+      </p>
+
+      <div class="timeline">
+        <div class="timeline-item">
+          <b>1 · 上传进门：先安检，再入库</b>
+          <span>multipart 到达 → 单文件大小 → 文件名 → 扩展名 × MIME × magic 三方一致 → ZIP 中央目录深检 → SHA-256 → 写入 RustFS 内容寻址键。此时状态还是 <span class="mono">uploaded</span>，没有任何解析器碰过它。</span>
+        </div>
+        <div class="timeline-item">
+          <b>2 · 事务落账：配额、幂等、ACL、任务一起提交</b>
+          <span>同一个 PG 事务里锁租户行、查重、记版本、给上传者写 allow ACL、写 outbox、入队 <span class="mono">scan_version</span>，最后推进到 <span class="mono">quarantined</span>。任何一个失败都整体回滚。</span>
+        </div>
+        <div class="timeline-item">
+          <b>3 · 异步扫描：可疑就拒，引擎挂了就停</b>
+          <span>ClamAV 用 INSTREAM 逐块扫描。检出病毒 → <span class="mono">rejected</span>；clamd 不可用 → 版本留在 <span class="mono">scanning</span> 并标记 <span class="mono">unavailable</span>，任务退避重试，绝不放行。</span>
+        </div>
+        <div class="timeline-item">
+          <b>4 · 解析成“标准积木”</b>
+          <span>Python Worker 取回原文并重新校验 hash → 格式识别 → 专用解析器 / OCR → 每个块带页码、bbox、章节路径、表格坐标、置信度与来源类型（extracted / ocr / vision_model）。</span>
+        </div>
+        <div class="timeline-item">
+          <b>5 · 质量门禁：三值裁决</b>
+          <span>空文档 / 极低 OCR / 关键表格残缺 → <span class="mono">failed</span>；低置信度 / 扫描件无 OCR → <span class="mono">quality_review</span>；通过 → <span class="mono">quality_checked</span>。没有“解析为空但成功”。</span>
+        </div>
+        <div class="timeline-item">
+          <b>6 · 切块与向量：小块召回，大块供语义</b>
+          <span>结构感知切块，表格按“表头 + 行组”组织，子块挂父块；上下文前缀写入索引文本；embedding 统一 L2 归一化；所有产物带确定性 hash。</span>
+        </div>
+        <div class="timeline-item">
+          <b>7 · 可见性切换：先开后关，不留空窗</b>
+          <span>manifest 事务先写 current=new / fallback=old / token+1 → OpenSearch staged 写入并激活 → 确认可检索 → 清 fallback → 旧版本 <span class="mono">superseded</span>。任何一步失败，旧版本仍可查。</span>
+        </div>
+        <div class="timeline-item">
+          <b>8 · 查询：两路召回，同一套过滤</b>
+          <span>BM25 与 kNN 并行，二者都带 tenant / ACL token / state=active / 时效前置过滤。禁止“先召回再过滤”，因为未授权内容一旦进入候选就可能泄漏。</span>
+        </div>
+        <div class="timeline-item">
+          <b>9 · 融合与重排：只改变顺序</b>
+          <span>RRF 把两路排名合成一个稳健分数；重排器只能对<em>已授权候选</em>排序，不能引入新候选。cross-encoder 失败时降级为确定性重排并标记 <span class="mono">degraded</span>。</span>
+        </div>
+        <div class="timeline-item">
+          <b>10 · 证据包：能打开、能定位、不重复</b>
+          <span>子块命中后用父块补全语义；同父块去重；单文档限额保证多样性；token 预算裁剪候选但绝不篡改单条原文；过渡期多版本并存会打上冲突标记。</span>
+        </div>
+        <div class="timeline-item">
+          <b>11 · 生成与校验：模型只写草稿</b>
+          <span>模型输出结构化 claims + evidence_ids。服务端逐条检查：id 是否属于本次证据包、数值/编号是否能在证据中找到、版本是否仍可见。不通过的 claim 直接删除，答案只由通过的 claim 渲染。</span>
+        </div>
+        <div class="timeline-item ok">
+          <b>12 · 打开引用：再授权一次</b>
+          <span>引用抽屉打开 <span class="mono">GET /query/evidence/:id</span> 时，重新跑 PDP + manifest。撤权、删除、撤版后旧引用立即 404——账本存在也不等于现在可见。</span>
+        </div>
+      </div>
+
+      <div class="callout success">
+        <div class="callout-title">一句话记住这条链路</div>
+        <p>
+          <strong>先把不可信变可信，再把可信变可查，再把可查变可举证，最后把可举证变可撤销。</strong>
+          四个阶段分别由隔离扫描、DocumentIR、证据包/引用校验、manifest 栅栏承担。
+        </p>
+      </div>
+
+      <h2 data-kicker="Step Map">Step 地图：每一篇文档解决什么问题</h2>
+      <p>
+        实施计划把一个完整系统拆成 13 个主 Step，本仓库已完成前 8 个（0–7）。
+        每个 Step 都是一个可独立验收的闭环，而不是“先写一堆代码最后一起调”。
+      </p>
+
+      <div class="step-map">
+        <a class="step-map-row" href="step-0.html">
+          <span class="step-map-num">0</span>
+          <span><b>项目冻结、ADR 与工程骨架</b><span>把架构、边界、验收规则写成仓库事实</span></span>
+          <span class="badge">冻结 / 契约</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-1.html">
+          <span class="step-map-num">1</span>
+          <span><b>基础设施、数据库迁移与 API 骨架</b><span>一条命令拉起 PG / OpenSearch / 对象存储 / API</span></span>
+          <span class="badge">地基 / 镜像</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-2.html">
+          <span class="step-map-num">2</span>
+          <span><b>IdP、租户、ACL 与 PDP</b><span>先有权限边界，再允许任何内容进入</span></span>
+          <span class="badge purple">身份 / 授权</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-3.html">
+          <span class="step-map-num">3</span>
+          <span><b>上传、隔离扫描与可靠任务队列</b><span>把文件接收与内容发布严格分开</span></span>
+          <span class="badge warn">安全 / 队列</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-4.html">
+          <span class="step-map-num">4</span>
+          <span><b>混合解析与 DocumentIR</b><span>所有格式收敛成同一种带坐标的积木</span></span>
+          <span class="badge accent">解析 / 质检</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-5.html">
+          <span class="step-map-num">5</span>
+          <span><b>切块、索引代际与可见性发布</b><span>可检索、可撤销、可蓝绿重建</span></span>
+          <span class="badge teal">索引 / 栅栏</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-6.html">
+          <span class="step-map-num">6</span>
+          <span><b>混合检索、重排、证据与引用 API</b><span>答案必须能回到页码、坐标、表格位置</span></span>
+          <span class="badge purple">检索 / 引用</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-7.html">
+          <span class="step-map-num">7</span>
+          <span><b>完整可用 Web UI 与管理页</b><span>登录、上传、问答、证据、治理、反馈闭环</span></span>
+          <span class="badge">产品 / BFF</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-8.html">
+          <span class="step-map-num">8</span>
+          <span><b>权限、安全、删除与撤权加固</b><span>安全缓存、注入防线、SSE、同步栅栏、审计与应急 runbook</span></span>
+          <span class="badge">加固</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row future">
+          <span class="step-map-num">9–12</span>
+          <span><b>Wiki / Agent / 评测 / 可观测</b><span>知识复利、有界 Agent、质量门禁、发布基线</span></span>
+          <span class="badge">演进</span>
+          <span class="status"><span class="badge">规划中</span></span>
+        </a>
+      </div>
+
+      <h2 data-kicker="Images">镜像与运行时：为什么是这些，不是别的</h2>
+      <p>
+        每个镜像都是一次“把复杂度封装在边界内”的交易。下表先给结论与内部机制的一句话版本，
+        详细拆解在对应 Step 文档的「镜像内部」折叠块中。所有 tag 固定，运行时不用 <span class="mono">latest</span>。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>镜像 / 运行时</th><th>固定 tag</th><th>为什么选它</th><th>内部一句话</th><th>深读</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>PostgreSQL</b></td>
+              <td class="mono">16.9-alpine</td>
+              <td>事务、行锁、JSONB、数组、SKIP LOCKED 全都现成；试点不需要额外消息队列</td>
+              <td>单进程多后端 + WAL 预写日志 + MVCC 多版本并发控制；alpine 版更小，镜像源更稳</td>
+              <td><a href="step-1.html#sec-pg-internals">Step 1</a></td>
+            </tr>
+            <tr>
+              <td><b>OpenSearch</b></td>
+              <td class="mono">2.17.1</td>
+              <td>一个引擎同时提供 BM25、kNN 向量、前置过滤和索引别名；避免双存储一致性</td>
+              <td>Java 进程 + Lucene 段文件；倒排索引做词法，HNSW 图做近似最近邻；smartcn 在写入时切词</td>
+              <td><a href="step-5.html#sec-opensearch">Step 5</a></td>
+            </tr>
+            <tr>
+              <td><b>RustFS</b></td>
+              <td class="mono">1.0.6</td>
+              <td>Apache-2.0 的 S3 兼容对象存储，规避 MinIO AGPL 顾虑；S3 API 保持生产可替换</td>
+              <td>Rust + Tokio 异步运行时；S3 路径式 API；单节点单盘模式；非 root UID 10001</td>
+              <td><a href="step-1.html#sec-rustfs">Step 1</a></td>
+            </tr>
+            <tr>
+              <td><b>Keycloak</b></td>
+              <td class="mono">26.0.7</td>
+              <td>本地可重复导入的 OIDC IdP；生产可直接替换企业 IdP，不自建账号体系</td>
+              <td>Quarkus 打包的 JVM 服务；realm JSON 启动导入；签发 RS256 JWT，公钥经 JWKS 暴露</td>
+              <td><a href="step-2.html#sec-keycloak">Step 2</a></td>
+            </tr>
+            <tr>
+              <td><b>ClamAV</b></td>
+              <td class="mono">1.4.3（amd64）</td>
+              <td>真实开源病毒引擎，本地可跑；EICAR 可验证；不拿“假扫描”糊弄门禁</td>
+              <td>clamd 守护进程 + 特征库；INSTREAM 协议流式扫描；freshclam 更新签名；Apple Silicon 经 Rosetta</td>
+              <td><a href="step-3.html#sec-clamav">Step 3</a></td>
+            </tr>
+            <tr>
+              <td><b>Python Worker</b></td>
+              <td class="mono">python:3.12-slim</td>
+              <td>复杂格式解析生态在 Python 最成熟；OCR、Office、PDF、邮件、压缩包都有稳定库</td>
+              <td>slim 基础镜像 + apt 安装 Tesseract；解析库精确锁版本；非 root UID 10001</td>
+              <td><a href="step-4.html#sec-python-image">Step 4</a></td>
+            </tr>
+            <tr>
+              <td><b>Node API / Web</b></td>
+              <td class="mono">node:20-alpine</td>
+              <td>与 TS 技术基线一致；Fastify 轻量；Next.js standalone 产物自包含</td>
+              <td>多阶段构建：build 阶段装全量依赖并编译，运行阶段只带产物；非 root <span class="mono">node</span> 用户</td>
+              <td><a href="step-7.html#sec-next-image">Step 7</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">“固定 tag”不是形式主义</div>
+        <p>
+          解析器、embedding、分词器、病毒库任何一处语义变化，都会改变索引内容或安全裁决。
+          固定 tag 让“同一份原文 + 同一套配置”可以复现同一个结果；升级必须显式进行，
+          并同步递增管线版本、重建索引代际。随机漂移是知识库最隐蔽的敌人。
+        </p>
+      </div>
+
+      <h2 data-kicker="Principles">七个反复出现的设计思想</h2>
+      <p>
+        这套代码里没有太多“聪明”的算法，更多是同一组原则在不同层面的重复执行。
+        理解这七条，比记住任何模块名都重要。
+      </p>
+
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">01 · Evidence first</div>
+          <h4>证据优先于流畅</h4>
+          <p>答案不是模型自由生成的文本，而是“通过校验的 claims”的渲染结果。没有证据就拒答，证据只支持一部分就部分回答。</p>
+          <p><b>代码落点：</b><span class="mono">queryService.ts</span> 的 claim 循环与 <span class="mono">verify.ts</span>。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">02 · Permission first</div>
+          <h4>权限优先于召回</h4>
+          <p>未授权内容不能先进入候选集再让模型忽略。BM25 与 kNN 使用完全相同的 tenant / ACL / state / 时效过滤。</p>
+          <p><b>代码落点：</b><span class="mono">search.ts</span> 的 <span class="mono">buildPrefilter</span>。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">03 · Deterministic control</div>
+          <h4>确定性控制优先于模型自觉</h4>
+          <p>授权、预算、引用校验、状态转换都由代码执行；模型只负责“提议”，不负责“批准”。</p>
+          <p><b>代码落点：</b><span class="mono">pdp.ts</span>、<span class="mono">stateMachine.ts</span>、数据库触发器。</p>
+        </div>
+        <div class="card amber">
+          <div class="card-kicker">04 · Fail closed</div>
+          <h4>不确定时拒绝，而不是猜</h4>
+          <p>扫描器不可用、ACL 缺失、manifest 不存在、OCR 引擎缺失、引用 id 未知——全部拒绝或阻断，绝不放行。</p>
+          <p><b>代码落点：</b>几乎每个服务的错误分支；<span class="mono">ClamdUnavailableError</span>、<span class="mono">AclMissingError</span>、<span class="mono">ManifestBlockedError</span>。</p>
+        </div>
+        <div class="card">
+          <div class="card-kicker">05 · Idempotency</div>
+          <h4>重放不产生第二份事实</h4>
+          <p>上传按内容 hash 去重；解析按 <span class="mono">(parser, version, ir_hash)</span> 唯一；任务按幂等键入队；反馈按 <span class="mono">(query, principal, type)</span> 唯一。</p>
+          <p><b>代码落点：</b>数据库唯一约束 + <span class="mono">ON CONFLICT</span> + 任务幂等键。</p>
+        </div>
+        <div class="card">
+          <div class="card-kicker">06 · Provenance</div>
+          <h4>每个结论都能回到源头</h4>
+          <p>DocumentIR 存页码/bbox/表格坐标；chunk 存 block_ids；证据存版本与 chunk_hash；query_run 存检索/生成/重排版本。</p>
+          <p><b>代码落点：</b><span class="mono">document_ir</span>、<span class="mono">raw_chunk</span>、<span class="mono">query_evidence</span>。</p>
+        </div>
+        <div class="card">
+          <div class="card-kicker">07 · Rebuildability</div>
+          <h4>派生知识必须可重建、可失效</h4>
+          <p>原文不可变；IR、chunk、索引、证据都是派生视图。管线指纹变化就新建代际，删除/撤权先竖栅栏再异步清理。</p>
+          <p><b>代码落点：</b><span class="mono">index_generation</span>、<span class="mono">query_visibility_manifest</span>、<span class="mono">index_tombstone</span>。</p>
+        </div>
+      </div>
+
+      <h2 data-kicker="Data Model">数据模型：真相账本与派生视图</h2>
+      <p>
+        PostgreSQL 不是“缓存”，而是整个系统的<strong>真相账本</strong>：谁上传了什么、当前哪个版本可见、
+        谁有权限、任务做到哪一步、一次查询引用了哪些证据，都在这里。OpenSearch 里的内容可以重建，
+        PG 里的账本不能丢。
+      </p>
+
+      <div class="diagram">
+        <div class="flow wrap">
+          <span class="node dark"><b>tenant</b><span>租户与配额</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent"><b>source_document</b><span>文档逻辑身份</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent"><b>source_version</b><span>不可变原文版本 + 状态机</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple"><b>document_ir</b><span>结构化解析结果</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal"><b>raw_chunk</b><span>检索最小单元 + 证据定位</span></span>
+        </div>
+        <div class="flow wrap" style="margin-top:12px">
+          <span class="node amber"><b>source_acl</b><span>allow / deny 规则</span></span>
+          <span class="arrow">↔</span>
+          <span class="node"><b>principal_authz_state</b><span>组快照 + 授权代际</span></span>
+          <span class="arrow">→</span>
+          <span class="node red"><b>query_visibility_manifest</b><span>current / fallback / fence / blocked</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>index_tombstone</b><span>删除/撤权物理清理队列</span></span>
+        </div>
+        <div class="flow wrap" style="margin-top:12px">
+          <span class="node"><b>job</b><span>可靠任务队列</span></span>
+          <span class="node"><b>outbox</b><span>事务型事件</span></span>
+          <span class="node"><b>index_generation</b><span>蓝绿索引代际</span></span>
+          <span class="node"><b>query_run</b><span>查询审计骨架</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>query_evidence</b><span>证据账本</span></span>
+          <span class="arrow">→</span>
+          <span class="node"><b>feedback</b><span>待审核反馈</span></span>
+        </div>
+      </div>
+      <p class="diagram-caption">图：核心表关系。实线箭头是主血缘，↔ 表示权限裁决的数据依赖。</p>
+
+      <h3>三本账，别混在一起</h3>
+      <div class="grid grid-3">
+        <div class="card accent">
+          <div class="card-kicker">账本一</div>
+          <h4>内容账</h4>
+          <p><span class="mono">source_version</span> / <span class="mono">document_ir</span> / <span class="mono">raw_chunk</span>。</p>
+          <p>回答“这份内容是什么、从哪来、能不能重建”。版本不可变，IR 与 chunk 可重建。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">账本二</div>
+          <h4>可见性账</h4>
+          <p><span class="mono">query_visibility_manifest</span> / <span class="mono">index_tombstone</span>。</p>
+          <p>回答“现在哪个版本对谁可见、删除/撤权有没有生效”。它是查询期唯一裁决依据。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">账本三</div>
+          <h4>运行时账</h4>
+          <p><span class="mono">job</span> / <span class="mono">outbox</span> / <span class="mono">query_run</span> / <span class="mono">query_evidence</span>。</p>
+          <p>回答“任务做到哪、一次查询用了什么、引用了谁”。用于重试、审计、防退化与反馈。</p>
+        </div>
+      </div>
+
+      <h2 data-kicker="Security">权限五道门：纵深防御，不是一道过滤</h2>
+      <p>
+        设计文档 §6.2 要求查询期五道授权。代码里这五道不是抽象口号，而是五个具体位置。
+        任何一道都不能替代另一道：检索前置过滤不能替代 PDP 复核，PDP 复核也不能替代证据打开时的再次授权。
+      </p>
+
+      <div class="gates">
+        <div class="gate">
+          <span class="gate-num">1</span>
+          <span><b>入口授权</b><span>Bearer token → JWKS 验签 → 租户/主体/组/角色 → <span class="mono">PrincipalContext</span></span></span>
+          <span class="where">plugins/auth.ts</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">2</span>
+          <span><b>检索前置过滤</b><span>BM25 与 kNN 使用同一套 tenant / ACL token / state=active / 时效 filter，禁止 post_filter</span></span>
+          <span class="where">search.ts · buildPrefilter</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">3</span>
+          <span><b>入上下文前复核</b><span>manifest 版本终审（current/fallback/blocked）+ PDP 批量裁决（deny 优先）</span></span>
+          <span class="where">queryService.ts · gateByManifest / gateByPdp</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">4</span>
+          <span><b>证据打开授权</b><span>每次打开 evidence 都重新跑 PDP + manifest；撤权/删除/撤版立即 404</span></span>
+          <span class="where">queryService.ts · openEvidence</span>
+        </div>
+        <div class="gate">
+          <span class="gate-num">5</span>
+          <span><b>输出前泄露检查</b><span>答案只由通过校验的 claims 渲染；未知 evidence_id、数值/编号不被证据覆盖的 claim 删除</span></span>
+          <span class="where">queryService.ts + verify.ts</span>
+        </div>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：一栋有五个门禁的档案馆</div>
+        <p>
+          第一道在大门口查工作证；第二道在目录厅只给你有权限的抽屉；第三道在取卷室再由管理员核对一次；
+          第四道在你真正翻开卷宗时核对封条；第五道在你把摘录带出门时检查有没有抄到不该抄的内容。
+          五道门都很“笨”，但任何一道被绕过，另外四道仍然兜得住。
+        </p>
+      </div>
+
+      <h2 data-kicker="Verification">测试与验收：怎么证明它真的成立</h2>
+      <p>
+        这个项目不把“代码写完了”当完成，而把“验收命令真实通过”当完成。下表是 Step 0–7
+        的关键门禁与本地实测结果（数字来自实施计划 §1 台账；均为本机真实运行，未在远端 CI 复跑）。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Step</th><th>核心门禁</th><th>本地结果</th><th>证明了什么</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>0</td><td class="mono">verify_step0.py / next_step.py</td><td>全 PASS；init 输出 step 0 / execute</td><td>骨架、ADR、契约、执行协议都在位</td></tr>
+            <tr><td>1</td><td class="mono">make up / health / migrate / test / lint / typecheck</td><td>全部 exit 0；smartcn 可用；migrate 复跑无待执行</td><td>依赖可重复启动，迁移幂等，API 骨架可跑</td></tr>
+            <tr><td>2</td><td class="mono">make test-security / test-acl-matrix</td><td>10/10 + 14/14</td><td>401、伪造头、跨租户、deny 优先、未知资源 fail closed</td></tr>
+            <tr><td>3</td><td class="mono">make test / test-upload</td><td>58/58 + 22/22</td><td>恶意文件不进解析、EICAR 拒收、配额/幂等/状态机</td></tr>
+            <tr><td>4</td><td class="mono">make test-parse / test-quality</td><td>56/56 + 18/18</td><td>全格式矩阵、DocumentIR 确定性、三值质量门禁</td></tr>
+            <tr><td>5</td><td class="mono">make test-index / test-visibility / reconcile</td><td>9/9 + 6/6；reconcile ok=true</td><td>无 ACL 不入索引、蓝绿无空窗、删除不复活</td></tr>
+            <tr><td>6</td><td class="mono">make test-retrieval / test-citation / test-query-security</td><td>11/11 + 6/6 + 7/7；Recall@5=1.000</td><td>混合召回、引用可打开、越权零泄漏、拒答</td></tr>
+            <tr><td>7</td><td class="mono">make test-e2e / test-feedback</td><td>11/11（两轮）+ 5/5</td><td>全流程 UI、反馈级联失效、bob 零泄漏</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">
+        注意：pre-baseline 的 Recall@5=1.000 只证明“链路与防退化”，不代表真实语义质量；
+        真实质量基线需要 Step 11 的专家评测集与真实模型凭据。文档中所有“通过”均以命令输出为准，
+        不把 mock 结果冒充真实效果。
+      </p>
+
+      <h2 data-kicker="Quick Start">快速上手：把它跑起来</h2>
+      <p>前置：Docker（给 OpenSearch 至少 2GB 内存）、Node ≥ 20、pnpm 9.15（corepack 自动提供）。</p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;terminal</span></div>
+        <pre><code><span class="c"># 1. 准备环境变量（本地默认值，生产必须换密钥）</span>
+cp .env.example .env
+
+<span class="c"># 2. 安装依赖（版本由 pnpm-lock.yaml 锁定）</span>
+pnpm install
+
+<span class="c"># 3. 拉起 8 个服务：PG / OpenSearch / RustFS / Keycloak / ClamAV / Worker / API / Web</span>
+make up
+
+<span class="c"># 4. 等待健康（首次拉镜像 + ClamAV 病毒库约 2–5 分钟）</span>
+make health
+
+<span class="c"># 5. 建表（重复执行会输出「无待执行迁移」）</span>
+make migrate
+
+<span class="c"># 6. 回归（会短暂停 api/worker，保证队列断言确定性）</span>
+make test</code></pre>
+      </div>
+
+      <h3>入口与测试账号</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>入口</th><th>地址</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>Web</td><td class="mono">http://localhost:3300</td><td>登录后进入文档 / 上传 / 问答 / 管理</td></tr>
+            <tr><td>API</td><td class="mono">http://localhost:8080</td><td><span class="mono">/healthz</span>、<span class="mono">/readyz</span>、<span class="mono">/openapi.json</span></td></tr>
+            <tr><td>OpenSearch</td><td class="mono">http://localhost:19200</td><td>本地关闭安全插件，仅开发</td></tr>
+            <tr><td>RustFS 控制台</td><td class="mono">http://localhost:9001</td><td><span class="mono">kb-rustfs / kb-local-dev-rustfs</span></td></tr>
+            <tr><td>Keycloak</td><td class="mono">http://localhost:8081</td><td>realm <span class="mono">kb-local</span>，admin 密码在 <span class="mono">.env</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid grid-4">
+        <div class="card"><div class="card-kicker">admin</div><p class="mono">admin-local-dev</p><p>tenant:a · kb-admin</p></div>
+        <div class="card"><div class="card-kicker">alice</div><p class="mono">alice-local-dev</p><p>tenant:a · finance</p></div>
+        <div class="card"><div class="card-kicker">bob</div><p class="mono">bob-local-dev</p><p>tenant:a · hr（用于越权对照）</p></div>
+        <div class="card"><div class="card-kicker">carol</div><p class="mono">carol-local-dev</p><p>tenant:a · finance + hr（deny 优先）</p></div>
+      </div>
+
+      <h2 data-kicker="Glossary">术语表：读文档前先对齐语言</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>术语</th><th>在这套系统里的确切含义</th><th>不是什么</th></tr></thead>
+          <tbody>
+            <tr><td><b>DocumentIR</b></td><td>解析与检索之间的稳定契约：块、页码、bbox、表格坐标、置信度、来源类型</td><td>不是某个解析器自己的输出格式</td></tr>
+            <tr><td><b>chunk</b></td><td>检索最小单元；child 负责召回，parent 负责完整语义</td><td>不是“把全文按 500 字硬切”</td></tr>
+            <tr><td><b>evidence_id</b></td><td>一次查询内分配给某条证据的 id；可打开、可复核、可失效</td><td>不是文档 id，也不是 chunk id</td></tr>
+            <tr><td><b>manifest</b></td><td><span class="mono">query_visibility_manifest</span>：当前可见版本、fallback、fencing token、阻断状态</td><td>不是 OpenSearch 别名；别名只做运维路由</td></tr>
+            <tr><td><b>fencing token</b></td><td>单调递增的栅栏令牌；迟到任务 token 过期即失败，不能复活旧内容</td><td>不是锁，也不是版本号</td></tr>
+            <tr><td><b>generation</b></td><td>索引代际：同一套 parser/chunker/embedder 配置构建出的物理索引</td><td>不是文档版本</td></tr>
+            <tr><td><b>PDP</b></td><td>确定性策略决策点：跨租户 → 租户停用 → 资源不存在 → deny → allow → 默认拒绝</td><td>不是模型打分</td></tr>
+            <tr><td><b>authz_generation</b></td><td>主体授权代际；组关系/ACL 变化后提升，使缓存键失效</td><td>不是 JWT 过期时间</td></tr>
+            <tr><td><b>RRF</b></td><td>Reciprocal Rank Fusion：用排名而非原始分融合多路召回</td><td>不是简单加权平均</td></tr>
+            <tr><td><b>fail closed</b></td><td>无法确认安全时选择拒绝/阻断</td><td>不是“报错后继续跑”</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Boundaries">已知边界：这份基线不承诺什么</h2>
+      <p>
+        文档越详细，越要诚实说明边界。以下内容<strong>不在 Step 0–7</strong> 内，
+        也不应该被本地演示效果掩盖：
+      </p>
+      <ul class="checklist">
+        <li class="no">真实企业 IdP、SCIM/目录同步、生产源系统 ACL 连接器——本地 Keycloak 只是可重复的测试替身。</li>
+        <li class="no">真实 ClamAV/DLP/视觉模型/企业模型网关的生产部署与容量验证——本地引擎真实，但不等于生产 SLA。</li>
+        <li class="no">300–800 条由业务专家签字的正式评测集——pre-baseline 只验证链路与防退化。</li>
+        <li class="no">异步高风险问答的人工审核工作流——本期只有解析质量复核与反馈待审队列。</li>
+        <li class="no">多活、跨区域容灾、等保/合规认证、渗透测试结论——属于生产就绪计划。</li>
+        <li class="warn">OpenSearch 本地关闭安全插件、Web 使用 password grant、会话密钥有开发默认值——生产必须替换。</li>
+        <li class="warn">生成与重排默认是确定性 mock；真实 provider 需要配置环境变量，缺失时 fail closed。</li>
+      </ul>
+
+      <div class="callout danger">
+        <div class="callout-title">不要把“本地验收通过”读成“生产就绪”</div>
+        <p>
+          这套系统的价值在于<strong>把正确的工程约束固化下来</strong>：权限在代码里、证据可定位、
+          删除可失效、索引可重建。生产化是在这些约束之上补外部依赖、容量、合规与运维，
+          而不是推翻它们。
+        </p>
+      </div>
+
+      <h2 data-kicker="Reading Paths">三条阅读路线</h2>
+      <div class="grid grid-3">
+        <div class="card accent">
+          <div class="card-kicker">路线 A · 20 分钟</div>
+          <h4>建立地图</h4>
+          <p>本页 → Step 1 全景 → Step 5 OpenSearch 深潜 → Step 6 查询链路。</p>
+          <p>适合产品/架构/面试前快速了解。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">路线 B · 半天</div>
+          <h4>按序通读</h4>
+          <p>Step 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7。每篇读“为什么 / 怎么做 / 验收”，深潜块按需展开。</p>
+          <p>适合新加入的后端/全栈工程师。</p>
+        </div>
+        <div class="card purple">
+          <div class="card-kicker">路线 C · 动手</div>
+          <h4>跑起来再读</h4>
+          <p>先按本页 Quick Start 跑通，再用 alice/bob 走一遍上传→问答→撤权，最后回读 Step 3/5/7 的踩坑段。</p>
+          <p>适合要立刻改代码的人。</p>
+        </div>
+      </div>
+
+      <div class="callout info">
+        <div class="callout-title">想要更轻的入门版本</div>
+        <p>
+          还有一篇面向非工程读者的科普图册
+          <a href="eli5-kb-pipeline.html">《一份文件的知识库之旅》</a>：
+          用“安检机、复印机、目录柜和嘴很严的律师”讲同一条链路。读完它再回来看本页，
+          会更容易把抽象名词对上具体动作。
+        </p>
+      </div>
+
+      <div class="quote">
+        好的知识库不是“答案像人”，而是“答案敢让人查”。每一个页码、每一个坐标、每一次 404，
+        都是这句话的注脚。
+        <footer>— 本仓库的设计立场</footer>
+      </div>
+
+      <div class="footer">
+        <p><b>文档基线：</b>设计文档 v2.0（2026-11-16 冻结）· 实施计划 v1.1 · ADR-0001~0004 · 代码截至 commit <span class="mono">97648a5</span>。</p>
+        <p><b>事实来源优先级：</b>真实命令输出 &gt; 提交记录 &gt; 产物存在 &gt; 文档声明。文档与代码冲突时，以代码与验收输出为准，并回读对应 Step 的「台账与限制」。</p>
+        <p><b>维护约定：</b>每完成一个 Step，新增一篇同编号文档，并在本页 Step 地图与镜像表中补链接；不把下一步的设计提前写成既成事实。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

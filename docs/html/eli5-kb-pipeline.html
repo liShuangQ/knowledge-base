@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ELI5 · 文档是怎么进知识库、又怎么被找回来的</title>
+<style>
+  :root{
+    --ink:#1c2430; --muted:#66718a; --bg:#f6f8fc; --card:#ffffff;
+    --blue:#2456c8; --blue-bg:#e8eefb; --green:#0f7a3d; --green-bg:#e6f5ec;
+    --orange:#b45309; --orange-bg:#fdf3df; --red:#b3261e; --red-bg:#fbeae9;
+    --purple:#6d28d9; --purple-bg:#f1e9fd; --line:#dde3ec;
+    --shadow:0 4px 20px rgba(16,24,40,.07);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.5}
+  .wrap{max-width:980px;margin:0 auto;padding:40px 22px 90px}
+
+  /* 封面 */
+  .hero{text-align:center;padding:46px 10px 30px}
+  .hero .big{font-size:clamp(30px,5vw,52px);font-weight:800;letter-spacing:.5px}
+  .hero .sub{font-size:clamp(15px,2.4vw,20px);color:var(--muted);margin-top:12px}
+  .hero .eq{margin:26px auto 0;display:inline-flex;align-items:center;gap:14px;background:var(--card);border:2px solid var(--line);border-radius:18px;padding:18px 26px;font-size:clamp(18px,3vw,26px);font-weight:700;box-shadow:var(--shadow)}
+  .hero .eq .arrow{color:var(--muted);font-weight:400}
+  .emoji{font-size:1.15em;vertical-align:-.12em}
+
+  /* 章节标题 */
+  .chapter{display:flex;align-items:center;gap:16px;margin:64px 0 8px}
+  .chapter .num{flex:0 0 auto;width:64px;height:64px;border-radius:20px;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:800;color:#fff}
+  .chapter h2{font-size:clamp(24px,3.6vw,34px)}
+  .chapter .note{width:100%;color:var(--muted);font-size:15px;margin:2px 0 26px 80px}
+  .c1 .num{background:linear-gradient(135deg,#2456c8,#4f7ce8)}
+  .c2 .num{background:linear-gradient(135deg,#0f7a3d,#28a35c)}
+
+  /* 步骤卡片 */
+  .step{display:flex;gap:20px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:22px;margin-bottom:18px;box-shadow:var(--shadow)}
+  .step .n{flex:0 0 auto;width:52px;height:52px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:26px;background:var(--blue-bg)}
+  .step h3{font-size:20px;margin-bottom:4px}
+  .step h3 .tag{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:2px 10px;margin-left:8px;vertical-align:2px}
+  .step p{color:var(--muted);font-size:15.5px}
+  .step .pic{flex:0 0 300px;max-width:44%;border-radius:14px;background:#fbfcfe;border:1px dashed var(--line);padding:14px;display:flex;flex-direction:column;justify-content:center}
+  .step .words{flex:1;min-width:0}
+  @media (max-width:760px){.step{flex-direction:column}.step .pic{max-width:100%;flex:none;width:auto}}
+
+  /* 通用小图元 */
+  .row{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;font-size:13.5px;font-weight:600}
+  .row + .row{margin-top:10px}
+  .box{border-radius:10px;padding:8px 12px;border:2px solid var(--line);background:#fff;text-align:center}
+  .box.blue{border-color:#b8caf3;background:var(--blue-bg)}
+  .box.green{border-color:#a9dfc0;background:var(--green-bg)}
+  .box.orange{border-color:#efd7a7;background:var(--orange-bg)}
+  .box.red{border-color:#ecc8c5;background:var(--red-bg)}
+  .box.purple{border-color:#d6c4f7;background:var(--purple-bg)}
+  .box.dark{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .arr{color:var(--muted);font-size:16px}
+  .tiny{font-size:12px;color:var(--muted);text-align:center;margin-top:10px}
+
+  .stack{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+  .stack .box{width:100%}
+
+  /* 拒绝通道 */
+  .reject{display:flex;gap:8px;align-items:center;justify-content:center;margin-top:10px;font-size:12.5px;color:var(--red);font-weight:700}
+
+  /* 权限红线 */
+  .guard{margin-top:56px;border:2px solid var(--red);border-radius:22px;padding:26px;background:#fff}
+  .guard h2{color:var(--red);font-size:clamp(20px,3vw,28px)}
+  .guard p{color:var(--muted);margin:8px 0 18px;font-size:15.5px}
+  .gates{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+  .gate{border:1.5px solid var(--line);border-radius:14px;padding:14px;font-size:13.5px}
+  .gate b{display:block;font-size:15px;margin-bottom:4px}
+  .gate .where{display:inline-block;margin-top:6px;font-size:11.5px;color:#fff;background:var(--muted);border-radius:999px;padding:1px 9px}
+
+  /* 深水区 */
+  .deep{margin-top:64px}
+  .deep .chapter .num{background:linear-gradient(135deg,#4338ca,#7c6cf0)}
+  .qa{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:24px;margin-bottom:18px;box-shadow:var(--shadow)}
+  .qa h3{font-size:19px;margin-bottom:12px;display:flex;gap:8px;align-items:baseline}
+  .qa h3 .q{font-size:12px;font-weight:700;color:#fff;background:var(--purple);border-radius:999px;padding:2px 10px;white-space:nowrap}
+  .qa p{color:var(--muted);font-size:15px;margin-bottom:10px}
+  .qa p b{color:var(--ink)}
+  .code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;overflow-x:auto;margin:10px 0;line-height:1.7}
+  .code .c{color:#7dd3fc}
+  .code .k{color:#fbbf24}
+  .table{width:100%;border-collapse:collapse;font-size:13.5px;margin:8px 0}
+  .table th,.table td{border:1px solid var(--line);padding:7px 10px;text-align:left}
+  .table th{background:#f0f3f9;font-weight:700}
+  .table td.mono,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+
+  .fin{margin-top:60px;text-align:center}
+  .fin .card{display:inline-block;background:var(--card);border:2px solid var(--line);border-radius:20px;padding:24px 34px;box-shadow:var(--shadow);font-size:16px}
+  .fin b{font-size:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===================== 封面 ===================== -->
+  <header class="hero">
+    <div class="big">一份文件的知识库之旅 <span class="emoji">🧭</span></div>
+    <div class="sub">像给图书管理员装上安检机、复印机、目录柜和一位嘴很严的律师</div>
+    <div class="eq">
+      <span class="emoji">📄</span> 文件
+      <span class="arrow">➜</span>
+      <span class="emoji">🛡️</span> 检查
+      <span class="emoji">✂️</span> 剪碎
+      <span class="emoji">🗂️</span> 归档
+      <span class="arrow">➜</span>
+      <span class="emoji">❓</span> 提问
+      <span class="emoji">🔍</span> 两路找
+      <span class="emoji">✅</span> 带原文引用回答
+    </div>
+  </header>
+
+  <!-- ===================== 第一章：录入 ===================== -->
+  <section class="c1">
+    <div class="chapter">
+      <div class="num">1</div>
+      <h2>录入：文件进门要过 6 关 <span class="emoji">🚪</span></h2>
+    </div>
+    <div class="note">从"上传"到"可以被搜到"，中间没有任何一步靠人自觉——每一关都是代码说了算。</div>
+
+    <div class="step">
+      <div class="n">📤</div>
+      <div class="words">
+        <h3>第 1 关 · 隔离区<span class="tag" style="background:var(--orange-bg);color:var(--orange)">先关小黑屋</span></h3>
+        <p>文件一上传，不许直接进门，先锁进<b>隔离区</b>（对象存储的隔离桶）。系统顺手记下它是谁传的、给谁看（默认只有上传者本人），并发一张"待安检"工单。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="emoji">📄</span><span class="arr">➜</span><span class="box orange">🚧 隔离区</span></div>
+        <div class="row"><span class="box">👤 上传者 = 自动获得"仅自己可见"钥匙</span></div>
+        <div class="tiny">状态：已上传 ➜ 隔离中</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🦠</div>
+      <div class="words">
+        <h3>第 2 关 · 病毒扫描<span class="tag" style="background:var(--red-bg);color:var(--red)">带毒 = 直接拒收</span></h3>
+        <p>真正的 ClamAV 引擎查毒。查出病毒 ➜ 文档被标记<b>拒收</b>，旅程终止；扫描服务挂了 ➜ 宁可停住不放进（fail closed，坏也坏在安全那一边）。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">🦠 ClamAV</span><span class="arr">➜</span><span class="box green">干净 ✓ 放行</span></div>
+        <div class="reject">✗ 检出威胁 → 拒收 &nbsp;|&nbsp; ✗ 扫描器不在线 → 停住，不放行</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🧩</div>
+      <div class="words">
+        <h3>第 3 关 · 解析成"标准积木"<span class="tag" style="background:var(--blue-bg);color:var(--blue)">DocumentIR</span></h3>
+        <p>Python 解析工人把 Word / PDF / 扫描件(OCR) / 表格 / 邮件……统一拆成<b>结构化块</b>：每块是标题还是段落、在第几页、在页面什么位置(坐标框)、属于哪个章节、把握有多大(置信度)。格式不同，积木相同。</p>
+      </div>
+      <div class="pic">
+        <div class="row">
+          <span class="box">📝 Word</span><span class="box">📕 PDF</span><span class="box">🖼️ 扫描件</span><span class="box">📧 邮件</span>
+        </div>
+        <div class="row"><span class="arr">➜</span><span class="box blue">同一种积木</span></div>
+        <div class="row"><span class="box">块 = 类型+章节+页码+坐标+置信度</span></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🕵️</div>
+      <div class="words">
+        <h3>第 4 关 · 质量门禁<span class="tag" style="background:var(--orange-bg);color:var(--orange)">看不清的交给人</span></h3>
+        <p>解析得好不好？平均置信度太低（比如模糊扫描件）不会假装看懂——文档被送进<b>人工复核队列</b>，管理员看过点头才放行；空文档直接判失败。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">📊 置信度打分</span></div>
+        <div class="row"><span class="box green">高 ➜ 放行</span><span class="box orange">低 ➜ 👨‍💼 人工复核</span></div>
+        <div class="tiny">绝不"解析为空也算成功"</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">✂️</div>
+      <div class="words">
+        <h3>第 5 关 · 聪明地剪碎<span class="tag" style="background:var(--green-bg);color:var(--green)">小块找 · 大块读</span></h3>
+        <p>不按字数傻切。按<b>章节结构</b>剪成两层：小碎片（≤600字，负责被搜到）+ 大碎片（整节 ≤1600字，负责读起来完整）。表格每 6 行一组、每组重复表头，所以搜"某一行"也能命中整张表。每片都带着页码、章节路径当"回程地址"。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box blue">第一章</span><span class="arr">➜</span>
+          <span class="stack" style="flex:0 0 150px">
+            <span class="box green">小块1（可搜）</span>
+            <span class="box green">小块2（可搜）</span>
+            <span class="box green">小块3（可搜）</span>
+          </span>
+        </div>
+        <div class="row"><span class="box dark">📦 大块 = 整节（给上下文）</span></div>
+        <div class="row"><span class="box orange">🏷️ 标题也单独成块 = 章节锚点（所以会有一句话的 chunk）</span></div>
+        <div class="tiny">同一份文件，每次剪法完全一样（可对账、可重放）；短段落不拆不并，语义边界优先</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🗂️</div>
+      <div class="words">
+        <h3>第 6 关 · 登记入柜 + 揭牌<span class="tag" style="background:var(--blue-bg);color:var(--blue)">发布</span></h3>
+        <p>每片内容算出<b>语义向量</b>（数字指纹），连同原文一起写进搜索引擎。写进去的是一份"四合一"档案：原文（字面队用）+ 向量（语义队用）+ 权限字段（过滤用）+ 定位信息（引用用）。最后还有一道"开业揭牌"：只有这张借阅卡（ACL）上至少写了一个"谁可以看"，索引才真正把文档<b>发布</b>给搜索。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">🔢 向量</span><span class="box">📝 原文</span><span class="arr">➜</span><span class="box blue">🔍 搜索引擎</span></div>
+        <div class="row"><span class="box">🔑 借阅卡 ACL</span><span class="arr">➜</span><span class="box green">🎉 已发布</span></div>
+        <div class="row"><span class="arr">写入后 ➜</span><span class="box">📁 索引文件落盘（重启不丢）</span><span class="arr">➜</span><span class="box">🏷️ 挂到读别名 kb-chunks-read</span></div>
+        <div class="reject">没有 allow 规则 → 停在"质检通过"，不发布</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 第二章：召回 ===================== -->
+  <section class="c2">
+    <div class="chapter">
+      <div class="num">2</div>
+      <h2>召回：提问之后发生的事 <span class="emoji">❓</span></h2>
+    </div>
+    <div class="note">8 步流水线，一步都不能跳——特别是权限那几步，模型说了不算，代码说了算。</div>
+
+    <div class="step">
+      <div class="n">🎫</div>
+      <div class="words">
+        <h3>第 1 步 · 你是谁？<span class="tag" style="background:var(--purple-bg);color:var(--purple)">身份先行</span></h3>
+        <p>登录后你拿到一张加密工牌。每次提问，服务器先验证工牌，查出你的<b>租户、部门、角色</b>，再换算出一张"可看文档清单"（借阅卡钥匙串）。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">🪪 工牌 Token</span><span class="arr">➜</span><span class="box purple">🔑 钥匙串：可见哪些文档</span></div>
+        <div class="tiny">钥匙串在搜索开始前就准备好了</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🔍</div>
+      <div class="words">
+        <h3>第 2 步 · 两队人马同时找<span class="tag" style="background:var(--green-bg);color:var(--green)">双路召回</span></h3>
+        <p><b>字面队</b>（BM25 中文分词）：像查目录卡片，逐字逐词匹配，"KB-2026-E2E7"这种编号一击必中。<b>语义队</b>（向量）：把问题也变成数字指纹，找"意思接近"的碎片，换个说法也能找到。</p>
+        <p style="font-size:13.5px;margin-top:8px"><b>引擎内幕：</b>字面队是"词典 ➜ 倒排表 ➜ 打分"——smartcn 分词后直接查内存里的词表，命中词表后面挂着"哪些碎片含这个词"的清单；语义队是"问题先算 1 次向量 ➜ 在 HNSW 图上贪心漫步"——从入口点跳邻居、每步留最好的 K 个，几步就逼近最相似的碎片（不用和全部向量逐个比对，这就是 ANN 近似检索）。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">🔤 字面队 BM25</span><span class="arr">+</span><span class="box">🧠 语义队 向量</span></div>
+        <div class="row"><span class="box">📖 查词典→清单→打分</span><span class="box">🗺️ 向量→图上漫步→TopK</span></div>
+        <div class="row"><span class="box">❓ 问题实时向量化 = 仅 1 次</span></div>
+        <div class="tiny">关键：两队出发前就带上钥匙串——看不见的根本不进结果，不是找到再筛！</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🔀</div>
+      <div class="words">
+        <h3>第 3 步 · 合并名次<span class="tag" style="background:var(--blue-bg);color:var(--blue)">RRF 融合</span></h3>
+        <p>两队各交一份排行榜，用 RRF 规则合并：两队都点名的碎片（既字面像又意思近）排最前，只被一队点名的靠后。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box blue">榜A</span><span class="box blue">榜B</span><span class="arr">➜</span><span class="box green">🏆 合并榜</span></div>
+        <div class="row"><span class="box">双命中 ⭐⭐</span><span class="box">单命中 ⭐</span></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">⚖️</div>
+      <div class="words">
+        <h3>第 4 步 · 重排队<span class="tag" style="background:var(--orange-bg);color:var(--orange)">精排</span></h3>
+        <p>一个"精排员"逐个细看候选碎片和问题的匹配度，重新排序。精排员请假了就换一位数学公式替补，结果照出，只是会在小字里注明"降级"。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">候选 20 个</span><span class="arr">➜</span><span class="box orange">⚖️ 精排</span><span class="arr">➜</span><span class="box">Top 少数</span></div>
+        <div class="tiny">精排只换顺序，绝不偷偷加新候选</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">🛂</div>
+      <div class="words">
+        <h3>第 5 步 · 双重复核<span class="tag" style="background:var(--red-bg);color:var(--red)">版本 + 权限</span></h3>
+        <p>候选进答案前查两件事：①<b>版本终审</b>——这碎片来自的版本是不是当前有效版（旧版撤了、文档删了，一律出局）；②<b>权限复核</b>——按你本人的钥匙串再验一遍，deny 一票否决。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">候选碎片</span><span class="arr">➜</span><span class="box red">🛂 版本有效？</span><span class="box red">🛂 有权看？</span></div>
+        <div class="reject">任一 No → 静默剔除（不告诉你"有这东西但你不能看"）</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">📦</div>
+      <div class="words">
+        <h3>第 6 步 · 打包证据<span class="tag" style="background:var(--green-bg);color:var(--green)">证据包</span></h3>
+        <p>幸存的小碎片升级成"证据卡"：补上所在大块的上下文、标好<b>出处</b>（哪份文档、哪个版本、第几页、页面坐标、哪些块）。重复的合并，超预算的裁掉，新旧版本打架的标"冲突"。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">📄 出处</span><span class="box">🔖 版本</span><span class="box">📍 页码</span><span class="box">✏️ 原文</span></div>
+        <div class="row"><span class="arr">➜</span><span class="box green">📦 证据包</span></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">✍️</div>
+      <div class="words">
+        <h3>第 7 步 · 起草答案<span class="tag" style="background:var(--blue-bg);color:var(--blue)">只准用证据说话</span></h3>
+        <p>语言模型拿到<b>只有证据包</b>（没过安检的内容到不了它桌上），起草若干条"声明"。每条声明必须挂引用编号。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box green">📦 证据包</span><span class="arr">➜</span><span class="box blue">✍️ 起草</span><span class="arr">➜</span><span class="box">声明+引用[1][2]</span></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">✅</div>
+      <div class="words">
+        <h3>第 8 步 · 引用查账<span class="tag" style="background:var(--red-bg);color:var(--red)">查不出证据就删</span></h3>
+        <p>最后是审计员（纯代码，不是模型）：每条声明的引用编号<b>必须真实存在</b>，声明里出现的<b>数字、编号必须被证据原文覆盖</b>。查不过 ➜ 整条删除，缺口如实写进"不足"。一条证据都没有 ➜ 直接拒答："未找到满足权限与时效的证据"，绝不编。</p>
+      </div>
+      <div class="pic">
+        <div class="row"><span class="box">声明</span><span class="arr">➜</span><span class="box red">🔍 编号存在？数字有据？</span></div>
+        <div class="row"><span class="box green">✓ 保留</span><span class="box">✗ 删除并公示缺口</span></div>
+        <div class="reject">无证据 = 拒答（不装懂）</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 深水区 ===================== -->
+  <section class="deep">
+    <div class="chapter">
+      <div class="num">🔬</div>
+      <h2>深水区：你追问的细节</h2>
+    </div>
+    <div class="note">全部来自真实代码（embedding.ts / search.ts / evidence.ts / feedbackService.ts），不是概念图。</div>
+
+    <!-- Q1 向量化 -->
+    <div class="qa">
+      <h3><span class="q">追问 1</span>没配向量模型时，向量化是怎么做的？</h3>
+      <p><b>不用任何外部框架，是仓库里 60 行自研代码</b>（<span class="mono">DeterministicMockEmbedder</span>，名字叫 <span class="mono">deterministic-mock-v1</span>，256 维）。它不是"假装有模型"，而是一个<b>确定性的词重叠编码器</b>：</p>
+      <div class="code">
+① 分词：英文/数字按整词；中文按 <span class="k">单字 + 相邻两字组合</span>（解决中文没空格）<br>
+② 每个 token 算一次 <span class="k">sha256</span> 哈希<br>
+③ 哈希的字节决定四件事：<span class="c">h[0..1]</span>→落在 256 维中的哪一维；<span class="c">h[2]</span>→正号还是负号；<span class="c">h[3]</span>→加权多少（1~2 倍）<br>
+④ 同一维上累加，最后整体缩放成<b>长度为 1 的单位向量</b>（L2 归一化）<br>
+⑤ 保证：<b>同一句话永远得到同一个向量</b>；不同词近似随机散开
+      </div>
+      <div class="row">
+        <span class="box">"报销" 的 hash → 第 137 维 +1.5</span>
+        <span class="box">"报销单" 的 hash → 第 42 维 −1.2</span>
+      </div>
+      <p style="margin-top:10px"><b>它懂语义吗？</b>不懂——"差旅"和"出差"在它眼里不相似，但<b>字面有重叠的文本向量就会接近</b>，本地开发和 CI 够用且零依赖。配好 <span class="mono">EMBEDDING_PROVIDER=openai</span> + 四项环境变量（MODEL / DIM / BASE_URL / API_KEY），<b>不改一行代码</b>就切到真实模型（OpenAI 兼容 <span class="mono">/v1/embeddings</span>，64 条/批，失败 fail closed 让任务重试）。注意：换向量模型=换了指纹体系，要走全量索引重建。</p>
+      <p style="margin-top:8px"><b>维度有要求吗？有，三条：</b>① 必须是正整数（非法直接启动失败）；② 必须与模型真实输出一致——维度写进索引 mapping，不符 OS 拒绝写入（错误会暴露，不会静默截断）；③ provider+model+dimension 共同构成<b>索引代际指纹</b>：换了就必须蓝绿重建新代际，新向量绝不与旧空间混查。参考值：mock=256、text-embedding-3-small=1536、bge-m3=1024。</p>
+    </div>
+
+    <!-- Q2 存哪里 -->
+    <div class="qa">
+      <h3><span class="q">追问 2</span>向量存在哪里？</h3>
+      <p><b>就存在 OpenSearch 的 chunk 文档里，没有单独的向量库。</b>每个 chunk 入库时是一份文档：原文文本字段（BM25 用，smartcn 中文分词）+ 向量字段（kNN 用）+ 权限/版本过滤字段——三者同进同出，永远一致。</p>
+      <div class="code">
+kb-chunks-* 索引里的一份 chunk 文档：<br>
+&nbsp;&nbsp;text: <span class="c">"报销单编号 KB-2026-E2E7 需在 12 个工作日内提交…"</span>  <span class="k">← BM25 字面队用</span><br>
+&nbsp;&nbsp;embedding: [0.031, −0.117, 0.002, …]  <span class="k">← kNN 语义队用，256 维，l2 空间</span><br>
+&nbsp;&nbsp;acl_tokens / tenant_id / state / effective_to…  <span class="k">← 权限闸门用（前置过滤）</span>
+      </div>
+      <p>细节：OpenSearch 2.17 的 kNN 不支持 cosine 空间，所以向量先做 L2 归一化再用 <span class="mono">l2</span>——对单位向量而言两种排序完全等价（已知兼容性处理，非降级）。</p>
+    </div>
+
+    <!-- Q3 OpenSearch 运行机制 -->
+    <div class="qa">
+      <h3><span class="q">追问 3</span>OpenSearch 内部是怎么运行的？向量不持久化吗？</h3>
+      <p><b>向量是持久化的。</b>一句话记住：<b>磁盘上持久，内存中服务。</b>写入的向量（连同 HNSW 图）都落成不可变的"段"文件，存在 Docker named volume（<span class="mono">os_data</span>）里——重启不丢、<b>绝不重新计算 embedding</b>；查询时才把向量和图加载进 JVM 堆外内存做检索（ANN 索引的性能要求）。每次查询唯一实时计算的向量，只有<b>问题本身那 1 次</b>。</p>
+      <p><b>一次写入的完整旅程：</b></p>
+      <div class="code">
+bulk 写入 <span class="arr">➜</span> ① 内存缓冲区 + translog（防宕机的预写日志）<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="arr">➜</span> ② <span class="k">refresh</span>：缓冲区生成"段"（segment，不可变文件）→ 从此可被搜到<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="arr">➜</span> ③ 段落盘；小段后台合并成大段（减少碎片）<br>
+<span class="c">// 近实时（NRT）：写完 ≠ 立刻搜得到，要等 refresh——</span><br>
+<span class="c">// 所以本项目每次 bulk 后都显式调用一次 refresh（代码里有注释的已知坑）</span>
+      </div>
+      <p><b>一个"段"文件里装了四样东西</b>（对应 chunk 文档的四种字段）：</p>
+      <table class="table">
+        <tr><th>文件内容</th><th>给谁用</th><th>形态</th></tr>
+        <tr><td>倒排词典 + 倒排表</td><td>字面队 BM25</td><td class="mono">词 → 含它的碎片清单</td></tr>
+        <tr><td>HNSW 图</td><td>语义队 kNN</td><td class="mono">向量间的"邻居地图"（持久化文件）</td></tr>
+        <tr><td>列式存档（doc_values）</td><td>权限/租户/状态过滤</td><td class="mono">按列快速圈定候选集</td></tr>
+        <tr><td>_source 原文 JSON</td><td>证据卡回显原文</td><td class="mono">整份 chunk 文档原样保存</td></tr>
+      </table>
+      <p><b>内存账（为什么维度不能随便选大）：</b>查询时每个向量驻留 ≈ 4字节 × 维度 × 1.1。256 维 mock ≈ 1.2KB/碎片，4096 维 ≈ 18KB/碎片——本机 compose 只给了 OpenSearch 512MB 堆，试点语料没问题，几十万碎片 × 高维就要加内存。</p>
+      <p><b>代际与别名（蓝绿切换的物理真相）：</b>每次管线变更（换模型/换维度/升级切块器）不是原地改索引，而是<b>新建一个物理索引</b>（<span class="mono">kb-chunks-gen-指纹-序号</span>，试点单节点 1 分片 0 副本）全量灌数据，灌完把读写别名（<span class="mono">kb-chunks-read / -write</span>）原子地指过去，旧索引退役——查询方永远只认别名，切换瞬间无感知、无空窗。对账脚本还会校验"别名只指向 active 索引"。</p>
+    </div>
+
+    <!-- Q3 反馈 -->
+    <div class="qa">
+      <h3><span class="q">追问 4</span>"这次回答对您有帮助吗"会影响结果吗？</h3>
+      <p><b>不会，一个字都不会。</b>点"有帮助/没帮助/答案过时"只是往<b>待审核队列</b>里存一条记录（查询 id、答案哈希、证据 id 列表、类型、≤64 字的脱敏问题摘要）。它<b>不参与排序、不过滤结果、不改任何检索行为</b>。</p>
+      <div class="row">
+        <span class="box purple">👍 反馈</span><span class="arr">➜</span>
+        <span class="box">📋 待审核队列（只有 admin 看得见）</span>
+        <span class="arr">⤻</span>
+        <span class="box orange">将来：人工审核后才可能进评测集</span>
+      </div>
+      <div class="reject">✗ 不进排序器 &nbsp;✗ 不进 prompt &nbsp;✗ 证据失效后连摘要都不回显</div>
+      <p style="margin-top:10px">设计原则（设计文档 §13）："点赞点踩用于发现问题，不能直接当作无噪声金标准"——反馈的价值在 Step 11 评测，不在实时检索。</p>
+    </div>
+
+    <!-- Q4 参数 -->
+    <div class="qa">
+      <h3><span class="q">追问 5</span>Top-K 之类的参数现在是怎么设的？</h3>
+      <table class="table">
+        <tr><th>环节</th><th>当前值</th><th>含义</th></tr>
+        <tr><td>字面队召回（BM25）</td><td class="mono">size = 50</td><td>每个查询最多取 50 个碎片</td></tr>
+        <tr><td>语义队召回（kNN）</td><td class="mono">k = 50</td><td>同上，两路各 50</td></tr>
+        <tr><td>RRF 融合常数</td><td class="mono">k = 60</td><td>业界标准值，见下卡</td></tr>
+        <tr><td>证据包上限</td><td class="mono">maxItems = 12</td><td>最多 12 张证据卡</td></tr>
+        <tr><td>证据包字符预算</td><td class="mono">12,000 字</td><td>超出按序裁剪（pruned 计数会在页面小字显示）</td></tr>
+        <tr><td>多样性</td><td class="mono">单文档上限 + 同父块去重 + 内容哈希去重</td><td>避免一个文档刷屏、重复内容</td></tr>
+        <tr><td>精排</td><td class="mono">不截断，只重排</td><td>换顺序绝不加候选</td></tr>
+      </table>
+      <p>这些是代码里的缺省常量（<span class="mono">hybridSearch recallK / DEFAULT_EVIDENCE_OPTIONS</span>），调整它们=调整检索策略，要走评测门禁验证不劣化，不随手改。</p>
+    </div>
+
+    <!-- Q5 RRF -->
+    <div class="qa">
+      <h3><span class="q">追问 6</span>RRF 到底怎么算？</h3>
+      <p>公式只有一行：<b>总分 = 每路 1 ÷ (60 + 该路名次)</b>，多路命中就相加。名次从 1 开始，越靠前分越高，但差距被 60 压平——所以<b>两路都点名的"共识选手"总能赢过单路冠军</b>。</p>
+      <div class="code">
+碎片 P：字面队第 1 + 语义队第 1 → 1/61 + 1/61 ≈ <span class="k">0.0328</span>  🏆<br>
+碎片 Q：字面队第 1，语义队没找到 → 1/61 ≈ 0.0164<br>
+碎片 R：两路都是第 10 名 → 1/70 + 1/70 ≈ 0.0286<br>
+碎片 S：语义队第 1，字面队第 40 → 1/61 + 1/100 ≈ 0.0264<br>
+<span class="c">// 同分时按 chunk_id 字典序排 —— 完全确定性，同输入必同输出</span>
+      </div>
+      <p>为什么不用两路的原始分数直接加？因为 BM25 分数和向量距离<b>量纲完全不同</b>，直接加会被一路独大；RRF 只用"名次"，天然免调参、对异常分数鲁棒——这也是它被选作融合基线的原因。</p>
+    </div>
+
+    <!-- Q6 单句 chunk -->
+    <div class="qa">
+      <h3><span class="q">追问 7</span>为什么有的 chunk 只有一句话？</h3>
+      <p><b>正常，且是刻意设计。</b>三类小块：① <b>标题自成一块</b>（章节锚点：搜"住宿标准"直接命中章节，证据卡用它显示章节路径）；② <b>短段落整段一块</b>（一句话 ≤600 字就一整块，不拆也不和邻居硬拼——语义边界优先，宁短勿碎）；③ 表格行组。小 chunk 负责"被精准搜到"，它命中后<b>证据包会自动带上所在的整节父块</b>当上下文——你看到的引用从来不是孤零零一句话。</p>
+      <div class="row">
+        <span class="box orange">🏷️ "## 住宿标准"（标题块）</span>
+        <span class="box orange">💬 一句话段落</span>
+        <span class="arr">➜ 命中后</span>
+        <span class="box green">📦 带出整节上下文</span>
+      </div>
+      <div class="reject">真正的问题信号是：一句话被拆成两半 / 无意义粘连 —— 本切块器只在超 600 字时才按句读切，不会发生</div>
+    </div>
+  </section>
+
+  <!-- ===================== 权限红线 ===================== -->
+  <section class="guard">
+    <h2>🧵 一条红线贯穿全程：权限</h2>
+    <p>文件从进门到变成答案，权限被独立检查了 <b>5 次</b>。任何一关失败，内容都不会出现在结果、引用、日志或缓存里——因为根本进不了流水线。</p>
+    <div class="gates">
+      <div class="gate"><b>① 上传时</b>没有借阅卡 → 不发布<span class="where">录入·第6关</span></div>
+      <div class="gate"><b>② 搜索时</b>钥匙串内嵌进两路检索，看不见的搜不到<span class="where">召回·第2步</span></div>
+      <div class="gate"><b>③ 入上下文前</b>版本+权限双审<span class="where">召回·第5步</span></div>
+      <div class="gate"><b>④ 打开证据时</b>旧引用当场复验，失效即 404<span class="where">证据卡</span></div>
+      <div class="gate"><b>⑤ 撤权/删除后</b>栅栏落下，答案、引用、反馈级联失效<span class="where">随时</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== 结尾 ===================== -->
+  <div class="fin">
+    <div class="card">
+      <b>一句话总结</b><br>
+      录入 = <span class="emoji">🛡️</span>安检 ➜ <span class="emoji">🧩</span>拆积木 ➜ <span class="emoji">✂️</span>按结构剪碎 ➜ <span class="emoji">🗂️</span>带钥匙入柜<br>
+      召回 = <span class="emoji">🔍</span>两路找 ➜ <span class="emoji">🛂</span>五道权限闸 ➜ <span class="emoji">✍️</span>只准引用证据 ➜ <span class="emoji">✅</span>查账后才回答
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
