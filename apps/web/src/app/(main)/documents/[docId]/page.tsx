@@ -1,0 +1,220 @@
+/**
+ * 文档详情：manifest 可见性状态 + 版本全状态机可视化（uploaded→…→published，
+ * 分叉/终态以徽标呈现）+ 扫描/解析质量信息。非终态版本自动轮询刷新。
+ * 404 = 不存在或无权访问（API 侧 PDP，deny 与缺失同形）。
+ */
+import { ApiError, apiJson } from "@/lib/api";
+import { requireSession } from "@/lib/auth";
+import {
+  AUTHORITY_LABELS,
+  SCAN_VERDICT_LABELS,
+  STATUS_MAIN_PATH,
+  statusLabel,
+} from "@/lib/constants";
+import { formatBytes, formatTime } from "@/lib/format";
+import type { DocumentDetail, VersionView } from "@/lib/types";
+import { AutoRefresh } from "@/components/AutoRefresh";
+import { ApiErrorState, NotFound, StatusBadge } from "@/components/ui";
+
+export const dynamic = "force-dynamic";
+
+const STABLE_STATUSES = new Set([
+  "published",
+  "rejected",
+  "superseded",
+  "tombstoned",
+]);
+
+function StateFlow({ status }: { status: string }) {
+  const idx = STATUS_MAIN_PATH.indexOf(
+    status as (typeof STATUS_MAIN_PATH)[number],
+  );
+  return (
+    <div className="stateflow" aria-label="版本状态机">
+      {STATUS_MAIN_PATH.map((s, i) => (
+        <span
+          key={s}
+          style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+        >
+          {i > 0 ? <span className="arrow">→</span> : null}
+          <span
+            className={`step${
+              idx >= 0 && i < idx ? " done" : i === idx ? " current" : ""
+            }`}
+          >
+            {statusLabel(s)}
+          </span>
+        </span>
+      ))}
+      {idx < 0 ? (
+        <span
+          className={`badge ${status === "quality_review" ? "warn" : "danger"}`}
+        >
+          当前处于分叉状态：{statusLabel(status)}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function VersionCard({
+  version,
+  isCurrent,
+  isFallback,
+}: {
+  version: VersionView;
+  isCurrent: boolean;
+  isFallback: boolean;
+}) {
+  return (
+    <div className={`version-card${isCurrent ? " current" : ""}`}>
+      <div className="version-head">
+        <span className="version-id">{version.version_id}</span>
+        <StatusBadge status={version.status} />
+        {isCurrent ? <span className="badge ok">当前可见版本</span> : null}
+        {isFallback ? <span className="badge info">回退版本</span> : null}
+        {version.terminal ? <span className="badge muted">终态</span> : null}
+        {version.supersedes_version_id ? (
+          <span className="badge muted">
+            取代 {version.supersedes_version_id}
+          </span>
+        ) : null}
+      </div>
+      <StateFlow status={version.status} />
+      <div className="kv">
+        <span>
+          <span className="k">文件名：</span>
+          {version.original_filename ?? "—"}
+        </span>
+        <span>
+          <span className="k">大小：</span>
+          {formatBytes(version.size_bytes)}
+        </span>
+        <span>
+          <span className="k">上传人：</span>
+          {version.uploaded_by ?? "—"}
+        </span>
+        <span>
+          <span className="k">入库时间：</span>
+          {formatTime(version.recorded_at)}
+        </span>
+        <span>
+          <span className="k">病毒扫描：</span>
+          {SCAN_VERDICT_LABELS[version.scan_verdict] ?? version.scan_verdict}
+          {version.scan_engine ? `（${version.scan_engine}）` : ""}
+        </span>
+        <span>
+          <span className="k">解析器：</span>
+          {version.parser_name
+            ? `${version.parser_name} ${version.parser_version ?? ""}`
+            : "—"}
+        </span>
+        <span>
+          <span className="k">生效窗口：</span>
+          {formatTime(version.effective_from)} ~{" "}
+          {formatTime(version.effective_to)}
+        </span>
+        <span>
+          <span className="k">内容哈希：</span>
+          <span className="mono">{version.content_hash}</span>
+        </span>
+      </div>
+      {version.parse_error ? (
+        <div className="alert danger" style={{ marginTop: 10 }}>
+          解析失败：{version.parse_error}
+        </div>
+      ) : null}
+      {version.retired_at ? (
+        <div className="alert warn" style={{ marginTop: 10 }}>
+          已于 {formatTime(version.retired_at)} 撤版
+        </div>
+      ) : null}
+      {version.allowed_transitions.length > 0 ? (
+        <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+          允许的下一步状态：
+          {version.allowed_transitions.map((t) => statusLabel(t)).join(" / ")}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default async function DocumentDetailPage({
+  params,
+}: {
+  params: Promise<{ docId: string }>;
+}) {
+  const session = await requireSession();
+  const { docId: rawId } = await params;
+  // App Router params 为未解码原文（doc%3Axxx）；解码一次供展示与 API 调用
+  let docId = rawId;
+  try {
+    docId = decodeURIComponent(rawId);
+  } catch {
+    docId = rawId;
+  }
+  try {
+    const doc = await apiJson<DocumentDetail>(
+      `/documents/${encodeURIComponent(docId)}`,
+      { token: session.access_token },
+    );
+    const stillMoving = doc.versions.some(
+      (v) => !STABLE_STATUSES.has(v.status),
+    );
+    return (
+      <div>
+        <AutoRefresh enabled={stillMoving} />
+        <h1 className="page-title mono">{doc.doc_id}</h1>
+        <p className="page-sub">
+          业务域 {doc.domain ?? "—"} · 权威级别{" "}
+          {AUTHORITY_LABELS[doc.authority_level] ?? doc.authority_level} · 来源{" "}
+          {doc.source_type} · 创建 {formatTime(doc.created_at)}
+        </p>
+
+        {doc.manifest.blocked ? (
+          <div className="alert danger">
+            文档已阻断/删除：{doc.manifest.block_reason ?? "不可见"}（fencing
+            token {doc.manifest.fencing_token}）
+          </div>
+        ) : (
+          <div className="alert ok">
+            可见性正常：当前版本 {doc.manifest.current_version_id ?? "—"}
+            {doc.manifest.fallback_version_id
+              ? ` · 回退版本 ${doc.manifest.fallback_version_id}`
+              : ""}
+            {stillMoving ? " · 状态流转中，页面自动刷新" : ""}
+          </div>
+        )}
+
+        <div className="card">
+          <h2 className="card-title">
+            版本（{doc.versions.length}）
+            <span className="hint">
+              状态机：上传 → 隔离 → 扫描 → 解析 → 质检 → 索引 → 发布
+            </span>
+          </h2>
+          {doc.versions.length === 0 ? (
+            <p className="muted">暂无版本。</p>
+          ) : (
+            doc.versions.map((v) => (
+              <VersionCard
+                key={v.version_id}
+                version={v}
+                isCurrent={v.version_id === doc.manifest.current_version_id}
+                isFallback={v.version_id === doc.manifest.fallback_version_id}
+              />
+            ))
+          )}
+        </div>
+      </div>
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return <NotFound what="文档" />;
+    }
+    if (err instanceof ApiError) {
+      return <ApiErrorState code={String(err.status)} message={err.message} />;
+    }
+    return <ApiErrorState code="network" message="无法连接 API 服务" />;
+  }
+}

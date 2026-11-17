@@ -226,7 +226,34 @@ services:
       test:
         [
           "CMD-SHELL",
-          "wget -qO- http://localhost:8080/healthz >/dev/null 2>&1 || exit 1",
+          "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
+
+  # Step 7：Next.js Web（BFF）——浏览器只与本服务通信，token 保持在服务端会话。
+  # Keycloak token 端点走容器网内地址；API 走 http://api:8080。
+  web:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    environment:
+      WEB_PORT: "3000"
+      API_BASE_URL: http://api:8080
+      KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/kb-local/protocol/openid-connect/token
+      WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:-kb-local-dev-web-session-secret}
+    ports:
+      - "${WEB_PORT:-3300}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:3000/healthz >/dev/null 2>&1 || exit 1",
         ]
       interval: 5s
       timeout: 3s

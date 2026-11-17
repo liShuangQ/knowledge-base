@@ -31,9 +31,13 @@ Python 解析 Worker、Next.js Web；PostgreSQL（元数据/outbox 队列）、O
 
 ## 开发状态
 
-当前为 **Step 1（基础设施、数据库迁移与 API 骨架）**：一条命令启动 PostgreSQL、OpenSearch（含中文分析器）、
-RustFS 对象存储（ADR-0002）与 API；首批 7 张元数据表有幂等迁移管理；API 提供 `/healthz`、`/readyz`、
-`/openapi.json` 与统一错误结构。Keycloak、上传、检索自 Step 2 起逐步提供。
+当前为 **Step 7（完整可用 Web UI 与管理页，ADR-0003）**：一条命令启动 PostgreSQL、OpenSearch（含中文
+分析器）、RustFS 对象存储（ADR-0002）、Keycloak（测试 IdP）、ClamAV、解析 Worker、API 与 Next.js Web。
+链路已覆盖：上传隔离扫描 → 混合解析（DocumentIR）→ 质量门禁 → 切块/索引代际/可见性发布 →
+混合检索/重排 → 带引用的可信问答 → Web 操作（登录/上传/问答/证据/管理/反馈）。
+
+Web 入口：`make up` 后访问 <http://localhost:3300>（本地测试账号见登录页提示，密码为
+`用户名-local-dev`）。安全加固、LLM Wiki、Agent 与评测门禁自 Step 8 起逐步提供。
 
 快速开始见 [`docs/runbooks/local-development.md`](docs/runbooks/local-development.md)：
 

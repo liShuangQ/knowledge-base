@@ -70,11 +70,15 @@ export const documentsRoutes: FastifyPluginAsync<
   const limits = opts.limits ?? uploadLimitsFromEnv();
   const deps = { pool, objectStore, limits };
 
-  /** PDP 逐文档裁决（deny 一律 404 化，不泄露存在性） */
+  /** PDP 逐文档裁决（deny 一律 404 化，不泄露存在性）。
+   *  kb-admin 豁免：与列表级豁免一致（Step 3 起 admin 全量可见本租户文档元数据，
+   *  用于治理操作：无 ACL 的新文档也要能被管理；跨租户由租户作用域查询天然 404）。
+   *  原文/证据等内容出口（检索、/query、evidence）不在此列，仍逐条 PDP。 */
   const requireDocVisible = async (
     principal: PrincipalContext,
     docId: string,
   ): Promise<void> => {
+    if (principal.roles.includes("kb-admin")) return;
     const facts = await store.resourceFacts(principal.tenant_id, docId);
     const d = decide(
       principal,

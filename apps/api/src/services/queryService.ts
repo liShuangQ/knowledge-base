@@ -8,7 +8,7 @@
  * evidence_id 必须在本次证据包内、数值/编号必须被证据覆盖，否则删 claim。
  * 日志只记 id/计数/模式（硬规则 8：问题、证据、答案原文不落日志）。
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { PgPolicyStore, PrincipalContext } from "@kb/policy";
 import { decide, type PdpDecision } from "@kb/policy";
@@ -59,6 +59,8 @@ export interface QueryResponse {
     "no_evidence" | "unanswerable" | "generation_unavailable" | null;
   /** 用户可见正文：仅由已验证 claims/缺口/冲突渲染（设计 §7.5） */
   answer: string | null;
+  /** sha256(answer ?? "")——不含原文；POST /feedback 用它做服务端一致性校验（Step 7） */
+  answer_hash: string;
   claims: VerifiedClaim[];
   gaps: string[];
   conflicts: { description: string; evidence_ids: string[] }[];
@@ -81,6 +83,13 @@ export interface QueryResponse {
 
 /** evidence 摘录入库上限（引用面板足够；过长截断不改变语义边界时按句截） */
 const EXCERPT_MAX_CHARS = 2000;
+
+/** 反馈一致性锚点：sha256(answer ?? "")（拒答时为空串哈希；不泄露内容） */
+export function hashAnswer(answer: string | null): string {
+  return createHash("sha256")
+    .update(answer ?? "")
+    .digest("hex");
+}
 
 export async function runQuery(
   deps: QueryServiceDeps,
@@ -163,6 +172,7 @@ export async function runQuery(
       mode: "refusal",
       refusal_reason: "no_evidence",
       answer: null,
+      answer_hash: hashAnswer(null),
       claims: [],
       gaps: ["未找到满足当前权限与时效约束的证据，无法回答。"],
       conflicts: [],
@@ -193,6 +203,7 @@ export async function runQuery(
       mode: "refusal",
       refusal_reason: "generation_unavailable",
       answer: null,
+      answer_hash: hashAnswer(null),
       claims: [],
       gaps: ["生成服务不可用（fail closed），本次不返回答案。"],
       conflicts: [],
@@ -285,6 +296,7 @@ export async function runQuery(
     mode,
     refusal_reason: mode === "refusal" ? "unanswerable" : null,
     answer,
+    answer_hash: hashAnswer(answer),
     claims,
     gaps,
     conflicts,
@@ -373,8 +385,8 @@ async function persistRun(
     await client.query(
       `INSERT INTO query_run (id, tenant_id, principal_id, route, mode, refusal_reason,
           generation_id, retrieval_version, rerank_provider, model, evidence_count,
-          claim_count, dropped_claims, recalls)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)`,
+          claim_count, dropped_claims, recalls, answer_hash)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`,
       [
         resp.query_id,
         principal.tenant_id,
@@ -390,6 +402,7 @@ async function persistRun(
         resp.claims.length,
         resp.meta.dropped_claims,
         JSON.stringify(resp.meta.recalls),
+        resp.answer_hash,
       ],
     );
     for (const e of resp.evidence) {

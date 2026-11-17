@@ -1,0 +1,151 @@
+/**
+ * 文档列表：筛选（状态/业务域）+ 搜索 + 分页。
+ * 服务端渲染；越权文档在 API 侧已被 PDP 过滤（本页不做任何权限判断）。
+ */
+import Link from "next/link";
+import { ApiError, apiJson } from "@/lib/api";
+import { AUTHORITY_LABELS, STATUS_LABELS } from "@/lib/constants";
+import { formatTime } from "@/lib/format";
+import type { DocumentListItem } from "@/lib/types";
+import { requireSession } from "@/lib/auth";
+import { ApiErrorState, EmptyState, Pager, StatusBadge } from "@/components/ui";
+
+export const dynamic = "force-dynamic";
+
+const LIMIT = 20;
+
+interface SearchParams {
+  status?: string;
+  domain?: string;
+  offset?: string;
+}
+
+export default async function DocumentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
+  const session = await requireSession();
+  const params = await searchParams;
+  const status = params.status?.trim() || undefined;
+  const domain = params.domain?.trim() || undefined;
+  const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
+
+  const qs = new URLSearchParams();
+  qs.set("limit", String(LIMIT));
+  qs.set("offset", String(offset));
+  if (status) qs.set("status", status);
+  if (domain) qs.set("domain", domain);
+
+  try {
+    const data = await apiJson<{ items: DocumentListItem[]; total: number }>(
+      `/documents?${qs.toString()}`,
+      { token: session.access_token },
+    );
+    return (
+      <div>
+        <h1 className="page-title">文档</h1>
+        <p className="page-sub">
+          当前身份可见的全部知识库文档（按更新时间倒序）
+        </p>
+
+        <div className="card">
+          <form method="get" className="form-row" action="/documents">
+            <div className="field">
+              <label htmlFor="filter-status">最新版本状态</label>
+              <select
+                id="filter-status"
+                name="status"
+                defaultValue={status ?? ""}
+              >
+                <option value="">全部</option>
+                {Object.entries(STATUS_LABELS).map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="filter-domain">业务域</label>
+              <input
+                id="filter-domain"
+                type="text"
+                name="domain"
+                defaultValue={domain ?? ""}
+                placeholder="如 finance"
+              />
+            </div>
+            <div className="field" style={{ flex: "0 0 auto" }}>
+              <label>&nbsp;</label>
+              <button className="btn" type="submit">
+                筛选
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {data.items.length === 0 ? (
+          <EmptyState
+            title="暂无可见文档"
+            hint="文档不存在、未授权或尚未上传。可尝试清除筛选条件，或先上传文档。"
+          />
+        ) : (
+          <div className="card" style={{ overflowX: "auto" }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>文档 ID</th>
+                  <th>业务域</th>
+                  <th>权威级别</th>
+                  <th>版本数</th>
+                  <th>最新状态</th>
+                  <th>更新时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((doc) => (
+                  <tr key={doc.doc_id}>
+                    <td>
+                      <Link
+                        href={`/documents/${encodeURIComponent(doc.doc_id)}`}
+                      >
+                        {doc.doc_id}
+                      </Link>
+                    </td>
+                    <td>{doc.domain ?? "—"}</td>
+                    <td>
+                      {AUTHORITY_LABELS[doc.authority_level] ??
+                        doc.authority_level}
+                    </td>
+                    <td>{doc.version_count}</td>
+                    <td>
+                      <StatusBadge status={doc.latest_status} />
+                    </td>
+                    <td className="muted">{formatTime(doc.updated_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <Pager
+          offset={offset}
+          limit={LIMIT}
+          total={data.total}
+          baseParams={{ status, domain }}
+          basePath="/documents"
+        />
+      </div>
+    );
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 401) {
+        return <ApiErrorState code="401" message="会话已过期，请重新登录" />;
+      }
+      return <ApiErrorState code={String(err.status)} message={err.message} />;
+    }
+    return <ApiErrorState code="network" message="无法连接 API 服务" />;
+  }
+}

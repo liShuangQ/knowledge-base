@@ -1,0 +1,395 @@
+"use client";
+
+import { useState } from "react";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
+import { apiCall, jsonBody } from "@/lib/client";
+import { FEEDBACK_TYPE_LABELS, REFUSAL_LABELS } from "@/lib/constants";
+import { shortId } from "@/lib/format";
+import type {
+  ApiErrorBody,
+  EvidenceDetail,
+  EvidenceItemView,
+  QueryResult,
+} from "@/lib/types";
+
+type FeedbackType = "helpful" | "not_helpful" | "outdated";
+
+export function AskPanel() {
+  const [question, setQuestion] = useState("");
+  const [asOf, setAsOf] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<QueryResult | null>(null);
+  const [activeEvidence, setActiveEvidence] = useState<EvidenceItemView | null>(
+    null,
+  );
+  const [evidenceDetail, setEvidenceDetail] = useState<
+    EvidenceDetail | { gone: true } | null
+  >(null);
+  const [detailBusy, setDetailBusy] = useState(false);
+  const [feedbackDone, setFeedbackDone] = useState<FeedbackType | null>(null);
+  const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
+
+  async function ask(e: React.FormEvent) {
+    e.preventDefault();
+    if (question.trim().length < 2) {
+      setError("问题至少 2 个字符");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    setActiveEvidence(null);
+    setEvidenceDetail(null);
+    setFeedbackDone(null);
+    setFeedbackNote(null);
+    try {
+      const res = await apiCall<QueryResult & ApiErrorBody>("query", {
+        method: "POST",
+        body: jsonBody({
+          question: question.trim(),
+          ...(asOf ? { as_of: asOf } : {}),
+        }),
+      });
+      if (!res.ok) {
+        setError(res.data?.error?.message ?? `查询失败（HTTP ${res.status}）`);
+        return;
+      }
+      setResult(res.data);
+    } catch {
+      setError("网络错误：查询未能完成");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openEvidence(ev: EvidenceItemView) {
+    setActiveEvidence(ev);
+    setEvidenceDetail(null);
+    setDetailBusy(true);
+    try {
+      const res = await apiCall<EvidenceDetail & ApiErrorBody>(
+        `query/evidence/${encodeURIComponent(ev.evidence_id)}`,
+      );
+      setEvidenceDetail(res.ok ? res.data : { gone: true });
+    } catch {
+      setEvidenceDetail({ gone: true });
+    } finally {
+      setDetailBusy(false);
+    }
+  }
+
+  async function sendFeedback(type: FeedbackType) {
+    if (!result) return;
+    setFeedbackNote(null);
+    try {
+      const res = await apiCall<ApiErrorBody & { feedback_id?: string }>(
+        "feedback",
+        {
+          method: "POST",
+          body: jsonBody({
+            query_id: result.query_id,
+            answer_hash: result.answer_hash,
+            evidence_ids: result.evidence.map((e) => e.evidence_id),
+            feedback_type: type,
+            // 只提交脱敏摘要（服务端再裁剪到 64 字符；不提交答案/证据内容）
+            question_summary: question.trim().slice(0, 64),
+          }),
+        },
+      );
+      if (res.ok) {
+        setFeedbackDone(type);
+        setFeedbackNote("已记录，感谢反馈（进入待审核队列）");
+      } else if (res.status === 409) {
+        setFeedbackNote("该次查询已失效（答案已更新），请重新提问后再反馈");
+      } else {
+        setFeedbackNote(res.data?.error?.message ?? "反馈提交失败");
+      }
+    } catch {
+      setFeedbackNote("网络错误：反馈未能提交");
+    }
+  }
+
+  const evidenceOf = (id: string) =>
+    result?.evidence.find((e) => e.evidence_id === id);
+
+  return (
+    <>
+      <form onSubmit={ask} className="card" noValidate>
+        {error ? (
+          <div className="alert danger" role="alert">
+            {error}
+          </div>
+        ) : null}
+        <div className="field">
+          <label htmlFor="ask-question">问题</label>
+          <textarea
+            id="ask-question"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="例如：差旅住宿报销上限是多少？"
+            maxLength={500}
+          />
+        </div>
+        <div className="form-row">
+          <div className="field" style={{ flex: "0 0 220px" }}>
+            <label htmlFor="ask-asof">
+              业务有效时间（可选）
+              <span className="hint">查看历史版本的答案</span>
+            </label>
+            <input
+              id="ask-asof"
+              type="date"
+              value={asOf}
+              onChange={(e) => setAsOf(e.target.value)}
+            />
+          </div>
+          <div className="field" style={{ flex: "0 0 auto" }}>
+            <label>&nbsp;</label>
+            <button className="btn" type="submit" disabled={busy}>
+              {busy ? "检索中…" : "提问"}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {result ? (
+        <div className="grid-2">
+          <div>
+            {result.mode === "refusal" ? (
+              <div className="card">
+                <div className="alert warn">
+                  本次未作答：
+                  {REFUSAL_LABELS[result.refusal_reason ?? ""] ??
+                    result.refusal_reason}
+                </div>
+              </div>
+            ) : (
+              <div className="card answer-block">
+                <div
+                  className={`alert ${result.mode === "partial" ? "warn" : "ok"}`}
+                >
+                  {result.mode === "partial"
+                    ? "部分回答：存在缺口或被删除的声明，见下方 gaps"
+                    : "回答完成"}
+                </div>
+                <SafeMarkdown text={result.answer} />
+                {result.claims.length > 0 ? (
+                  <div className="section-divider">
+                    <strong>引用声明（{result.claims.length}）</strong>
+                    <ol style={{ marginTop: 8, paddingLeft: 20 }}>
+                      {result.claims.map((c, i) => (
+                        <li key={i} style={{ marginBottom: 8 }}>
+                          {c.text}
+                          <span className="claim-evidence">
+                            {c.evidence_ids.map((id, j) => (
+                              <button
+                                key={id}
+                                type="button"
+                                className="chip-btn"
+                                title="打开证据"
+                                onClick={() => {
+                                  const ev = evidenceOf(id);
+                                  if (ev) void openEvidence(ev);
+                                }}
+                              >
+                                [{i + 1}-{j + 1}]
+                              </button>
+                            ))}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                ) : null}
+                {result.gaps.length > 0 ? (
+                  <div>
+                    <strong>缺口</strong>
+                    <ul style={{ marginTop: 6, paddingLeft: 20 }}>
+                      {result.gaps.map((g, i) => (
+                        <li key={i} className="muted">
+                          {g}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {result.conflicts.length > 0 ? (
+                  <div className="alert warn" style={{ marginTop: 10 }}>
+                    <strong>证据冲突</strong>
+                    <ul style={{ margin: "6px 0 0", paddingLeft: 20 }}>
+                      {result.conflicts.map((c, i) => (
+                        <li key={i}>{c.description}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                <div className="feedback-bar">
+                  <span className="muted">这次回答对您有帮助吗？</span>
+                  {(["helpful", "not_helpful", "outdated"] as const).map(
+                    (t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        className={`btn small${feedbackDone === t ? "" : " ghost"}`}
+                        disabled={feedbackDone !== null}
+                        onClick={() => void sendFeedback(t)}
+                      >
+                        {FEEDBACK_TYPE_LABELS[t]}
+                      </button>
+                    ),
+                  )}
+                  {feedbackNote ? (
+                    <span className={feedbackDone ? "done" : "muted"}>
+                      {feedbackNote}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            )}
+            <div className="card">
+              <div className="muted" style={{ fontSize: 12 }}>
+                查询 {shortId(result.query_id, 14, 8)} · 路由{" "}
+                {result.meta.route} · 模型 {result.meta.model}
+                {result.meta.rerank_degraded
+                  ? " · 重排降级（cross-encoder 不可用，已退回确定性排序）"
+                  : ""}
+                {` · 召回 BM25=${result.meta.recalls.bm25} 向量=${result.meta.recalls.vector}`}
+                {result.meta.dropped_claims > 0
+                  ? ` · 删除未通过校验的声明 ${result.meta.dropped_claims} 条`
+                  : ""}
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <h2 className="card-title">
+              证据（{result.evidence.length}）
+              <span className="hint">点击查看原文定位</span>
+            </h2>
+            {result.evidence.length === 0 ? (
+              <p className="muted">本次没有进入答案的证据。</p>
+            ) : (
+              <div className="evidence-list">
+                {result.evidence.map((ev) => (
+                  <button
+                    key={ev.evidence_id}
+                    type="button"
+                    className={`evidence-item${activeEvidence?.evidence_id === ev.evidence_id ? " active" : ""}`}
+                    onClick={() => void openEvidence(ev)}
+                  >
+                    <span className="evidence-title">
+                      {ev.doc_title || ev.doc_id}
+                      {ev.conflict ? (
+                        <span className="badge warn">冲突</span>
+                      ) : null}
+                      {ev.sources.map((s) => (
+                        <span key={s} className="tag">
+                          {s}
+                        </span>
+                      ))}
+                    </span>
+                    <span className="muted">
+                      {ev.section_path || "—"} · 第 {ev.page ?? "?"} 页 ·{" "}
+                      {ev.block_ids.length} 块 · 版本{" "}
+                      {shortId(ev.version_id, 8, 6)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {activeEvidence ? (
+        <>
+          <div
+            className="drawer-mask"
+            onClick={() => setActiveEvidence(null)}
+            aria-hidden
+          />
+          <div className="drawer" role="dialog" aria-label="证据详情">
+            <div className="drawer-head">
+              <div>
+                <strong>
+                  {activeEvidence.doc_title || activeEvidence.doc_id}
+                </strong>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {activeEvidence.section_path || "—"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn small ghost"
+                onClick={() => setActiveEvidence(null)}
+              >
+                关闭
+              </button>
+            </div>
+            {detailBusy ? <p className="muted">打开证据中…</p> : null}
+            {evidenceDetail === null && !detailBusy ? (
+              <p className="muted">点击左侧证据查看原文。</p>
+            ) : null}
+            {evidenceDetail && "gone" in evidenceDetail ? (
+              <div className="alert danger">
+                证据已失效或不可访问（文档被删除/撤权或版本已退出可见范围）。
+              </div>
+            ) : null}
+            {evidenceDetail && !("gone" in evidenceDetail) ? (
+              <>
+                <div className="checks" style={{ marginBottom: 10 }}>
+                  {evidenceDetail.version_current ? (
+                    <span className="badge ok">版本为当前可见版本</span>
+                  ) : null}
+                  {evidenceDetail.version_fallback ? (
+                    <span className="badge info">回退版本（过渡期）</span>
+                  ) : null}
+                  {!evidenceDetail.version_current &&
+                  !evidenceDetail.version_fallback ? (
+                    <span className="badge danger">版本已退出可见范围</span>
+                  ) : null}
+                  {evidenceDetail.conflict ? (
+                    <span className="badge warn">版本过渡冲突</span>
+                  ) : null}
+                </div>
+                <div className="kv" style={{ marginBottom: 10 }}>
+                  <span>
+                    <span className="k">文档：</span>
+                    <span className="mono">{evidenceDetail.doc_id}</span>
+                  </span>
+                  <span>
+                    <span className="k">版本：</span>
+                    <span className="mono">{evidenceDetail.version_id}</span>
+                  </span>
+                  <span>
+                    <span className="k">页码：</span>
+                    {evidenceDetail.page ?? "—"}
+                  </span>
+                  <span>
+                    <span className="k">bbox：</span>
+                    {evidenceDetail.bbox ? evidenceDetail.bbox.join(", ") : "—"}
+                  </span>
+                  <span>
+                    <span className="k">块：</span>
+                    <span className="mono">
+                      {evidenceDetail.block_ids.join(", ") || "—"}
+                    </span>
+                  </span>
+                  {evidenceDetail.table_ref ? (
+                    <span>
+                      <span className="k">表格：</span>
+                      {JSON.stringify(evidenceDetail.table_ref)}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="excerpt">{evidenceDetail.context_prefix}</div>
+                <div className="excerpt">{evidenceDetail.text}</div>
+              </>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}

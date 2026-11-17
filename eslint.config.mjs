@@ -7,6 +7,8 @@ export default tseslint.config(
       "**/dist/**",
       "**/node_modules/**",
       "**/.venv/**",
+      "**/.next/**",
+      "apps/web/next-env.d.ts",
       "tests/fixtures/golden/**",
     ],
   },

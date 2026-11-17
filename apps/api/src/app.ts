@@ -34,6 +34,7 @@ import { accessRoutes } from "./routes/access.js";
 import { documentsRoutes } from "./routes/documents.js";
 import { governanceRoutes } from "./routes/governance.js";
 import { queryRoutes } from "./routes/query.js";
+import { feedbackRoutes } from "./routes/feedback.js";
 import {
   buildRerankerFromEnv,
   type QueryServiceDeps,
@@ -216,6 +217,8 @@ export async function buildApp(
     ...opts.queryDeps,
   };
   await app.register(queryRoutes, { deps: queryDeps });
+  // Step 7：用户反馈（POST /feedback）与管理端待审核队列（级联失效读取时复核）
+  await app.register(feedbackRoutes, { store, pool });
 
   app.get("/openapi.json", { schema: { hide: true } }, async () =>
     app.swagger(),

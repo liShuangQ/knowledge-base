@@ -1,17 +1,17 @@
-# 企业级知识库 Makefile —— Step 5：切块、索引代际与可见性发布
+# 企业级知识库 Makefile —— Step 7：完整可用 Web UI 与管理页（ADR-0003）
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-e2e reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 5：切块、索引代际与可见性发布）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
-up: ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/解析Worker/API（含数据卷）
+up: ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/解析Worker/API/Web（含数据卷）
 	$(COMPOSE) up -d --build
 
 down: ## 停止并移除容器（保留数据卷；清空数据用 docker compose down -v）
@@ -91,3 +91,11 @@ typecheck: ## TypeScript 类型检查（所有包）
 
 fmt: ## 用 Prettier 格式化（提交前谨慎使用）
 	pnpm run format
+
+test-feedback: ## Step 7：反馈提交/校验/级联失效（真实 PG/Keycloak；需先 make up + make migrate）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:feedback; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-e2e: ## Step 7：Playwright E2E 全流程（登录/上传/问答/证据/反馈/撤权/管理页；需先 make up）
+	pnpm --filter @kb/web run test:e2e

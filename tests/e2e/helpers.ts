@@ -1,0 +1,35 @@
+/** E2E 共享工具：固定测试身份（infra/keycloak/realm-kb-local.json）与 UI 登录 */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { expect, type Page } from "@playwright/test";
+
+export const PASSWORDS = {
+  admin: "admin-local-dev",
+  alice: "alice-local-dev",
+  bob: "bob-local-dev",
+} as const;
+
+export type E2eUser = keyof typeof PASSWORDS;
+
+/** 通过登录页完成真实 Keycloak 登录（BFF password grant → 会话 Cookie） */
+export async function login(page: Page, user: E2eUser): Promise<void> {
+  await page.goto("/login");
+  await page.getByLabel("用户名").fill(user);
+  await page.getByLabel("密码").fill(PASSWORDS[user]);
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page).toHaveURL(/\/documents/);
+}
+
+/** 读取 fixture 文档内容（上传时以唯一文件名发出，内容保持固定以便断言） */
+export function fixtureDoc(): {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+} {
+  const file = path.join(__dirname, "fixtures", "travel-policy-e2e.md");
+  return {
+    name: `travel-policy-e2e-${Date.now()}.md`,
+    mimeType: "text/markdown",
+    buffer: readFileSync(file),
+  };
+}

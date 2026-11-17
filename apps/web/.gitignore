@@ -1,0 +1,10 @@
+# Next.js 构建产物与本地缓存
+.next/
+node_modules/
+
+# Playwright 运行工件（截图/trace/error-context，仅失败排查用）
+test-results/
+playwright-report/
+
+# 自动生成的类型声明
+next-env.d.ts

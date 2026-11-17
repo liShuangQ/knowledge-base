@@ -1,0 +1,60 @@
+/** Keycloak token 端点封装（BFF 服务端调用；浏览器不接触 client secret/流程细节） */
+import { KEYCLOAK_CLIENT_ID, KEYCLOAK_TOKEN_URL } from "./env";
+
+export interface TokenSet {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+}
+
+async function tokenRequest(form: Record<string, string>): Promise<TokenSet> {
+  const res = await fetch(KEYCLOAK_TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(form),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Keycloak token 端点返回 HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as TokenSet;
+  if (typeof json.access_token !== "string" || !json.access_token) {
+    throw new Error("token 响应缺少 access_token");
+  }
+  return json;
+}
+
+export function passwordGrant(
+  username: string,
+  password: string,
+): Promise<TokenSet> {
+  return tokenRequest({
+    grant_type: "password",
+    client_id: KEYCLOAK_CLIENT_ID,
+    username,
+    password,
+  });
+}
+
+export function refreshGrant(refreshToken: string): Promise<TokenSet> {
+  return tokenRequest({
+    grant_type: "refresh_token",
+    client_id: KEYCLOAK_CLIENT_ID,
+    refresh_token: refreshToken,
+  });
+}
+
+/** 登出时尽力吊销 refresh token（失败不阻断登出） */
+export async function revokeRefreshToken(refreshToken: string): Promise<void> {
+  const revokeUrl = KEYCLOAK_TOKEN_URL.replace(/\/token$/, "/revoke");
+  await fetch(revokeUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: KEYCLOAK_CLIENT_ID,
+      token: refreshToken,
+      token_type_hint: "refresh_token",
+    }),
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined);
+}
