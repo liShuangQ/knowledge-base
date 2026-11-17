@@ -144,6 +144,39 @@ export class DeterministicMockWikiCompiler implements WikiCompileProvider {
   }
 }
 
+/** 单次编译输入上界（字符）：超出截断（保留靠前块）——大文档不整体进 prompt */
+const COMPILE_INPUT_CHAR_BUDGET = 60_000;
+
+/**
+ * 模型块引用解析：prompt 里每行带 `#序号` 与真实 block_id，实测 Qwen 等模型
+ * 倾向回指 `#0` 索引而非回抄真实 id——两译法都接受，纯数字/`#数字` 按序号映射，
+ * 其余按真实 block_id 原样返回（未知 id 由 Lint 层 fail closed 丢弃）。
+ */
+function resolveBlockRef(
+  ref: unknown,
+  indexToBlockId: Map<number, string>,
+): string | null {
+  const s = String(ref ?? "").trim();
+  if (!s) return null;
+  const m = /^#?(\d+)$/.exec(s);
+  if (m) return indexToBlockId.get(Number(m[1])) ?? null;
+  return s;
+}
+
+/** provider 输出裁剪：剥离 markdown 代码围栏后 JSON.parse（部分网关会加围栏） */
+function parseProviderJson(content: string): unknown {
+  const stripped = content
+    .replace(/^\s*```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/, "")
+    .trim();
+  return JSON.parse(stripped);
+}
+
+function toPage(v: unknown): number | null {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /** OpenAI 兼容真实编译器（WIKI_COMPILER_* env 接入；JSON 输出；fail closed） */
 export class OpenAICompatibleWikiCompiler implements WikiCompileProvider {
   readonly model: string;
@@ -161,12 +194,20 @@ export class OpenAICompatibleWikiCompiler implements WikiCompileProvider {
   async compile(input: WikiCompileInput): Promise<{
     claims: CompiledClaimDraft[];
   }> {
-    const blocks = input.blocks
-      .map(
-        (b, i) =>
-          `#${i} type=${b.type} block_id=${b.block_id} path=${(b.section_path ?? []).join("/")} :: ${b.text}`,
-      )
-      .join("\n");
+    const lines: string[] = [];
+    const indexToBlockId = new Map<number, string>();
+    let used = 0;
+    for (let i = 0; i < input.blocks.length; i++) {
+      const b = input.blocks[i];
+      if (!b) continue;
+      const line = `#${i} type=${b.type} block_id=${b.block_id} path=${(b.section_path ?? []).join("/")} :: ${b.text}`;
+      if (lines.length > 0 && used + line.length > COMPILE_INPUT_CHAR_BUDGET) {
+        break; // 输入上界：截断而非爆 prompt（Wiki 可增量重编，不是终判）
+      }
+      lines.push(line);
+      used += line.length;
+      indexToBlockId.set(i, b.block_id);
+    }
     const res = await fetch(
       `${this.opts.baseUrl.replace(/\/$/, "")}/v1/chat/completions`,
       {
@@ -187,11 +228,14 @@ export class OpenAICompatibleWikiCompiler implements WikiCompileProvider {
 2. 不编译实时状态、高频变化内容；无合适内容时 claims 为空数组
 3. entity_name 用稳定的实体/概念名；只输出 JSON`,
             },
-            { role: "user", content: `文档：${input.docTitle}\n\n${blocks}` },
+            {
+              role: "user",
+              content: `文档：${input.docTitle}\n\n${lines.join("\n")}`,
+            },
           ],
           temperature: 0,
         }),
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 60_000),
+        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 120_000),
       },
     );
     if (!res.ok) {
@@ -203,14 +247,52 @@ export class OpenAICompatibleWikiCompiler implements WikiCompileProvider {
       choices?: { message?: { content?: string } }[];
     };
     const content = json.choices?.[0]?.message?.content ?? "";
+    let raw: { claims?: unknown };
     try {
-      const parsed = JSON.parse(content) as { claims?: CompiledClaimDraft[] };
-      return { claims: Array.isArray(parsed.claims) ? parsed.claims : [] };
+      raw = parseProviderJson(content) as { claims?: unknown };
     } catch {
       throw new WikiCompileError(
         "Wiki 编译 provider 输出非 JSON（fail closed）",
       );
     }
+    if (!Array.isArray(raw.claims)) return { claims: [] };
+    // 归一化：#序号引用 → 真实 block_id；实体名/文本裁剪；未知 id 交 Lint fail closed
+    const claims: CompiledClaimDraft[] = [];
+    for (const c of raw.claims as Record<string, unknown>[]) {
+      const text = String(c["text"] ?? "")
+        .trim()
+        .slice(0, 500);
+      const entity =
+        String(c["entity_name"] ?? "")
+          .trim()
+          .slice(0, 200) || input.docTitle;
+      const pageType = ["entity", "concept", "topic"].includes(
+        String(c["page_type"]),
+      )
+        ? (String(c["page_type"]) as CompiledClaimDraft["page_type"])
+        : "concept";
+      const resolve = (arr: unknown): BlockRef[] =>
+        (Array.isArray(arr) ? arr : [])
+          .map((r) => {
+            const ref = r as Record<string, unknown>;
+            const blockId = resolveBlockRef(ref["block_id"], indexToBlockId);
+            return blockId
+              ? { block_id: blockId, page: toPage(ref["page"]) }
+              : null;
+          })
+          .filter((r): r is BlockRef => r !== null);
+      const required = resolve(c["required"]);
+      if (!text || required.length === 0) continue;
+      claims.push({
+        text,
+        entity_name: entity,
+        page_type: pageType,
+        required,
+        supporting: resolve(c["supporting"]),
+      });
+      if (claims.length >= 60) break; // 输出上界（mock 为 40；provider 略宽）
+    }
+    return { claims };
   }
 }
 
@@ -238,11 +320,13 @@ export function buildWikiCompilerFromEnv(): {
         "WIKI_COMPILER_MODE=provider 需要 WIKI_COMPILER_URL/API_KEY/MODEL（fail closed，不得以 mock 冒充真实编译）",
       );
     }
+    const timeout = Number(process.env["WIKI_COMPILER_TIMEOUT_MS"] ?? 120_000);
     return {
       compiler: new OpenAICompatibleWikiCompiler({
         baseUrl: url,
         apiKey,
         model,
+        timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : 120_000,
       }),
       mode,
     };

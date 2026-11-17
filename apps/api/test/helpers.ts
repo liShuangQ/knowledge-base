@@ -6,6 +6,11 @@ import { runMigrations } from "../src/scripts/migrate-lib.js";
 
 loadEnvFile();
 
+// Step 9：测试一律强制确定性 mock 编译器（计划约定 CI 不依赖外部模型）——
+// 即使 .env 配了真实 provider（容器内生效），集成测试也只验证状态机/权限/失效，
+// 不验证模型质量；loadEnvFile 不覆盖已存在的键，此赋值对后续 loadEnvFile 调用稳定。
+process.env["WIKI_COMPILER_MODE"] = "mock";
+
 const dsn = process.env["DATABASE_URL"];
 export const hasDatabase = Boolean(dsn);
 
