@@ -36,6 +36,19 @@ import { documentsRoutes } from "./routes/documents.js";
 import { governanceRoutes } from "./routes/governance.js";
 import { queryRoutes } from "./routes/query.js";
 import { feedbackRoutes } from "./routes/feedback.js";
+import { wikiRoutes } from "./routes/wiki.js";
+import {
+  buildWikiCompilerFromEnv,
+  compileWikiDoc,
+  handleAclReplacedForWiki,
+  handleDocumentTombstonedForWiki,
+  handleVersionPublishedForWiki,
+  handleVersionRetiredForWiki,
+  invalidateWikiForDoc,
+  invalidateWikiForVersion,
+  recheckWikiAclForDoc,
+  type WikiServiceDeps,
+} from "./services/wikiService.js";
 import {
   buildRerankerFromEnv,
   type QueryServiceDeps,
@@ -167,6 +180,18 @@ export async function buildApp(
   const scanDeps = { pool, objectStore, clamav };
   // Step 5：索引任务与事务事件消费（outbox → index_version 等任务 → 索引器）
   const indexDeps = buildIndexServiceDeps(pool);
+  // Step 8：安全查询缓存（§6.5 键成分；治理路由与 Wiki 失效共享同一实例）
+  const secureCache = secureCacheFromEnv();
+  // Step 9：Wiki 编译/失效依赖（编译器按 env 装配；off 模式任务 no-op）
+  const wikiCompiler = buildWikiCompilerFromEnv();
+  const wikiDeps: WikiServiceDeps = {
+    pool,
+    os: indexDeps.os,
+    store,
+    compiler: wikiCompiler.compiler,
+    cache: secureCache,
+  };
+  const wikiEnabled = wikiCompiler.mode !== "off";
   const jobDeps: RunnerDeps = {
     pool,
     handlers: {
@@ -175,12 +200,69 @@ export async function buildApp(
       apply_tombstone: (job) => runApplyTombstoneJob(indexDeps, job),
       reindex_doc_acl: (job) => runReindexDocAclJob(indexDeps, job),
       rebuild_index: (job) => runRebuildIndexJob(indexDeps, job),
+      wiki_compile_doc: async (job) => {
+        if (!wikiEnabled) return; // WIKI_COMPILER_MODE=off：显式关闭，不编译
+        const p = (job.payload ?? {}) as Record<string, string | undefined>;
+        if (!p["tenant_id"] || !p["doc_id"] || !p["version_id"]) {
+          throw new Error("wiki_compile_doc payload 缺少定位字段");
+        }
+        await compileWikiDoc(wikiDeps, {
+          tenantId: p["tenant_id"],
+          docId: p["doc_id"],
+          versionId: p["version_id"],
+        });
+      },
+      wiki_invalidate_doc: async (job) => {
+        const p = (job.payload ?? {}) as Record<string, string | undefined>;
+        if (!p["tenant_id"] || !p["doc_id"]) {
+          throw new Error("wiki_invalidate_doc payload 缺少定位字段");
+        }
+        await invalidateWikiForDoc(wikiDeps, {
+          tenantId: p["tenant_id"],
+          docId: p["doc_id"],
+          reason: p["reason"] ?? "document_deleted",
+        });
+      },
+      wiki_invalidate_version: async (job) => {
+        const p = (job.payload ?? {}) as Record<string, string | undefined>;
+        if (!p["tenant_id"] || !p["doc_id"] || !p["version_id"]) {
+          throw new Error("wiki_invalidate_version payload 缺少定位字段");
+        }
+        await invalidateWikiForVersion(wikiDeps, {
+          tenantId: p["tenant_id"],
+          docId: p["doc_id"],
+          versionId: p["version_id"],
+          reason: p["reason"] ?? "version_retired",
+        });
+      },
+      wiki_recheck_acl: async (job) => {
+        const p = (job.payload ?? {}) as Record<string, string | undefined>;
+        if (!p["tenant_id"] || !p["doc_id"]) {
+          throw new Error("wiki_recheck_acl payload 缺少定位字段");
+        }
+        await recheckWikiAclForDoc(wikiDeps, {
+          tenantId: p["tenant_id"],
+          docId: p["doc_id"],
+        });
+      },
     },
     outboxHandlers: {
       "version.parsed": (event) => handleVersionParsed(indexDeps, event),
       "version.quality_review_decided": (event) =>
         handleQualityReviewDecided(indexDeps, event),
-      "acl.replaced": (event) => handleAclReplaced(indexDeps, event),
+      // acl.replaced：raw 索引 token 重算 + wiki claim token 重算（同一事件双消费）
+      "acl.replaced": async (event) => {
+        await handleAclReplaced(indexDeps, event);
+        await handleAclReplacedForWiki(wikiDeps, event);
+      },
+      // Step 9：DocumentPublished → 异步编译（§8.2）
+      "version.published": (event) =>
+        handleVersionPublishedForWiki(wikiDeps, event),
+      // 删除/撤版 → Wiki 立即失效（priority=1，先于普通摄入）
+      "document.tombstoned": (event) =>
+        handleDocumentTombstonedForWiki(wikiDeps, event),
+      "version.retired": (event) =>
+        handleVersionRetiredForWiki(wikiDeps, event),
     },
     onClamdUnavailable: async (job, err) => {
       const p = (job.payload ?? {}) as Record<string, string | undefined>;
@@ -207,8 +289,7 @@ export async function buildApp(
     clamav,
     limits,
   });
-  // Step 8：安全查询缓存（§6.5 键成分；治理路由共享同一实例做租户级失效）
-  const secureCache = secureCacheFromEnv();
+  // Step 8：安全查询缓存已在上方构造（治理/Wiki/查询共享同一实例做租户级失效）
   await app.register(governanceRoutes, {
     store,
     pool,
@@ -223,11 +304,15 @@ export async function buildApp(
     generator: buildGenerator(generationConfigFromEnv()),
     reranker: buildRerankerFromEnv(),
     cache: secureCache,
+    // Step 9：Wiki claim 召回 + 回查 raw（off 模式不接入，查询行为与 Step 8 一致）
+    ...(wikiEnabled ? { wiki: wikiDeps } : {}),
     ...opts.queryDeps,
   };
   await app.register(queryRoutes, { deps: queryDeps });
   // Step 7：用户反馈（POST /feedback）与管理端待审核队列（级联失效读取时复核）
   await app.register(feedbackRoutes, { store, pool });
+  // Step 9：Wiki 派生知识层（用户投影 + 管理审核/失效/血缘）
+  await app.register(wikiRoutes, { deps: wikiDeps, store });
 
   // Step 8：调试出口门控——OpenAPI 蓝图默认关闭（fail closed），
   // 显式 ENABLE_OPENAPI=1（本地/开发 compose）才暴露，避免生产面泄露路由拓扑

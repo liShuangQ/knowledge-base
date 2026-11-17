@@ -79,6 +79,40 @@ export const INVALIDATED_REASON_LABELS: Record<string, string> = {
   access_revoked: "权限已收回",
 };
 
+export const WIKI_PAGE_STATUS_LABELS: Record<string, string> = {
+  draft: "草稿（含待审 claim）",
+  published: "已发布",
+  stale: "来源已更新",
+  conflict: "存在冲突",
+  deprecated: "已废弃",
+};
+
+export const WIKI_CLAIM_STATE_LABELS: Record<string, string> = {
+  draft: "待审核",
+  active: "生效",
+  stale: "已过期",
+  conflict: "冲突中",
+  deprecated: "已废弃",
+};
+
+export const WIKI_INVALID_REASON_LABELS: Record<string, string> = {
+  source_version_superseded: "来源发布了新版本",
+  source_deleted: "来源文档已删除",
+  source_retired: "来源版本已撤销",
+  conflicting_sources: "多来源数值冲突",
+  review_rejected: "人工审核驳回",
+};
+
+export function wikiInvalidReasonLabel(reason: string | null): string {
+  if (!reason) return "—";
+  const prefix = reason.split(":")[0] ?? reason;
+  return (
+    WIKI_INVALID_REASON_LABELS[prefix] ??
+    WIKI_INVALID_REASON_LABELS[reason] ??
+    reason
+  );
+}
+
 export const REFUSAL_LABELS: Record<string, string> = {
   no_evidence: "未找到满足当前权限与时效约束的证据",
   unanswerable: "证据不足以支撑可验证结论",

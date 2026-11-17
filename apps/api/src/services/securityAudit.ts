@@ -11,7 +11,9 @@ export type SecurityAuditAction =
   | "acl.replaced"
   | "document.deleted"
   | "version.retired"
-  | "governance.updated";
+  | "governance.updated"
+  // Step 9：Wiki 审核决策（高风险 claim 人工批准/拒绝）
+  | "wiki.review.decided";
 
 export interface SecurityAuditEntry {
   tenant_id: string;
@@ -22,6 +24,8 @@ export interface SecurityAuditEntry {
   /** 原因码（PDP deny reason / 简短治理说明），不得含内容原文 */
   reason?: string | null;
   request_id?: string | null;
+  /** 资源类型（缺省 document；Wiki 审核为 wiki_claim） */
+  resource_type?: string;
 }
 
 export async function writeSecurityAudit(
@@ -32,11 +36,12 @@ export async function writeSecurityAudit(
     await pool.query(
       `INSERT INTO security_audit_log
          (tenant_id, principal_id, action, resource_type, resource_id, decision, reason, request_id)
-       VALUES ($1,$2,$3,'document',$4,$5,$6,$7)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
       [
         entry.tenant_id,
         entry.principal_id,
         entry.action,
+        entry.resource_type ?? "document",
         entry.resource_id ?? null,
         entry.decision,
         (entry.reason ?? "").slice(0, 200) || null,

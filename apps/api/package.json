@@ -29,7 +29,10 @@
     "test:feedback": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/feedback.test.ts",
     "test:documents-preview": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/documents-preview.test.ts",
     "pre-baseline": "tsx test/pre-baseline-cli.ts",
-    "reconcile": "tsx src/scripts/reconcile.ts"
+    "reconcile": "tsx src/scripts/reconcile.ts",
+    "test:wiki": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/wiki.test.ts",
+    "test:wiki-acl": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/wiki-acl.test.ts",
+    "test:wiki-invalidation": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/wiki-invalidation.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3",

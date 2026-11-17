@@ -562,6 +562,28 @@ export async function indexVersion(
         [tenantId, docId, previousVersionId],
       );
     }
+    // Step 9：版本更新（switch 路径）同样发 DocumentPublished——Wiki 编译按
+    // 「已发布文档版本」驱动（§8.2）；fresh 路径已在切换事务内发过，不重复
+    if (path !== "fresh") {
+      await confirmClient.query(
+        `INSERT INTO outbox (event_id, tenant_id, event_type, aggregate_type,
+                             aggregate_id, payload, priority)
+         VALUES (gen_random_uuid()::text, $1, 'version.published', 'source_version',
+                 $2, $3::jsonb, 3)`,
+        [
+          tenantId,
+          `${docId}/${versionId}`,
+          JSON.stringify({
+            doc_id: docId,
+            version_id: versionId,
+            generation_id: generation.generation_id,
+            fencing_token: newToken,
+            previous_version_id: previousVersionId,
+            chunks: chunks.length,
+          }),
+        ],
+      );
+    }
     await confirmClient.query("COMMIT");
   } catch (err) {
     await confirmClient.query("ROLLBACK").catch(() => undefined);

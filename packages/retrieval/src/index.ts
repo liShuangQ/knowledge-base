@@ -13,3 +13,4 @@ export * from "./search.js";
 export * from "./rerank.js";
 export * from "./evidence.js";
 export * from "./verify.js";
+export * from "./wiki.js";

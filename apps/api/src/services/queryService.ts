@@ -30,6 +30,7 @@ import {
   type EvidenceItem,
   type GenerationRow,
   type HybridSearchDeps,
+  type OpenSearchClient,
   type RecallCandidate,
   type RerankProvider,
 } from "@kb/retrieval";
@@ -38,11 +39,13 @@ import {
   type GenerationProvider,
   type GenerationDraft,
 } from "./generationService.js";
+import { gateWikiClaims, type WikiServiceDeps } from "./wikiService.js";
 import {
   buildQueryCacheKey,
   type SecureQueryCache,
 } from "../lib/secureCache.js";
 import { scanInjection, hasInjection } from "../lib/injectionGuard.js";
+import { searchWikiClaims, RRF_K } from "@kb/retrieval";
 
 export interface QueryServiceDeps {
   pool: Pool;
@@ -52,6 +55,19 @@ export interface QueryServiceDeps {
   reranker?: RerankProvider;
   /** Step 8 安全查询缓存（缺省不缓存；由 app.ts 按环境构造注入） */
   cache?: SecureQueryCache;
+  /** Step 9 Wiki 依赖（claim 召回 + 查询期精确门 + 回查 raw）；缺省禁用 */
+  wiki?: WikiServiceDeps;
+}
+
+/** 响应中的 Wiki 导航上下文（§7.4：可附加，但不得单独支撑事实引用） */
+export interface WikiContextItem {
+  claim_id: string;
+  page_id: string;
+  entity_name: string;
+  /** 交集投影：可见页面全部 claim 才给标题（敏感实体名防泄露） */
+  page_title: string | null;
+  text: string;
+  sources: { doc_id: string; version_id: string }[];
 }
 
 /** 查询阶段（SSE 安全进度事件只允许这些枚举值，不含任何内容） */
@@ -89,6 +105,8 @@ export interface QueryResponse {
   gaps: string[];
   conflicts: { description: string; evidence_ids: string[] }[];
   evidence: EvidenceItem[];
+  /** Step 9：Wiki claim 导航上下文（已过精确门；非事实引用） */
+  wiki: WikiContextItem[];
   meta: {
     route: "exact" | "semantic";
     principal_id: string;
@@ -100,6 +118,8 @@ export interface QueryResponse {
     rerank_degraded: boolean;
     model: string;
     recalls: { bm25: number; vector: number };
+    /** Step 9：wiki claim 召回命中数（精确门之前） */
+    wiki_recalls: number;
     pruned_candidates: number;
     dropped_claims: number;
     /** Step 8：安全缓存命中重放标记（仅命中响应携带） */
@@ -194,11 +214,51 @@ async function executeQuery(
     asOf: ctx.asOf,
   });
 
+  // ---- Step 9：Wiki claim 召回（§7.2 W 路）----
+  // claim 命中 → 查询期精确门（全部必需来源 PDP + manifest 版本终审）→
+  // 沿 source_refs 回查 raw chunk 并入候选池（Wiki 是导航与召回信号，
+  // 最终事实引用永远来自原文证据，§7.4）
+  let wikiContext: WikiContextItem[] = [];
+  let wikiRecalls = 0;
+  let mergedCandidates = search.candidates;
+  if (deps.wiki && ctx.generation) {
+    const wikiHits = await searchWikiClaims(deps.search.os, {
+      question: input.question,
+      principal: {
+        principal_id: principal.principal_id,
+        group_ids: principal.group_ids,
+        tenant_id: principal.tenant_id,
+      },
+      asOf: ctx.asOf,
+    });
+    wikiRecalls = wikiHits.length;
+    if (wikiHits.length > 0) {
+      const gated = await gateWikiClaims(deps.wiki, principal, wikiHits);
+      wikiContext = gated.slice(0, 5).map((g) => ({
+        claim_id: g.claim_id,
+        page_id: g.page_id,
+        entity_name: g.entity_name,
+        page_title: g.page_title,
+        text: g.text,
+        sources: g.required.map((r) => ({
+          doc_id: r.doc_id,
+          version_id: r.version_id,
+        })),
+      }));
+      mergedCandidates = await backfillWikiSourceChunks(
+        deps.search.os,
+        physicalIndexName(ctx.generation.generation_id),
+        search.candidates,
+        gated,
+      );
+    }
+  }
+
   // ---- 第 3 道：manifest 版本终审（current/fallback；blocked/无 manifest 一律拒）----
   const versionGated = await gateByManifest(
     deps.pool,
     principal.tenant_id,
-    search.candidates,
+    mergedCandidates,
   );
 
   // ---- 第 3 道：PDP 批量复核（deny 优先；未明确允许即拒绝）----
@@ -255,6 +315,7 @@ async function executeQuery(
     rerank_degraded: rerank.degraded,
     model: deps.generator.model,
     recalls: search.recalls,
+    wiki_recalls: wikiRecalls,
     pruned_candidates: pruned,
     dropped_claims: 0,
   };
@@ -271,6 +332,7 @@ async function executeQuery(
       gaps: ["未找到满足当前权限与时效约束的证据，无法回答。"],
       conflicts: [],
       evidence: [],
+      wiki: wikiContext,
       meta: baseMeta,
     };
     await persistRun(deps, principal, resp);
@@ -303,6 +365,7 @@ async function executeQuery(
       gaps: ["生成服务不可用（fail closed），本次不返回答案。"],
       conflicts: [],
       evidence: [],
+      wiki: wikiContext,
       meta: baseMeta,
     };
     await persistRun(deps, principal, resp);
@@ -408,10 +471,58 @@ async function executeQuery(
     gaps,
     conflicts,
     evidence,
+    wiki: wikiContext,
     meta: { ...baseMeta, dropped_claims: dropped },
   };
   await persistRun(deps, principal, resp);
   return resp;
+}
+
+// ---------------------------------------------------------------------------
+// Step 9：Wiki 命中回查 raw（沿 source_refs 把来源 chunk 并入候选池）
+// ---------------------------------------------------------------------------
+
+/** Wiki 回查补位分：低于任何 RRF 命中（1/(k+1)≈0.0164），高于 0；
+ *  只补召回缺口，不与 raw 直接命中抢排名（重排阶段统一再排） */
+const WIKI_BACKFILL_SCORE = 1 / (RRF_K + 200);
+
+/**
+ * 回查 raw：按 claim 必需来源的 chunk_ids 从当前代际物理索引 mget，
+ * 仅接受 state=active 的 chunk；与 raw 候选按 chunkId 去重（保留原候选）。
+ * 这些 chunk 与 raw 候选走完全相同的 manifest/PDP/重排/证据包路径（纵深防御）。
+ */
+async function backfillWikiSourceChunks(
+  os: OpenSearchClient,
+  physicalIndex: string,
+  rawCandidates: RecallCandidate[],
+  wikiClaims: Awaited<ReturnType<typeof gateWikiClaims>>,
+): Promise<RecallCandidate[]> {
+  const chunkIds = [
+    ...new Set(
+      wikiClaims.flatMap((g) => g.required.flatMap((r) => r.chunk_ids)),
+    ),
+  ].slice(0, 100);
+  if (chunkIds.length === 0) return rawCandidates;
+  const sources = await os.mget(physicalIndex, chunkIds);
+  const existing = new Set(rawCandidates.map((c) => c.chunkId));
+  const merged = [...rawCandidates];
+  for (const src of sources) {
+    if (!src || src["state"] !== "active") continue;
+    const chunkId = String(src["chunk_id"] ?? "");
+    if (!chunkId || existing.has(chunkId)) continue;
+    existing.add(chunkId);
+    merged.push({
+      docId: String(src["doc_id"] ?? ""),
+      versionId: String(src["version_id"] ?? ""),
+      chunkId,
+      parentChunkId: (src["parent_chunk_id"] as string | null) ?? null,
+      bm25Score: null,
+      vectorScore: null,
+      rrfScore: WIKI_BACKFILL_SCORE,
+      source: src,
+    });
+  }
+  return merged;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,10 +1,10 @@
-# 企业级知识库 Makefile —— Step 8：权限、安全、删除与撤权加固
+# 企业级知识库 Makefile —— Step 9：LLM Wiki、claim 权限与失效
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 8：权限、安全、删除与撤权加固）"
@@ -113,4 +113,19 @@ test-injection: ## Step 8：提示注入防线（正文/表格/alt/邮件/网页
 test-revocation: ## Step 8：撤权/删除/缓存/会话/审计加固（真实 PG/OS/Keycloak；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run test:revocation; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-wiki: ## Step 9：Wiki 编译/审核/回查原文（真实 PG/OS/Keycloak；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:wiki; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-wiki-acl: ## Step 9：Wiki claim 级权限/页面投影/标题泄露（真实 PG/OS/Keycloak；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:wiki-acl; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-wiki-invalidation: ## Step 9：Wiki 来源更新/删除/撤权/撤版立即失效（真实 PG/OS/Keycloak；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:wiki-invalidation; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
