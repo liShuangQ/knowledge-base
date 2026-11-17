@@ -35,6 +35,7 @@ import { accessRoutes } from "./routes/access.js";
 import { documentsRoutes } from "./routes/documents.js";
 import { governanceRoutes } from "./routes/governance.js";
 import { queryRoutes } from "./routes/query.js";
+import { agentRoutes } from "./routes/agent.js";
 import { feedbackRoutes } from "./routes/feedback.js";
 import { wikiRoutes } from "./routes/wiki.js";
 import {
@@ -57,6 +58,12 @@ import {
   buildGenerator,
   generationConfigFromEnv,
 } from "./services/generationService.js";
+import {
+  agentBudgetSpecFromEnv,
+  buildAgentGatewayFromEnv,
+  businessApiFromEnv,
+  type AgentServiceDeps,
+} from "./services/agentService.js";
 
 export interface BuildAppOptions {
   /** 依赖检查器（测试注入用） */
@@ -73,6 +80,8 @@ export interface BuildAppOptions {
   limits?: UploadLimits;
   /** 查询链路依赖注入（测试注入生成器/重排器用；缺省按环境变量装配） */
   queryDeps?: Partial<QueryServiceDeps>;
+  /** Step 10 Agent 依赖注入（测试注入脚本化网关/预算用；缺省按环境变量装配） */
+  agentDeps?: Partial<AgentServiceDeps>;
 }
 
 function errorCodeFor(status: number): string {
@@ -309,6 +318,18 @@ export async function buildApp(
     ...opts.queryDeps,
   };
   await app.register(queryRoutes, { deps: queryDeps });
+  // Step 10：有界 Agentic RAG（mock 网关缺省；真实 provider 经 AGENT_* env 装配）
+  const agentDeps: AgentServiceDeps = {
+    pool,
+    search: { pool, os: indexDeps.os, embedder: indexDeps.embedder },
+    store,
+    gateway: buildAgentGatewayFromEnv(),
+    budgetSpec: agentBudgetSpecFromEnv(),
+    businessApi: businessApiFromEnv(),
+    ...(wikiEnabled ? { wiki: wikiDeps } : {}),
+    ...opts.agentDeps,
+  };
+  await app.register(agentRoutes, { deps: agentDeps });
   // Step 7：用户反馈（POST /feedback）与管理端待审核队列（级联失效读取时复核）
   await app.register(feedbackRoutes, { store, pool });
   // Step 9：Wiki 派生知识层（用户投影 + 管理审核/失效/血缘）

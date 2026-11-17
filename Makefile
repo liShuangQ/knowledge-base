@@ -1,13 +1,13 @@
-# 企业级知识库 Makefile —— Step 9：LLM Wiki、claim 权限与失效
+# 企业级知识库 Makefile —— Step 10：自研 Harness 与有界 Agentic RAG
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e reconcile lint typecheck fmt
 
 help: ## 显示可用目标
-	@echo "企业级知识库（Step 8：权限、安全、删除与撤权加固）"
+	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
@@ -128,4 +128,22 @@ test-wiki-acl: ## Step 9：Wiki claim 级权限/页面投影/标题泄露（真�
 test-wiki-invalidation: ## Step 9：Wiki 来源更新/删除/撤权/撤版立即失效（真实 PG/OS/Keycloak；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run test:wiki-invalidation; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-harness: ## Step 10：自研 Harness 单元测试（预算/transcript/工具授权/降级；纯 mock 无外部依赖）
+	pnpm --filter @kb/agent-harness run test
+
+test-agent-security: ## Step 10：Agent 安全（principal 注入/越权工具/注入防线/SSE；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:agent-security; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-agent-budget: ## Step 10：Agent 预算（大量提议/循环/耗尽降级；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:agent-budget; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-agent-e2e: ## Step 10：Agent 端到端（多步补证/引用可打开/SSE；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:agent-e2e; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc

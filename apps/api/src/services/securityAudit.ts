@@ -13,7 +13,10 @@ export type SecurityAuditAction =
   | "version.retired"
   | "governance.updated"
   // Step 9：Wiki 审核决策（高风险 claim 人工批准/拒绝）
-  | "wiki.review.decided";
+  | "wiki.review.decided"
+  // Step 10：Agent 工具出口授权审计（执行/拒绝；只有工具名与原因码，无入参内容）
+  | "agent.tool.executed"
+  | "agent.tool.denied";
 
 export interface SecurityAuditEntry {
   tenant_id: string;

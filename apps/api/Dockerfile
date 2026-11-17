@@ -11,12 +11,14 @@ COPY apps/api/package.json apps/api/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/policy/package.json packages/policy/
 COPY packages/retrieval/package.json packages/retrieval/
+COPY packages/agent-harness/package.json packages/agent-harness/
 RUN pnpm install --frozen-lockfile --filter @kb/api...
 
 COPY packages/contracts packages/contracts
 COPY packages/policy packages/policy
 COPY packages/retrieval packages/retrieval
-RUN pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build
+COPY packages/agent-harness packages/agent-harness
+RUN pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && pnpm --filter @kb/agent-harness run build
 COPY apps/api apps/api
 RUN pnpm --filter @kb/api exec tsc -p tsconfig.json
 RUN pnpm --filter @kb/api --prod deploy /out
