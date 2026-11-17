@@ -1,8 +1,13 @@
 /**
- * /query 路由（Step 6）：POST /query（直接 RAG 默认路径）+ GET /query/evidence/:id。
+ * /query 路由（Step 6 建立，Step 8 加固）：
+ * POST /query（直接 RAG 默认路径）+ POST /query/stream（SSE 安全进度）+
+ * GET /query/evidence/:id。
  * - 入口授权（§6.2 第 1 道）：authenticate（Bearer → PrincipalContext）
  * - 请求 schema 只约束形状；权限/版本/引用校验全部在服务端代码（queryService）
  * - 响应不设 response schema（Fastify 占位 schema 会剥字段——Step 1 踩坑记录）
+ * - SSE（Step 8）：终局验证前只发送阶段枚举进度（无问题/证据/答案内容），
+ *   答案正文只以最终 result 事件出现，且与 POST /query 走完全相同的校验路径
+ *   （runQuery 同一实现），不存在绕过第 5 道的通道。
  */
 import type { FastifyInstance } from "fastify";
 import { AuthError } from "../plugins/auth.js";
@@ -66,6 +71,7 @@ export async function queryRoutes(
             route: resp.meta.route,
             evidence: resp.evidence.length,
             claims: resp.claims.length,
+            cache_hit: resp.meta.cache_hit === true,
           },
           "query completed",
         );
@@ -75,6 +81,94 @@ export async function queryRoutes(
           throw new AuthError(400, "invalid_request", err.message);
         }
         throw err;
+      }
+    },
+  );
+
+  // Step 8：SSE 流式查询。问题走 POST body（不进 URL/访问日志）；
+  // 终局验证前只有 progress 阶段事件（枚举值）；result 与 POST /query 同源同校验。
+  app.post<{
+    Body: { question?: unknown; as_of?: unknown; domain?: unknown };
+  }>(
+    "/query/stream",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "流式查询（SSE）：progress 事件只含阶段枚举；答案仅在终局校验后以 result 事件下发",
+        body: {
+          type: "object",
+          required: ["question"],
+          properties: {
+            question: { type: "string", minLength: 2, maxLength: 500 },
+            as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+            domain: { type: "string", minLength: 1, maxLength: 255 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req, reply) => {
+      const principal = req.principal!;
+      const question = String(req.body.question);
+      const asOf =
+        typeof req.body.as_of === "string" ? req.body.as_of : undefined;
+      const domain =
+        typeof req.body.domain === "string" && req.body.domain.trim()
+          ? req.body.domain.trim()
+          : undefined;
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+        "x-request-id": req.id,
+      });
+      const send = (event: string, data: unknown): void => {
+        reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      try {
+        const resp = await runQuery(
+          deps,
+          principal,
+          { question, asOf, domain },
+          // SSE 安全进度：只发阶段枚举（QueryStage），内容一律不进中间事件
+          { onProgress: (stage) => send("progress", { stage }) },
+        );
+        send("result", resp);
+        req.log.info(
+          {
+            query_id: resp.query_id,
+            mode: resp.mode,
+            route: resp.meta.route,
+            evidence: resp.evidence.length,
+            claims: resp.claims.length,
+            cache_hit: resp.meta.cache_hit === true,
+          },
+          "query stream completed",
+        );
+      } catch (err) {
+        // 安全错误体：4xx 用业务消息，5xx 一律内部错误（不泄露细节）
+        const status =
+          typeof (err as { statusCode?: number }).statusCode === "number"
+            ? (err as { statusCode: number }).statusCode
+            : 500;
+        const message =
+          err instanceof QueryInputError
+            ? err.message
+            : status >= 500
+              ? "Internal Server Error"
+              : err instanceof Error
+                ? err.message
+                : "query failed";
+        send("error", {
+          code: status >= 500 ? "internal_error" : "invalid_request",
+          message,
+        });
+        if (status >= 500) req.log.error({ err }, "query stream failed");
+      } finally {
+        reply.raw.end();
       }
     },
   );

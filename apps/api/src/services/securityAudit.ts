@@ -1,0 +1,52 @@
+/**
+ * 安全审计写入（Step 8）：授权相关事件落 security_audit_log（追加-only）。
+ * 与普通请求日志（pino）分离：审计表可独立导出/保留/访问受控（§12.2）。
+ * 写失败只记错误日志、绝不让主流程失败（审计可用性不阻断业务/治理路径）；
+ * 但治理类写入在路由层 await（成功响应 = 审计已落，测试可断言）。
+ */
+import type { Pool } from "pg";
+
+export type SecurityAuditAction =
+  | "access.denied"
+  | "acl.replaced"
+  | "document.deleted"
+  | "version.retired"
+  | "governance.updated";
+
+export interface SecurityAuditEntry {
+  tenant_id: string;
+  principal_id: string;
+  action: SecurityAuditAction;
+  resource_id?: string | null;
+  decision: "deny" | "changed" | "allow";
+  /** 原因码（PDP deny reason / 简短治理说明），不得含内容原文 */
+  reason?: string | null;
+  request_id?: string | null;
+}
+
+export async function writeSecurityAudit(
+  pool: Pool,
+  entry: SecurityAuditEntry,
+): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO security_audit_log
+         (tenant_id, principal_id, action, resource_type, resource_id, decision, reason, request_id)
+       VALUES ($1,$2,$3,'document',$4,$5,$6,$7)`,
+      [
+        entry.tenant_id,
+        entry.principal_id,
+        entry.action,
+        entry.resource_id ?? null,
+        entry.decision,
+        (entry.reason ?? "").slice(0, 200) || null,
+        entry.request_id ?? null,
+      ],
+    );
+  } catch (err) {
+    // 审计写入失败不得阻断主流程；错误进普通日志（只有错误消息，无内容）
+    console.error(
+      `[security-audit] 写入失败 action=${entry.action} tenant=${entry.tenant_id}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}

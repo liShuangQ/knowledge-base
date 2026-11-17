@@ -208,6 +208,11 @@ services:
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8081}/realms/kb-local
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/kb-local/protocol/openid-connect/certs
       KEYCLOAK_DISCOVERY_URL: http://keycloak:8080/realms/kb-local/.well-known/openid-configuration
+      # Step 8：开发环境显式开启 OpenAPI 蓝图（缺省 fail closed 关闭）
+      ENABLE_OPENAPI: "1"
+      # Step 8：安全查询缓存（60s TTL / 1000 条；0 关闭）
+      QUERY_CACHE_TTL_MS: "60000"
+      QUERY_CACHE_MAX_ENTRIES: "1000"
     ports:
       - "${API_PORT:-8080}:8080"
     depends_on:

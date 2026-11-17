@@ -1,13 +1,13 @@
-# 企业级知识库 Makefile —— Step 7：完整可用 Web UI 与管理页（ADR-0003）
+# 企业级知识库 Makefile —— Step 8：权限、安全、删除与撤权加固
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation reconcile lint typecheck fmt
 
 help: ## 显示可用目标
-	@echo "企业级知识库（Step 5：切块、索引代际与可见性发布）"
+	@echo "企业级知识库（Step 8：权限、安全、删除与撤权加固）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
@@ -103,4 +103,14 @@ test-e2e: ## Step 7：Playwright E2E 全流程（登录/上传/问答/证据/反
 test-documents-preview: ## Step 7 复核反馈：文件名/搜索/解析预览/业务域过滤（真实 PG/OS；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run test:documents-preview; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-injection: ## Step 8：提示注入防线（正文/表格/alt/邮件/网页；检索/引用/答案/SSE 不被操纵；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:injection; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-revocation: ## Step 8：撤权/删除/缓存/会话/审计加固（真实 PG/OS/Keycloak；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:revocation; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc

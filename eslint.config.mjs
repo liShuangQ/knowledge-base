@@ -10,6 +10,7 @@ export default tseslint.config(
       "**/.next/**",
       "apps/web/next-env.d.ts",
       "tests/fixtures/golden/**",
+      "docs/html/**",
     ],
   },
   js.configs.recommended,

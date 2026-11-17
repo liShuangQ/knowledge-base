@@ -1,7 +1,10 @@
 /**
- * 治理 API（ADR-0004 Step 3 完整版，全部 kb-admin）：
+ * 治理 API（ADR-0004 Step 3 完整版，全部 kb-admin；Step 8 加固）：
  * 业务域/权威级别/生效时间、ACL 规则集（变更后提升租户授权代际）、
  * 租户配额管理、任务队列运维（列表/死信回放）、outbox 只读视图。
+ * Step 8 新增：授权变更类操作落 security_audit_log（追加-only 审计）、
+ * 同步失效安全查询缓存（纵深防御；缓存键含 authz_generation 已保证不命中）、
+ * GET /admin/security-audit 审计查询。
  * 普通用户不可自行提权：requireAdmin 在代码层执行，拒绝不解释细节。
  */
 import type { FastifyPluginAsync } from "fastify";
@@ -37,12 +40,16 @@ import {
   retireVersion,
   type IndexServiceDeps,
 } from "../services/indexService.js";
+import type { SecureQueryCache } from "../lib/secureCache.js";
+import { writeSecurityAudit } from "../services/securityAudit.js";
 
 export interface GovernanceRoutesOptions {
   store: PgPolicyStore;
   pool: Pool;
   /** Step 5 索引治理（删除/撤版触达可见性栅栏与 tombstone） */
   indexDeps?: IndexServiceDeps;
+  /** Step 8：授权变更时同步做租户级缓存失效（纵深防御） */
+  cache?: SecureQueryCache;
 }
 
 const docIdPattern = /^[a-z0-9][a-z0-9:._-]{2,254}$/i;
@@ -64,6 +71,23 @@ export const governanceRoutes: FastifyPluginAsync<
 > = async (app, opts) => {
   const { store, pool } = opts;
   const guard = { preHandler: [app.authenticate, app.requireAdmin] };
+  /** 授权面变更后的统一收尾：审计落库 + 租户级缓存失效（Step 8） */
+  const afterAuthzChange = async (
+    principal: { tenant_id: string; principal_id: string },
+    entry: Omit<
+      Parameters<typeof writeSecurityAudit>[1],
+      "tenant_id" | "principal_id" | "request_id"
+    >,
+    reqId: string,
+  ): Promise<void> => {
+    await writeSecurityAudit(pool, {
+      ...entry,
+      tenant_id: principal.tenant_id,
+      principal_id: principal.principal_id,
+      request_id: reqId,
+    });
+    opts.cache?.invalidateTenant(principal.tenant_id);
+  };
 
   app.patch<{
     Params: { docId: string };
@@ -119,6 +143,16 @@ export const governanceRoutes: FastifyPluginAsync<
         throw err;
       }
       await store.bumpTenantAuthzGeneration(principal.tenant_id);
+      await afterAuthzChange(
+        principal,
+        {
+          action: "governance.updated",
+          resource_id: req.params.docId,
+          decision: "changed",
+          reason: "governance fields updated (authz-relevant)",
+        },
+        req.id,
+      );
       return { ok: true, request_id: req.id };
     },
   );
@@ -175,6 +209,16 @@ export const governanceRoutes: FastifyPluginAsync<
         payload: { doc_id: req.params.docId, count: req.body.entries.length },
         priority: 2,
       });
+      await afterAuthzChange(
+        principal,
+        {
+          action: "acl.replaced",
+          resource_id: req.params.docId,
+          decision: "changed",
+          reason: `entries=${req.body.entries.length}`,
+        },
+        req.id,
+      );
       return { count: req.body.entries.length, bumped, request_id: req.id };
     },
   );
@@ -451,6 +495,16 @@ export const governanceRoutes: FastifyPluginAsync<
         actor: principal.principal_id,
       });
       await store.bumpTenantAuthzGeneration(principal.tenant_id);
+      await afterAuthzChange(
+        principal,
+        {
+          action: "document.deleted",
+          resource_id: req.params.docId,
+          decision: "changed",
+          reason: (req.body?.reason ?? "admin delete").slice(0, 200),
+        },
+        req.id,
+      );
       return { ...result, request_id: req.id };
     },
   );
@@ -492,6 +546,16 @@ export const governanceRoutes: FastifyPluginAsync<
           actor: principal.principal_id,
         });
         await store.bumpTenantAuthzGeneration(principal.tenant_id);
+        await afterAuthzChange(
+          principal,
+          {
+            action: "version.retired",
+            resource_id: `${req.params.docId}#${req.params.versionId}`,
+            decision: "changed",
+            reason: (req.body?.reason ?? "admin retire").slice(0, 200),
+          },
+          req.id,
+        );
         return { ...result, request_id: req.id };
       } catch (err) {
         if (err instanceof GovernanceIndexError) {
@@ -566,6 +630,71 @@ export const governanceRoutes: FastifyPluginAsync<
         payload: { force: req.body?.force === true },
       });
       return { job_id: job.id, request_id: req.id };
+    },
+  );
+
+  // ---- Step 8：安全审计查询（kb-admin；只读、租户作用域、无内容字段） ----
+
+  app.get<{
+    Querystring: { action?: string; limit?: number };
+  }>(
+    "/admin/security-audit",
+    {
+      ...guard,
+      schema: {
+        description:
+          "安全审计日志（追加-only）：授权拒绝与授权变更事件；只含 id/动作/原因码，不含内容",
+        querystring: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: [
+                "access.denied",
+                "acl.replaced",
+                "document.deleted",
+                "version.retired",
+                "governance.updated",
+              ],
+            },
+            limit: { type: "integer", minimum: 1, maximum: 200 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const limit = req.query.limit ?? 50;
+      const params: unknown[] = [principal.tenant_id, limit];
+      let where = `WHERE tenant_id = $1`;
+      if (req.query.action) {
+        params.push(req.query.action);
+        where += ` AND action = $${params.length}`;
+      }
+      const { rows } = await pool.query<{
+        id: string;
+        action: string;
+        principal_id: string;
+        resource_id: string | null;
+        decision: string;
+        reason: string | null;
+        request_id: string | null;
+        created_at: Date;
+      }>(
+        `SELECT id, action, principal_id, resource_id, decision, reason, request_id, created_at
+           FROM security_audit_log ${where}
+          ORDER BY id DESC LIMIT $2`,
+        params,
+      );
+      return {
+        items: rows.map((r) => ({
+          ...r,
+          id: Number(r.id),
+          created_at: r.created_at.toISOString(),
+        })),
+        request_id: req.id,
+      };
     },
   );
 };

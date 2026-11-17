@@ -14,6 +14,7 @@ import {
   type ObjectStoreConfig,
 } from "./lib/objectStore.js";
 import { uploadLimitsFromEnv, type UploadLimits } from "./lib/fileGuards.js";
+import { secureCacheFromEnv } from "./lib/secureCache.js";
 import { runScanJob, recordScanUnavailable } from "./services/scanService.js";
 import {
   buildIndexServiceDeps,
@@ -197,7 +198,7 @@ export async function buildApp(
 
   await app.register(healthRoutes, { prefix: "/", checkers: opts.checkers });
   await app.register(meRoutes);
-  await app.register(accessRoutes, { store });
+  await app.register(accessRoutes, { store, pool });
   await app.register(adminRoutes, { store });
   await app.register(documentsRoutes, {
     store,
@@ -206,7 +207,14 @@ export async function buildApp(
     clamav,
     limits,
   });
-  await app.register(governanceRoutes, { store, pool, indexDeps });
+  // Step 8：安全查询缓存（§6.5 键成分；治理路由共享同一实例做租户级失效）
+  const secureCache = secureCacheFromEnv();
+  await app.register(governanceRoutes, {
+    store,
+    pool,
+    indexDeps,
+    cache: secureCache,
+  });
   // Step 6：混合检索/重排/证据与引用（生成缺省确定性 mock；真实 provider 经 env 接入）
   const queryDeps: QueryServiceDeps = {
     pool,
@@ -214,15 +222,27 @@ export async function buildApp(
     store,
     generator: buildGenerator(generationConfigFromEnv()),
     reranker: buildRerankerFromEnv(),
+    cache: secureCache,
     ...opts.queryDeps,
   };
   await app.register(queryRoutes, { deps: queryDeps });
   // Step 7：用户反馈（POST /feedback）与管理端待审核队列（级联失效读取时复核）
   await app.register(feedbackRoutes, { store, pool });
 
-  app.get("/openapi.json", { schema: { hide: true } }, async () =>
-    app.swagger(),
-  );
+  // Step 8：调试出口门控——OpenAPI 蓝图默认关闭（fail closed），
+  // 显式 ENABLE_OPENAPI=1（本地/开发 compose）才暴露，避免生产面泄露路由拓扑
+  app.get("/openapi.json", { schema: { hide: true } }, async (req, reply) => {
+    if (process.env["ENABLE_OPENAPI"] !== "1") {
+      return reply.status(404).send({
+        error: {
+          code: "not_found",
+          message: `路由不存在: ${req.method} ${req.url}`,
+          request_id: req.id,
+        },
+      });
+    }
+    return app.swagger();
+  });
 
   return app;
 }

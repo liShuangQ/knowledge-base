@@ -1,10 +1,14 @@
 import type { FastifyPluginAsync } from "fastify";
+import type { Pool } from "pg";
 import { decide } from "@kb/policy";
 import type { PgPolicyStore } from "@kb/policy";
 import { AuthError } from "../plugins/auth.js";
+import { writeSecurityAudit } from "../services/securityAudit.js";
 
 export interface AccessRoutesOptions {
   store: PgPolicyStore;
+  /** Step 8：拒绝事件落 security_audit_log（追加-only 审计） */
+  pool: Pool;
 }
 
 /**
@@ -70,6 +74,16 @@ export const accessRoutes: FastifyPluginAsync<AccessRoutesOptions> = async (
           },
           "access denied by pdp",
         );
+        // Step 8：安全审计（追加-only；原因码不含内容）
+        await writeSecurityAudit(opts.pool, {
+          tenant_id: p.tenant_id,
+          principal_id: p.principal_id,
+          action: "access.denied",
+          resource_id: docId,
+          decision: "deny",
+          reason: d.reason,
+          request_id: req.id,
+        });
         throw new AuthError(403, "forbidden", "无权访问该资源");
       }
       return {

@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "pnpm --filter @kb/policy run build && tsc --noEmit -p tsconfig.test.json",
-    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/upload.test.ts' --exclude 'test/query-security.test.ts' --exclude 'test/visibility.test.ts'",
+    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/upload.test.ts' --exclude 'test/query-security.test.ts' --exclude 'test/visibility.test.ts' --exclude 'test/injection.test.ts' --exclude 'test/revocation.test.ts'",
     "test:security": "pnpm --filter @kb/policy run build && vitest run test/security.test.ts",
     "test:acl-matrix": "pnpm --filter @kb/policy run build && vitest run test/acl-matrix.test.ts",
     "start": "node dist/server.js",
@@ -24,6 +24,8 @@
     "test:retrieval": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/retrieval.test.ts test/pre-baseline.test.ts",
     "test:citation": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/citation.test.ts",
     "test:query-security": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/query-security.test.ts",
+    "test:injection": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/injection.test.ts",
+    "test:revocation": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/revocation.test.ts",
     "test:feedback": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/feedback.test.ts",
     "test:documents-preview": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/documents-preview.test.ts",
     "pre-baseline": "tsx test/pre-baseline-cli.ts",

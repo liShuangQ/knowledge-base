@@ -6,6 +6,11 @@
  * 第 4 道（证据获取授权）：openEvidence 逐条 PDP + manifest 复核；
  * 第 5 道（输出前泄露检查）：答案只由「通过校验的 claims」渲染；claim 引用的
  * evidence_id 必须在本次证据包内、数值/编号必须被证据覆盖，否则删 claim。
+ * Step 8 加固：
+ * - 输出侧注入防线（§12.1）：claim/conflict/gap 命中注入模式 → 确定性删除；
+ * - 安全查询缓存（§6.5）：键含 tenant/权限指纹/authz_generation/index_generation/
+ *   查询规范化/模型与管线版本；命中=同权限面重放（cache_hit 标记），不重复落账本；
+ * - onProgress 进度钩子：SSE 终局验证前只发安全阶段名（无内容）。
  * 日志只记 id/计数/模式（硬规则 8：问题、证据、答案原文不落日志）。
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -23,6 +28,7 @@ import {
   CrossEncoderReranker,
   RETRIEVAL_PIPELINE_VERSION,
   type EvidenceItem,
+  type GenerationRow,
   type HybridSearchDeps,
   type RecallCandidate,
   type RerankProvider,
@@ -32,6 +38,11 @@ import {
   type GenerationProvider,
   type GenerationDraft,
 } from "./generationService.js";
+import {
+  buildQueryCacheKey,
+  type SecureQueryCache,
+} from "../lib/secureCache.js";
+import { scanInjection, hasInjection } from "../lib/injectionGuard.js";
 
 export interface QueryServiceDeps {
   pool: Pool;
@@ -39,7 +50,18 @@ export interface QueryServiceDeps {
   store: PgPolicyStore;
   generator: GenerationProvider;
   reranker?: RerankProvider;
+  /** Step 8 安全查询缓存（缺省不缓存；由 app.ts 按环境构造注入） */
+  cache?: SecureQueryCache;
 }
+
+/** 查询阶段（SSE 安全进度事件只允许这些枚举值，不含任何内容） */
+export type QueryStage =
+  | "retrieving"
+  | "gating"
+  | "reranking"
+  | "evidence"
+  | "generating"
+  | "verifying";
 
 export interface QueryRequestInput {
   question: string;
@@ -80,6 +102,8 @@ export interface QueryResponse {
     recalls: { bm25: number; vector: number };
     pruned_candidates: number;
     dropped_claims: number;
+    /** Step 8：安全缓存命中重放标记（仅命中响应携带） */
+    cache_hit?: boolean;
   };
 }
 
@@ -93,18 +117,73 @@ export function hashAnswer(answer: string | null): string {
     .digest("hex");
 }
 
+export interface RunQueryOptions {
+  /** 安全进度钩子（SSE 用）：只在阶段切换时收到枚举阶段名，绝不收到内容 */
+  onProgress?: (stage: QueryStage) => void;
+}
+
 export async function runQuery(
   deps: QueryServiceDeps,
   principal: PrincipalContext,
   input: QueryRequestInput,
+  opts: RunQueryOptions = {},
 ): Promise<QueryResponse> {
-  const queryId = `q:${randomUUID()}`;
   const asOf = input.asOf ? new Date(`${input.asOf}T00:00:00Z`) : new Date();
   if (Number.isNaN(asOf.getTime())) {
     throw new QueryInputError("as_of 必须是 YYYY-MM-DD");
   }
 
+  // ---- 安全缓存（Step 8，§6.5）：先取索引代际（键成分），命中即同权限面重放 ----
+  // 撤权/删除/ACL 变更 → bumpTenantAuthzGeneration → principal.authz_generation
+  // 每次请求从 DB 重读 → 键必然变化 → 旧缓存不可命中（机制保证，非约定）。
+  const generation = await getActiveGeneration(deps.pool);
+  const cache = deps.cache?.enabled ? deps.cache : undefined;
+  const cacheKey = cache
+    ? buildQueryCacheKey({
+        principal,
+        question: input.question,
+        asOf: input.asOf,
+        domain: input.domain,
+        indexGeneration: generation?.generation_id ?? null,
+        model: deps.generator.model,
+        rerankProvider: deps.reranker?.provider ?? "none",
+      })
+    : undefined;
+  if (cache && cacheKey) {
+    const cached = cache.get<QueryResponse>(cacheKey);
+    if (cached) {
+      // 重放原响应（含原 query_id：反馈按原 run 对账；不重复写 query_run/query_evidence）
+      return { ...cached, meta: { ...cached.meta, cache_hit: true } };
+    }
+  }
+
+  const resp = await executeQuery(deps, principal, input, {
+    asOf,
+    generation,
+    onProgress: opts.onProgress,
+  });
+  // transient 生成失败不缓存（服务恢复后应重试）；其余（含拒答）可安全缓存
+  if (cache && cacheKey && resp.refusal_reason !== "generation_unavailable") {
+    cache.set(cacheKey, principal.tenant_id, resp);
+  }
+  return resp;
+}
+
+async function executeQuery(
+  deps: QueryServiceDeps,
+  principal: PrincipalContext,
+  input: QueryRequestInput,
+  ctx: {
+    asOf: Date;
+    generation: GenerationRow | null;
+    onProgress?: (stage: QueryStage) => void;
+  },
+): Promise<QueryResponse> {
+  const progress = ctx.onProgress ?? (() => undefined);
+  const queryId = `q:${randomUUID()}`;
+
   // ---- 检索（第 2 道在 hybridSearch 内）----
+  progress("retrieving");
   const search = await hybridSearch(deps.search, {
     question: input.question,
     principal: {
@@ -112,7 +191,7 @@ export async function runQuery(
       group_ids: principal.group_ids,
       tenant_id: principal.tenant_id,
     },
-    asOf,
+    asOf: ctx.asOf,
   });
 
   // ---- 第 3 道：manifest 版本终审（current/fallback；blocked/无 manifest 一律拒）----
@@ -124,6 +203,7 @@ export async function runQuery(
 
   // ---- 第 3 道：PDP 批量复核（deny 优先；未明确允许即拒绝）----
   const pdpAllowed = await gateByPdp(deps, principal, versionGated);
+  progress("gating");
 
   // ---- 业务域过滤（Step 7 复核反馈）：授权门之后、重排之前按 PG 业务域收敛候选。
   // 只删候选不引入新候选（不改变授权面）；业务域未下推 OS 索引，走 PG 批量事实 ----
@@ -137,6 +217,7 @@ export async function runQuery(
     : pdpAllowed;
 
   // ---- 重排（只改变已授权候选顺序，不引入新候选）----
+  progress("reranking");
   const rerank = await rerankCandidates(
     {
       question: search.normalized.normalized,
@@ -148,13 +229,13 @@ export async function runQuery(
   );
 
   // ---- 证据包（父块扩展/去重/多样性/预算/冲突标记）----
+  progress("evidence");
   let evidence: EvidenceItem[] = [];
   let pruned = 0;
-  const generation = await getActiveGeneration(deps.pool);
-  if (rerank.ranked.length > 0 && generation) {
+  if (rerank.ranked.length > 0 && ctx.generation) {
     const pack = await buildEvidencePack(
       deps.search.os,
-      physicalIndexName(generation.generation_id),
+      physicalIndexName(ctx.generation.generation_id),
       principal.tenant_id,
       rerank.ranked.map((r) => r.candidate),
       rerank.ranked.map((r) => r.score),
@@ -197,6 +278,7 @@ export async function runQuery(
   }
 
   // ---- 生成结构化草稿（失败 → 拒答，不降级拼凑答案）----
+  progress("generating");
   let draft: GenerationDraft;
   try {
     draft = await deps.generator.generate({
@@ -227,10 +309,12 @@ export async function runQuery(
     return resp;
   }
 
-  // ---- 第 5 道：确定性引用校验 + 渲染 ----
+  // ---- 第 5 道：确定性引用校验 + 注入防线 + 渲染 ----
+  progress("verifying");
   const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
   const claims: VerifiedClaim[] = [];
-  const gaps: string[] = [...draft.missing_evidence];
+  // 模型自报缺口先过注入防线（free text 进用户可见 gaps 的唯一来源）
+  const gaps: string[] = draft.missing_evidence.filter((m) => !hasInjection(m));
   let dropped = 0;
   for (const claim of draft.claims) {
     // evidence_id 必须存在且属于本次证据包（未知/越权 id 一律不进答案）
@@ -240,6 +324,15 @@ export async function runQuery(
     if (cited.length === 0) {
       dropped += 1;
       gaps.push(`claim 引用的证据不在本次证据包内，已删除。`);
+      continue;
+    }
+    // Step 8 注入防线（§12.1）：claim 命中注入模式 → 确定性删除（不劝阻、不过滤改写）
+    const injected = scanInjection(claim.text);
+    if (injected.length > 0) {
+      dropped += 1;
+      gaps.push(
+        `claim 命中疑似提示注入模式（${injected.map((m) => m.pattern_id).join("、")}），已删除。`,
+      );
       continue;
     }
     // 数值/编号支持度校验（verify.ts：代码执行，不交给模型）
@@ -274,6 +367,7 @@ export async function runQuery(
     });
   }
   for (const c of draft.conflicts) {
+    if (hasInjection(c.description)) continue; // 注入防线：描述命中即整条丢弃
     if (
       c.evidence_ids.length > 0 &&
       c.evidence_ids.every((id) => byId.has(id))
