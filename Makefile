@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-e2e reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 5：切块、索引代际与可见性发布）"
@@ -99,3 +99,8 @@ test-feedback: ## Step 7：反馈提交/校验/级联失效（真实 PG/Keycloak
 
 test-e2e: ## Step 7：Playwright E2E 全流程（登录/上传/问答/证据/反馈/撤权/管理页；需先 make up）
 	pnpm --filter @kb/web run test:e2e
+
+test-documents-preview: ## Step 7 复核反馈：文件名/搜索/解析预览/业务域过滤（真实 PG/OS；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run test:documents-preview; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc

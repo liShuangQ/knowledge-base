@@ -17,6 +17,7 @@ type FeedbackType = "helpful" | "not_helpful" | "outdated";
 export function AskPanel() {
   const [question, setQuestion] = useState("");
   const [asOf, setAsOf] = useState("");
+  const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<QueryResult | null>(null);
@@ -49,6 +50,7 @@ export function AskPanel() {
         body: jsonBody({
           question: question.trim(),
           ...(asOf ? { as_of: asOf } : {}),
+          ...(domain.trim() ? { domain: domain.trim() } : {}),
         }),
       });
       if (!res.ok) {
@@ -142,6 +144,19 @@ export function AskPanel() {
               type="date"
               value={asOf}
               onChange={(e) => setAsOf(e.target.value)}
+            />
+          </div>
+          <div className="field" style={{ flex: "0 0 240px" }}>
+            <label htmlFor="ask-domain">
+              业务域（可选）
+              <span className="hint">只在该业务域的文档内作答</span>
+            </label>
+            <input
+              id="ask-domain"
+              type="text"
+              value={domain}
+              onChange={(e) => setDomain(e.target.value)}
+              placeholder="如 finance；留空不限"
             />
           </div>
           <div className="field" style={{ flex: "0 0 auto" }}>

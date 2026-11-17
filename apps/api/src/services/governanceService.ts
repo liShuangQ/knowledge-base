@@ -27,6 +27,8 @@ export interface DocListItem {
   version_count: number;
   latest_version_id: string | null;
   latest_status: string | null;
+  /** 最新版本原始文件名（Step 7 复核反馈：列表保留用户可识别的文件名） */
+  latest_filename: string | null;
   updated_at: string;
 }
 
@@ -38,6 +40,7 @@ interface DocRow {
   version_count: string;
   latest_version_id: string | null;
   latest_status: string | null;
+  latest_filename: string | null;
   updated_at: Date;
 }
 
@@ -48,6 +51,8 @@ export async function listDocuments(
   filter: {
     status?: string;
     domain?: string;
+    /** 搜索：doc_id 或最新版本原始文件名的子串（ILIKE；通配符转义） */
+    q?: string;
     limit?: number;
     offset?: number;
   } = {},
@@ -62,11 +67,17 @@ export async function listDocuments(
     params.push(filter.domain);
     clauses.push(`d.domain = $${params.length}`);
   }
+  if (filter.q) {
+    params.push(`%${filter.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+    clauses.push(
+      `(d.doc_id ILIKE $${params.length} OR latest.original_filename ILIKE $${params.length})`,
+    );
+  }
   const where = `WHERE ${clauses.join(" AND ")}`;
   const total = await pool.query<{ n: string }>(
     `SELECT COUNT(*) AS n FROM source_document d
      LEFT JOIN LATERAL (
-       SELECT version_id, status FROM source_version v
+       SELECT version_id, status, original_filename FROM source_version v
        WHERE v.tenant_id = d.tenant_id AND v.doc_id = d.doc_id
        ORDER BY recorded_at DESC, id DESC LIMIT 1
      ) latest ON true
@@ -81,10 +92,11 @@ export async function listDocuments(
     `SELECT d.doc_id, d.domain, d.authority_level, d.owner,
             COALESCE(vc.n, 0) AS version_count,
             latest.version_id AS latest_version_id, latest.status AS latest_status,
+            latest.original_filename AS latest_filename,
             d.updated_at
      FROM source_document d
      LEFT JOIN LATERAL (
-       SELECT version_id, status FROM source_version v
+       SELECT version_id, status, original_filename FROM source_version v
        WHERE v.tenant_id = d.tenant_id AND v.doc_id = d.doc_id
        ORDER BY recorded_at DESC, id DESC LIMIT 1
      ) latest ON true
@@ -106,6 +118,7 @@ export async function listDocuments(
       version_count: Number(r.version_count),
       latest_version_id: r.latest_version_id,
       latest_status: r.latest_status,
+      latest_filename: r.latest_filename,
       updated_at: new Date(r.updated_at).toISOString(),
     })),
     Number(total.rows[0]?.n ?? 0),

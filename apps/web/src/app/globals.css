@@ -807,3 +807,30 @@ textarea:focus {
   margin: 16px 0;
   padding-top: 14px;
 }
+
+/* ---- 解析内容预览 ---- */
+.preview-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.preview-block {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.preview-meta {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.preview-text {
+  white-space: pre-wrap;
+  font-size: 13px;
+}

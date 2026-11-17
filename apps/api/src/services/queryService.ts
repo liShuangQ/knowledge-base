@@ -45,6 +45,8 @@ export interface QueryRequestInput {
   question: string;
   /** 业务有效时间（YYYY-MM-DD；缺省 now） */
   asOf?: string;
+  /** 业务域过滤（Step 7 复核反馈）：只在该业务域文档内检索作答；缺省不限 */
+  domain?: string;
 }
 
 export interface VerifiedClaim {
@@ -123,13 +125,24 @@ export async function runQuery(
   // ---- 第 3 道：PDP 批量复核（deny 优先；未明确允许即拒绝）----
   const pdpAllowed = await gateByPdp(deps, principal, versionGated);
 
+  // ---- 业务域过滤（Step 7 复核反馈）：授权门之后、重排之前按 PG 业务域收敛候选。
+  // 只删候选不引入新候选（不改变授权面）；业务域未下推 OS 索引，走 PG 批量事实 ----
+  const domainFiltered = input.domain
+    ? await gateByDomain(
+        deps.pool,
+        principal.tenant_id,
+        pdpAllowed,
+        input.domain,
+      )
+    : pdpAllowed;
+
   // ---- 重排（只改变已授权候选顺序，不引入新候选）----
   const rerank = await rerankCandidates(
     {
       question: search.normalized.normalized,
       terms: search.normalized.terms,
       codes: search.normalized.codes,
-      candidates: pdpAllowed,
+      candidates: domainFiltered,
     },
     deps.reranker ? { provider: deps.reranker } : {},
   );
@@ -368,6 +381,24 @@ export async function gateByPdp(
     );
   }
   return candidates.filter((c) => decisions.get(c.docId)?.decision === "allow");
+}
+
+/** 业务域收敛：只保留 source_document.domain === domain 的候选（域为空即不匹配） */
+export async function gateByDomain(
+  pool: Pool,
+  tenantId: string,
+  candidates: RecallCandidate[],
+  domain: string,
+): Promise<RecallCandidate[]> {
+  const docIds = [...new Set(candidates.map((c) => c.docId))];
+  if (docIds.length === 0) return [];
+  const { rows } = await pool.query<{ doc_id: string }>(
+    `SELECT doc_id FROM source_document
+      WHERE tenant_id = $1 AND doc_id = ANY($2) AND domain = $3`,
+    [tenantId, docIds, domain],
+  );
+  const allowed = new Set(rows.map((r) => r.doc_id));
+  return candidates.filter((c) => allowed.has(c.docId));
 }
 
 // ---------------------------------------------------------------------------

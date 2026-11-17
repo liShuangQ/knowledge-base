@@ -201,6 +201,7 @@ export const documentsRoutes: FastifyPluginAsync<
     Querystring: {
       status?: string;
       domain?: string;
+      q?: string;
       limit?: number;
       offset?: number;
     };
@@ -210,12 +211,13 @@ export const documentsRoutes: FastifyPluginAsync<
       preHandler: app.authenticate,
       schema: {
         description:
-          "文档列表（本租户）。kb-admin 全量；普通用户逐文档过 PDP，deny 的文档不进入结果",
+          "文档列表（本租户）。kb-admin 全量；普通用户逐文档过 PDP，deny 的文档不进入结果。q=按 doc_id/文件名搜索",
         querystring: {
           type: "object",
           properties: {
             status: { type: "string", maxLength: 32 },
             domain: { type: "string", maxLength: 255 },
+            q: { type: "string", maxLength: 255 },
             limit: { type: "integer", minimum: 1, maximum: 200 },
             offset: { type: "integer", minimum: 0 },
           },
@@ -239,6 +241,7 @@ export const documentsRoutes: FastifyPluginAsync<
                     version_count: { type: "integer" },
                     latest_version_id: { type: ["string", "null"] },
                     latest_status: { type: ["string", "null"] },
+                    latest_filename: { type: ["string", "null"] },
                     updated_at: { type: "string" },
                   },
                 },
@@ -258,6 +261,7 @@ export const documentsRoutes: FastifyPluginAsync<
       const [items] = await listDocuments(pool, principal.tenant_id, {
         status: req.query.status,
         domain: req.query.domain,
+        q: req.query.q,
         limit: fetchLimit,
         offset: principal.roles.includes("kb-admin") ? req.query.offset : 0,
       });
@@ -265,6 +269,7 @@ export const documentsRoutes: FastifyPluginAsync<
         const [, total] = await listDocuments(pool, principal.tenant_id, {
           status: req.query.status,
           domain: req.query.domain,
+          q: req.query.q,
           limit: 1,
         });
         return { items, total, request_id: req.id };
@@ -273,7 +278,18 @@ export const documentsRoutes: FastifyPluginAsync<
         principal.tenant_id,
         items.map((i) => i.doc_id),
       );
+      // 删除/阻断（manifest.blocked）的文档对普通用户从列表消失（admin 全量治理视图保留）
+      const blocked = new Set(
+        (
+          await pool.query<{ doc_id: string }>(
+            `SELECT doc_id FROM query_visibility_manifest
+              WHERE tenant_id = $1 AND doc_id = ANY($2) AND blocked`,
+            [principal.tenant_id, items.map((i) => i.doc_id)],
+          )
+        ).rows.map((r) => r.doc_id),
+      );
       const visible = items.filter((i) => {
+        if (blocked.has(i.doc_id)) return false;
         const d = decide(
           principal,
           { tenant_id: principal.tenant_id, doc_id: i.doc_id },
@@ -347,6 +363,113 @@ export const documentsRoutes: FastifyPluginAsync<
         throw new AuthError(404, "not_found", "版本不存在");
       }
       return { ...version, request_id: req.id };
+    },
+  );
+
+  // Step 7 复核反馈：解析内容预览（DocumentIR 文本块，非原始文件回传）。
+  // 内容出口门控：PDP（deny/缺失一律 404）+ manifest 版本终审——普通用户仅可预览
+  // current/fallback 版本；kb-admin（治理需要）可显式指定任意版本复核解析结果。
+  app.get<{
+    Params: { docId: string };
+    Querystring: { version_id?: string };
+  }>(
+    "/documents/:docId/preview",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "解析内容预览：返回该版本 DocumentIR 的文本块（含章节路径/页码/置信度）。默认 manifest 当前版本",
+        params: docIdParam,
+        querystring: {
+          type: "object",
+          properties: {
+            version_id: { type: "string", minLength: 3, maxLength: 255 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req, reply) => {
+      const principal = req.principal!;
+      const { docId } = req.params;
+      await requireDocVisible(principal, docId);
+      const { rows: mRows } = await pool.query<{
+        current_version_id: string | null;
+        fallback_version_id: string | null;
+        blocked: boolean;
+      }>(
+        `SELECT current_version_id, fallback_version_id, blocked
+           FROM query_visibility_manifest
+          WHERE tenant_id = $1 AND doc_id = $2`,
+        [principal.tenant_id, docId],
+      );
+      const manifest = mRows[0];
+      const visibleSet = new Set(
+        manifest
+          ? [manifest.current_version_id, manifest.fallback_version_id].filter(
+              (v): v is string => Boolean(v),
+            )
+          : [],
+      );
+      const isAdmin = principal.roles.includes("kb-admin");
+      const versionId =
+        req.query.version_id ?? manifest?.current_version_id ?? undefined;
+      if (!manifest || manifest.blocked || !versionId) {
+        throw new AuthError(404, "not_found", "文档无可预览的已发布版本");
+      }
+      if (!isAdmin && !visibleSet.has(versionId)) {
+        throw new AuthError(
+          404,
+          "not_found",
+          "版本不在当前可见范围内，无法预览",
+        );
+      }
+      const { rows } = await pool.query<{
+        original_filename: string | null;
+        parser_name: string | null;
+        parser_version: string | null;
+        quality_status: string | null;
+        blocks:
+          | {
+              block_id: string;
+              type: string;
+              text: string;
+              section_path?: string[] | null;
+              page?: number | null;
+              confidence?: number;
+              provenance?: string;
+            }[]
+          | null;
+      }>(
+        `SELECT v.original_filename, v.parser_name, v.parser_version,
+                r.quality_status, r.ir->'blocks' AS blocks
+           FROM source_version v
+           LEFT JOIN LATERAL (
+             SELECT quality_status, ir FROM document_ir r2
+              WHERE r2.tenant_id = v.tenant_id AND r2.doc_id = v.doc_id
+                AND r2.version_id = v.version_id
+              ORDER BY r2.created_at DESC, r2.id DESC LIMIT 1
+           ) r ON true
+          WHERE v.tenant_id = $1 AND v.doc_id = $2 AND v.version_id = $3`,
+        [principal.tenant_id, docId, versionId],
+      );
+      const row = rows[0];
+      if (!row || !row.blocks) {
+        throw new AuthError(404, "not_found", "该版本尚无解析结果");
+      }
+      reply.header("cache-control", "no-store");
+      return {
+        doc_id: docId,
+        version_id: versionId,
+        is_current: versionId === manifest.current_version_id,
+        original_filename: row.original_filename,
+        parser: row.parser_name
+          ? `${row.parser_name} ${row.parser_version ?? ""}`.trim()
+          : null,
+        quality_status: row.quality_status,
+        blocks: row.blocks,
+        request_id: req.id,
+      };
     },
   );
 };

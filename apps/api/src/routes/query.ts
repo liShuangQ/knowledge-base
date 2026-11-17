@@ -25,7 +25,7 @@ export async function queryRoutes(
   const { deps } = opts;
 
   app.post<{
-    Body: { question?: unknown; as_of?: unknown };
+    Body: { question?: unknown; as_of?: unknown; domain?: unknown };
   }>(
     "/query",
     {
@@ -37,6 +37,7 @@ export async function queryRoutes(
           properties: {
             question: { type: "string", minLength: 2, maxLength: 500 },
             as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+            domain: { type: "string", minLength: 1, maxLength: 255 },
           },
           additionalProperties: false,
         },
@@ -47,8 +48,16 @@ export async function queryRoutes(
       const question = String(req.body.question);
       const asOf =
         typeof req.body.as_of === "string" ? req.body.as_of : undefined;
+      const domain =
+        typeof req.body.domain === "string" && req.body.domain.trim()
+          ? req.body.domain.trim()
+          : undefined;
       try {
-        const resp = await runQuery(deps, principal, { question, asOf });
+        const resp = await runQuery(deps, principal, {
+          question,
+          asOf,
+          domain,
+        });
         // 日志不落问题/答案/证据内容（硬规则 8）；只记模式与计数
         req.log.info(
           {

@@ -17,6 +17,7 @@ const LIMIT = 20;
 interface SearchParams {
   status?: string;
   domain?: string;
+  q?: string;
   offset?: string;
 }
 
@@ -29,6 +30,7 @@ export default async function DocumentsPage({
   const params = await searchParams;
   const status = params.status?.trim() || undefined;
   const domain = params.domain?.trim() || undefined;
+  const q = params.q?.trim() || undefined;
   const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
 
   const qs = new URLSearchParams();
@@ -36,6 +38,7 @@ export default async function DocumentsPage({
   qs.set("offset", String(offset));
   if (status) qs.set("status", status);
   if (domain) qs.set("domain", domain);
+  if (q) qs.set("q", q);
 
   try {
     const data = await apiJson<{ items: DocumentListItem[]; total: number }>(
@@ -76,6 +79,19 @@ export default async function DocumentsPage({
                 placeholder="如 finance"
               />
             </div>
+            <div className="field" style={{ flex: "1.4 1 0" }}>
+              <label htmlFor="filter-q">
+                搜索
+                <span className="hint">文件名或文档 ID 子串</span>
+              </label>
+              <input
+                id="filter-q"
+                type="text"
+                name="q"
+                defaultValue={q ?? ""}
+                placeholder="如 报销制度.md"
+              />
+            </div>
             <div className="field" style={{ flex: "0 0 auto" }}>
               <label>&nbsp;</label>
               <button className="btn" type="submit">
@@ -95,7 +111,7 @@ export default async function DocumentsPage({
             <table className="table">
               <thead>
                 <tr>
-                  <th>文档 ID</th>
+                  <th>文件名 / 文档 ID</th>
                   <th>业务域</th>
                   <th>权威级别</th>
                   <th>版本数</th>
@@ -110,8 +126,9 @@ export default async function DocumentsPage({
                       <Link
                         href={`/documents/${encodeURIComponent(doc.doc_id)}`}
                       >
-                        {doc.doc_id}
+                        {doc.latest_filename || doc.doc_id}
                       </Link>
+                      <div className="mono muted">{doc.doc_id}</div>
                     </td>
                     <td>{doc.domain ?? "—"}</td>
                     <td>
@@ -134,7 +151,7 @@ export default async function DocumentsPage({
           offset={offset}
           limit={LIMIT}
           total={data.total}
-          baseParams={{ status, domain }}
+          baseParams={{ status, domain, q }}
           basePath="/documents"
         />
       </div>

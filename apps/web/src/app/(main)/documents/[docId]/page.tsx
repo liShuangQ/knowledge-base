@@ -12,7 +12,7 @@ import {
   statusLabel,
 } from "@/lib/constants";
 import { formatBytes, formatTime } from "@/lib/format";
-import type { DocumentDetail, VersionView } from "@/lib/types";
+import type { DocumentDetail, DocumentPreview, VersionView } from "@/lib/types";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { ApiErrorState, NotFound, StatusBadge } from "@/components/ui";
 
@@ -161,12 +161,26 @@ export default async function DocumentDetailPage({
     const stillMoving = doc.versions.some(
       (v) => !STABLE_STATUSES.has(v.status),
     );
+    const currentVersion = doc.versions.find(
+      (v) => v.version_id === doc.manifest.current_version_id,
+    );
+    // 解析内容预览（当前已发布版本；未发布/无解析结果时为 null，仅显示提示）
+    const preview =
+      doc.manifest.current_version_id && !doc.manifest.blocked
+        ? await apiJson<DocumentPreview>(
+            `/documents/${encodeURIComponent(docId)}/preview`,
+            { token: session.access_token },
+          ).catch(() => null)
+        : null;
     return (
       <div>
         <AutoRefresh enabled={stillMoving} />
-        <h1 className="page-title mono">{doc.doc_id}</h1>
+        <h1 className="page-title">
+          {currentVersion?.original_filename || doc.doc_id}
+        </h1>
         <p className="page-sub">
-          业务域 {doc.domain ?? "—"} · 权威级别{" "}
+          <span className="mono muted">{doc.doc_id}</span> · 业务域{" "}
+          {doc.domain ?? "—"} · 权威级别{" "}
           {AUTHORITY_LABELS[doc.authority_level] ?? doc.authority_level} · 来源{" "}
           {doc.source_type} · 创建 {formatTime(doc.created_at)}
         </p>
@@ -185,6 +199,46 @@ export default async function DocumentDetailPage({
             {stillMoving ? " · 状态流转中，页面自动刷新" : ""}
           </div>
         )}
+
+        <div className="card">
+          <h2 className="card-title">
+            解析内容预览
+            <span className="hint">
+              {preview
+                ? `${preview.original_filename ?? ""} · ${preview.parser ?? ""} · ${
+                    preview.blocks.length
+                  } 块`
+                : "发布后可查看 DocumentIR 解析文本"}
+            </span>
+          </h2>
+          {preview ? (
+            <div className="preview-blocks">
+              {preview.blocks.map((b) => (
+                <div className="preview-block" key={b.block_id}>
+                  <div className="preview-meta">
+                    {b.page != null ? (
+                      <span className="tag">第 {b.page} 页</span>
+                    ) : null}
+                    {b.section_path?.length ? (
+                      <span className="tag">{b.section_path.join(" › ")}</span>
+                    ) : null}
+                    <span className="tag">{b.type}</span>
+                    {typeof b.confidence === "number" && b.confidence < 0.9 ? (
+                      <span className="tag">
+                        置信度 {b.confidence.toFixed(2)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="preview-text">{b.text}</div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted">
+              当前无可预览内容（文档尚未发布或尚无解析结果）。
+            </p>
+          )}
+        </div>
 
         <div className="card">
           <h2 className="card-title">

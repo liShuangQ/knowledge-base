@@ -147,7 +147,7 @@ export function AdminDocOps({
     );
     if (res.ok) {
       setNote("文档已删除（可见性栅栏立即生效，派生引用与反馈级联失效）");
-      router.push("/admin");
+      // 同路径带查询参数时 router.push 不会改写 URL（实测），仅刷新数据即可
       router.refresh();
     } else setError(errOf(res.data, res.status));
   }

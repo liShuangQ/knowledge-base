@@ -26,7 +26,28 @@ export interface DocumentListItem {
   version_count: number;
   latest_version_id: string | null;
   latest_status: string | null;
+  latest_filename: string | null;
   updated_at: string;
+}
+
+export interface DocumentPreviewBlock {
+  block_id: string;
+  type: string;
+  text: string;
+  section_path?: string[] | null;
+  page?: number | null;
+  confidence?: number;
+  provenance?: string;
+}
+
+export interface DocumentPreview {
+  doc_id: string;
+  version_id: string;
+  is_current: boolean;
+  original_filename: string | null;
+  parser: string | null;
+  quality_status: string | null;
+  blocks: DocumentPreviewBlock[];
 }
 
 export interface VersionView {

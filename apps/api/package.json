@@ -25,6 +25,7 @@
     "test:citation": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/citation.test.ts",
     "test:query-security": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/query-security.test.ts",
     "test:feedback": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/feedback.test.ts",
+    "test:documents-preview": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/documents-preview.test.ts",
     "pre-baseline": "tsx test/pre-baseline-cli.ts",
     "reconcile": "tsx src/scripts/reconcile.ts"
   },

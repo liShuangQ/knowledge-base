@@ -63,16 +63,25 @@ async function logout(page: Page) {
   await expect(page).toHaveURL(/\/login/);
 }
 
-/** 在 /documents/<docId> 详情页等待版本状态出现目标文本（badge） */
+/** 在 /documents/<docId> 详情页等待版本到达目标状态。
+ *  只认「当前步骤高亮」与版本卡徽标——状态机上常驻的步骤标签（如"已发布"字样）
+ *  任何时候都存在，不能作为状态判据（假通过教训）。 */
 async function waitStatus(page: Page, texts: string[], timeout = 240_000) {
   await expect
     .poll(
       async () => {
         await page.reload();
-        const badges = await page
-          .locator(".version-card .badge, .version-card .step")
+        const current = await page
+          .locator(".version-card .step.current")
+          .first()
+          .textContent()
+          .catch(() => null);
+        const headBadges = await page
+          .locator(".version-card .version-head .badge")
           .allTextContents();
-        return badges.some((b) => texts.some((t) => b.includes(t)));
+        return [current ?? "", ...headBadges].some((b) =>
+          texts.some((t) => b.includes(t)),
+        );
       },
       { timeout, interval: 5_000 },
     )
@@ -133,6 +142,16 @@ test("admin 在管理页为文档配置 ACL（group:finance allow）", async ({
   await row.locator("select").nth(1).selectOption("allow");
   await page.getByRole("button", { name: "保存 ACL" }).click();
   await expect(page.locator(".alert.info").first()).toContainText("ACL 已保存");
+  // 顺带设置业务域 finance（供问答页按业务域过滤用例使用）
+  const domainInput = page
+    .locator(".card .section-divider")
+    .first()
+    .locator('input[type="text"]');
+  await domainInput.fill("finance");
+  await page.getByRole("button", { name: "保存业务属性" }).click();
+  await expect(page.locator(".alert.info").first()).toContainText(
+    "业务属性已更新",
+  );
   await logout(page);
 });
 
@@ -157,7 +176,11 @@ test("文档走完扫描/解析/质检，必要时重建索引直至已发布", 
     }
   }
   await waitStatus(page, ["已发布"]);
-  await expect(page.locator(".alert.ok")).toContainText("可见性正常");
+  // 终态必须是真实的"已发布"（当前步骤高亮），且 manifest 已有当前版本（非 "—"）
+  await expect(page.locator(".stateflow .step.current").first()).toContainText(
+    "已发布",
+  );
+  await expect(page.locator(".alert.ok")).toContainText("当前版本 ver:");
   await logout(page);
 });
 
@@ -165,14 +188,40 @@ test("alice 问答：答案带引用，可打开证据原文定位并提交反�
   page,
 }) => {
   await login(page, "alice");
-  // 授权后 alice 可见文档详情与状态机可视化（已发布）
+  // 授权后 alice 可见文档详情：文件名标题 + 解析内容预览 + 状态机可视化（已发布）
   await page.goto(`/documents/${encodeURIComponent(docId)}`);
-  await expect(page.locator(".page-title")).toContainText(docId);
+  await expect(page.locator(".page-title")).toContainText("travel-policy-e2e");
+  await expect(page.locator(".preview-blocks")).toBeVisible();
+  await expect(
+    page.locator(".preview-block").filter({ hasText: CODE }),
+  ).toBeVisible();
   await expect(page.locator(".stateflow")).toBeVisible();
   await expect(page.locator(".stateflow .step.current")).toContainText(
     "已发布",
   );
+  // 列表以文件名展示（搜索框可用）
+  await page.goto("/documents");
+  await expect(
+    page.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toContainText("travel-policy-e2e");
+  await page.locator("#filter-q").fill("travel-policy-e2e");
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect(
+    page.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toBeVisible();
+  // 问答：可按业务域限定（finance 命中；错误域拒答零泄露）
   await page.goto("/ask");
+  await page.locator("#ask-domain").fill("finance");
+  await page
+    .locator("#ask-question")
+    .fill(`${CODE} 报销单需要在多少个工作日内提交财务部`);
+  await page.getByRole("button", { name: "提问" }).click();
+  await expect(page.getByText("回答完成")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(".answer-block")).toContainText(SECRET);
+  await page.locator("#ask-domain").fill("legal-not-exists");
+  await page.getByRole("button", { name: "提问" }).click();
+  await expect(page.getByText("本次未作答")).toBeVisible({ timeout: 60_000 });
+  await page.locator("#ask-domain").fill("");
   await page
     .locator("#ask-question")
     .fill(`${CODE} 报销单需要在多少个工作日内提交财务部`);
@@ -200,7 +249,9 @@ test("bob 无权限：列表/详情不可见、问答不泄露、管理页 403",
   await login(page, "bob");
   // 列表不出现该文档（API 侧 PDP 已过滤，前端无从显示）
   await page.goto("/documents");
-  await expect(page.locator(`a[href*="${docId}"]`)).toHaveCount(0);
+  await expect(
+    page.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toHaveCount(0);
   // 详情直链 404
   await page.goto(`/documents/${encodeURIComponent(docId)}`);
   await expect(page.locator(".state-block.error")).toContainText("404");
@@ -240,7 +291,10 @@ test("admin 删除文档：反馈级联失效不回显、alice 侧立即不可�
   await page.goto(`/admin?doc=${encodeURIComponent(docId)}`);
   page.once("dialog", (d) => void d.accept());
   await page.getByRole("button", { name: "删除文档…" }).click();
-  await expect(page).toHaveURL(/\/admin$/);
+  await expect(page.locator(".alert.info").first()).toContainText(
+    "文档已删除",
+    { timeout: 30_000 },
+  );
   // 反馈队列：关联证据失效 → 不回显摘要（本套件开头已清残库，此处全量失效）
   await page.goto("/admin/feedback");
   await expect(page.locator(".badge.danger").first()).toContainText("已失效", {
@@ -256,7 +310,9 @@ test("admin 删除文档：反馈级联失效不回显、alice 侧立即不可�
   const alice = await aliceCtx.newPage();
   await login(alice, "alice");
   await alice.goto("/documents");
-  await expect(alice.locator(`a[href*="${docId}"]`)).toHaveCount(0);
+  await expect(
+    alice.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toHaveCount(0);
   await alice.goto("/ask");
   await alice
     .locator("#ask-question")
