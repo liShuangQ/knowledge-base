@@ -164,8 +164,11 @@ export async function createGeneration(
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(727005)");
+    // 序号取 MAX+1 而非 COUNT+1：building 残留被清理后会留下序号空洞，
+    // COUNT+1 会与现存 id 撞主键（Step 10 真实嵌入切换期实测踩坑）
     const { rows } = await client.query<{ n: string }>(
-      `SELECT COUNT(*) AS n FROM index_generation WHERE fingerprint = $1`,
+      `SELECT COALESCE(MAX((regexp_match(generation_id, ':([0-9]+)$'))[1]::int), 0) AS n
+       FROM index_generation WHERE fingerprint = $1`,
       [fingerprint],
     );
     const seq = Number(rows[0]?.n ?? 0) + 1;

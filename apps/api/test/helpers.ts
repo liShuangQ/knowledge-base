@@ -10,6 +10,12 @@ loadEnvFile();
 // 即使 .env 配了真实 provider（容器内生效），集成测试也只验证状态机/权限/失效，
 // 不验证模型质量；loadEnvFile 不覆盖已存在的键，此赋值对后续 loadEnvFile 调用稳定。
 process.env["WIKI_COMPILER_MODE"] = "mock";
+// Step 10：同理钉死问答生成 / Agent 网关 / 嵌入为 mock——.env 配真实 provider 后
+// 测试仍必须离线确定性（真实模型会引入网络/延迟/非确定输出，破坏断言语义；
+// 换嵌入模型还会改变管线指纹导致测试索引代际漂移）
+process.env["GENERATION_PROVIDER"] = "mock";
+process.env["AGENT_PROVIDER"] = "mock";
+process.env["EMBEDDING_PROVIDER"] = "mock";
 
 const dsn = process.env["DATABASE_URL"];
 export const hasDatabase = Boolean(dsn);

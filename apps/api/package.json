@@ -30,6 +30,8 @@
     "test:documents-preview": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/documents-preview.test.ts",
     "pre-baseline": "tsx test/pre-baseline-cli.ts",
     "reconcile": "tsx src/scripts/reconcile.ts",
+    "reindex:mock": "tsx src/scripts/reindex.ts --mock",
+    "reindex:env": "tsx src/scripts/reindex.ts",
     "test:wiki": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/wiki.test.ts",
     "test:wiki-acl": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/wiki-acl.test.ts",
     "test:wiki-invalidation": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/wiki-invalidation.test.ts",

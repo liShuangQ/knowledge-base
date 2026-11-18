@@ -30,8 +30,12 @@ migrate: ## 执行数据库迁移（幂等，重复执行返回 无待执行迁�
 	pnpm --filter @kb/api run migrate
 
 test: ## 全部回归测试（需先 make up；测试期间暂停 api/worker 容器保证队列断言确定性）
+# 真实嵌入接入后：测试强制 mock 指纹（helpers 钉死），与生产真实嵌入代际
+# 在共享库上互斥 → 测试前切 mock 代际、测完按 .env 切回（指纹一致时 no-op）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm -r run test; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-security: ## Step 2：认证与主体边界测试（401/伪造头/角色边界；需先 make up）

@@ -172,7 +172,7 @@ export async function runAgentQuery(
     wikiContext,
     wikiSeen,
   });
-  const budget = new Budget({
+  const budgetSpec = {
     maxModelCalls: 8,
     maxToolCalls: 12,
     maxRounds: 4,
@@ -184,7 +184,19 @@ export async function runAgentQuery(
     deadlineMs: 90_000,
     finalReserveModelCalls: 1,
     ...deps.budgetSpec,
-  });
+  };
+  // 思考模型 per-call 输出上限（AGENT_MAX_OUTPUT_TOKENS）可能超过总输出预算缺省
+  // （思考 token 计入 completion）——总预算按 perCall×(轮次+终局预留) 联动抬高，
+  // 否则首次预占即 token_limit（Agent 完全无法启动）
+  const perCallTokens = Math.min(
+    deps.gateway.profile.limits.maxOutputTokens,
+    8192,
+  );
+  budgetSpec.maxOutputTokens = Math.max(
+    budgetSpec.maxOutputTokens,
+    perCallTokens * (budgetSpec.maxRounds + budgetSpec.finalReserveModelCalls),
+  );
+  const budget = new Budget(budgetSpec);
   const ledger = new EvidenceLedger(queryId);
   const transcript = new ProtocolTranscript(
     AGENT_SYSTEM_PROMPT,
@@ -788,15 +800,20 @@ export function buildAgentGatewayFromEnv(): ModelGateway {
         "AGENT_PROVIDER=openai 需要 AGENT_BASE_URL/AGENT_API_KEY/AGENT_MODEL（fail closed）",
       );
     }
+    // openai 包的 baseURL 语义是「已含版本段的完整基址」（默认 …/v1），
+    // 请求直接拼 /chat/completions。AGENT_BASE_URL 沿用仓库惯例（不带 /v1，
+    // 与 WIKI_COMPILER_URL/GENERATION_BASE_URL 一致）→ 此处规范化补 /v1，
+    // 否则会打到网关前端页（返回 HTML 而非 JSON）
+    const apiBase = `${baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1`;
     const profile = profileFromConfig({
       provider: "openai-compatible",
-      baseURL: baseUrl,
+      baseURL: apiBase,
       api: process.env["AGENT_API"] ?? "chat_completions",
       model,
       timeoutMs: num(process.env["AGENT_TIMEOUT_MS"], 45_000),
       maxOutputTokens: num(process.env["AGENT_MAX_OUTPUT_TOKENS"], 2_048),
     });
-    const opts = { apiKey, baseURL: baseUrl, profile };
+    const opts = { apiKey, baseURL: apiBase, profile };
     return process.env["AGENT_API"] === "responses"
       ? new ResponsesAdapter(opts)
       : new ChatCompletionsAdapter(opts);

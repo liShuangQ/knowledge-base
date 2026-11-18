@@ -260,7 +260,13 @@ export function buildGenerator(config: {
         "GENERATION_BASE_URL/GENERATION_API_KEY/GENERATION_MODEL 未配置（openai provider fail closed）",
       );
     }
-    return new OpenAICompatibleGenerator({ baseUrl, apiKey, model });
+    return new OpenAICompatibleGenerator({
+      baseUrl,
+      apiKey,
+      model,
+      // 思考模型（reasoning 计入 completion）需要更长超时；缺省 60s
+      timeoutMs: Number(process.env["GENERATION_TIMEOUT_MS"]) || undefined,
+    });
   }
   throw new GenerationError(`未知生成 provider: ${config.provider}`);
 }
