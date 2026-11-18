@@ -18,10 +18,10 @@
 | Monorepo | pnpm workspace | 锁定 Node（≥20）/ pnpm 版本；不在运行时使用 latest |
 | API / 检索 / Agent | Node.js + TypeScript + Fastify + Zod | Agent harness 必须使用官方 `openai` npm 包 |
 | 解析 Worker | Python（FastAPI / Worker） | 复杂格式解析不强行塞进 Node 进程 |
-| Web | Next.js + TypeScript | 最小可用，不做大而全门户 |
+| Web | Next.js + TypeScript | 前期最小可用，不做大而全门户，后续补充 |
 | 元数据 | PostgreSQL | 来源、版本、ACL、任务、manifest、Wiki、评测 |
 | 检索 | OpenSearch + 中文分析器插件 | BM25、k-NN、前置过滤、索引代际 |
-| 对象存储 | 本地 MinIO（生产 S3 兼容） | 不可变原文、页面图、解析产物 |
+| 对象存储 | 本地 RustFS（生产 S3 兼容） | 不可变原文、页面图、解析产物 |
 | 队列 | PostgreSQL outbox + `FOR UPDATE SKIP LOCKED` 任务表 | 先保证可靠与幂等，不提前引入 Kafka |
 | 身份 | 本地 Keycloak（生产替换企业 OIDC） | 测试身份和组固定、可重复 |
 | 模型 | OpenAI 兼容 Chat Completions + Function Calling | 经 ModelGateway 接入；Responses API 仅作可选适配器 |
