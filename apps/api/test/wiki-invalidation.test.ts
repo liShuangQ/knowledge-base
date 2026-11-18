@@ -16,6 +16,7 @@ import { Pool } from "pg";
 import { OpenSearchClient } from "@kb/retrieval";
 import { loadEnvFile } from "../src/lib/env.js";
 import { runJobBatch } from "../src/services/runner.js";
+import { cleanTestWiki } from "./wikiCleanup.js";
 
 loadEnvFile();
 
@@ -36,10 +37,10 @@ const DOC_DEL = `doc:wiki-inv-del-${RUN}`;
 const DOC_ACL = `doc:wiki-inv-acl-${RUN}`;
 const DOC_RET = `doc:wiki-inv-ret-${RUN}`;
 const ALL_DOCS = [DOC_UPD, DOC_DEL, DOC_ACL, DOC_RET];
-const ENTITY_UPD = "差旅上限政策inv";
-const ENTITY_DEL = "供应商准入政策inv";
-const ENTITY_ACL = "培训经费政策inv";
-const ENTITY_RET = "加班餐补政策inv";
+const ENTITY_UPD = "差旅上限政策测试丙";
+const ENTITY_DEL = "供应商准入政策测试丙";
+const ENTITY_ACL = "培训经费政策测试丙";
+const ENTITY_RET = "加班餐补政策测试丙";
 const MARK_V1 = `INVV1${RUN}`;
 const MARK_V2 = `INVV2${RUN}`;
 const MARK_DEL = `INVDEL${RUN}`;
@@ -71,28 +72,6 @@ async function wikiCtx(
   return (res.json() as QueryBody).wiki;
 }
 
-async function cleanWiki(): Promise<void> {
-  await pool.query(`DELETE FROM wiki_claim_source_ref WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_dependency_edge WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_review_decision WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_claim WHERE tenant_id=$1`, [TENANT]);
-  await pool.query(`DELETE FROM wiki_page WHERE tenant_id=$1`, [TENANT]);
-  await pool.query(
-    `DELETE FROM outbox WHERE tenant_id=$1 AND event_type LIKE 'wiki.%'`,
-    [TENANT],
-  );
-  await pool.query(
-    `DELETE FROM job WHERE tenant_id=$1 AND job_type LIKE 'wiki_%'`,
-    [TENANT],
-  );
-}
-
 beforeAll(async () => {
   if (!hasDeps) return;
   const { buildTestApp, fetchToken } = await import("./helpers.js");
@@ -106,23 +85,8 @@ beforeAll(async () => {
   ]);
   const os = new OpenSearchClient(process.env["OPENSEARCH_NODE"]!);
   const deps = makeIndexDeps(pool, os);
-  await cleanWiki();
-  // 测试库无常驻 runner：清理历史套件残留的未处理 wiki 触发事件与任务，
-  // 避免分发队列按 id 序积压导致本套件事件排不到（Step 5 起已知测试库敏感性）
-  await pool.query(
-    `DELETE FROM outbox WHERE processed_at IS NULL AND event_type IN
-       ('version.published','document.tombstoned','version.retired','acl.replaced')`,
-  );
-  await pool.query(
-    `DELETE FROM job WHERE job_type LIKE 'wiki_%' AND status <> 'succeeded'`,
-  );
-  // OS wiki 索引同步清理（PG 已清；OS 残留会让 claim 计数/检索断言跨轮漂移）
-  const { recreateWikiIndex } = await import("@kb/retrieval");
-  await recreateWikiIndex(
-    new (await import("@kb/retrieval")).OpenSearchClient(
-      process.env["OPENSEARCH_NODE"]!,
-    ),
-  );
+  // 只清本套件测试产物（mock 页面/本套件文档）——真实 provider Wiki 保留
+  await cleanTestWiki(pool, os, TENANT, ALL_DOCS);
   await cleanupDocs(deps, TENANT, ALL_DOCS);
 
   const financeAcl = [
@@ -207,7 +171,12 @@ afterAll(async () => {
     TENANT,
     ALL_DOCS,
   ).catch(() => undefined);
-  await cleanWiki();
+  await cleanTestWiki(
+    pool,
+    new OpenSearchClient(process.env["OPENSEARCH_NODE"]!),
+    TENANT,
+    ALL_DOCS,
+  ).catch(() => undefined);
   await pool.end();
   await app.close();
 });

@@ -15,6 +15,7 @@ import { Pool } from "pg";
 import { OpenSearchClient } from "@kb/retrieval";
 import { loadEnvFile } from "../src/lib/env.js";
 import { runJobBatch } from "../src/services/runner.js";
+import { cleanTestWiki } from "./wikiCleanup.js";
 
 loadEnvFile();
 
@@ -32,7 +33,7 @@ let adminToken: string;
 
 const TENANT = "tenant:a";
 const RUN = randomUUID().slice(0, 6);
-const ENTITY = "混合权限政策";
+const ENTITY = "混合权限政策测试乙";
 const DOC_FIN = `doc:wiki-acl-fin-${RUN}`;
 const DOC_HR = `doc:wiki-acl-hr-${RUN}`;
 const MARKER_FIN = `FINWIKI${RUN}`;
@@ -87,40 +88,8 @@ beforeAll(async () => {
   ]);
   const os = new OpenSearchClient(process.env["OPENSEARCH_NODE"]!);
   const deps = makeIndexDeps(pool, os);
-  await pool.query(`DELETE FROM wiki_claim_source_ref WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  // 测试库无常驻 runner：清理历史套件残留的未处理 wiki 触发事件与任务
-  await pool.query(
-    `DELETE FROM outbox WHERE processed_at IS NULL AND event_type IN
-       ('version.published','document.tombstoned','version.retired','acl.replaced')`,
-  );
-  await pool.query(
-    `DELETE FROM job WHERE job_type LIKE 'wiki_%' AND status <> 'succeeded'`,
-  );
-  // OS wiki 索引同步清理（PG 已清；OS 残留会让 claim 计数/检索断言跨轮漂移）
-  const { recreateWikiIndex } = await import("@kb/retrieval");
-  await recreateWikiIndex(
-    new (await import("@kb/retrieval")).OpenSearchClient(
-      process.env["OPENSEARCH_NODE"]!,
-    ),
-  );
-  await pool.query(`DELETE FROM wiki_dependency_edge WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_review_decision WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_claim WHERE tenant_id=$1`, [TENANT]);
-  await pool.query(`DELETE FROM wiki_page WHERE tenant_id=$1`, [TENANT]);
-  await pool.query(
-    `DELETE FROM outbox WHERE tenant_id=$1 AND event_type LIKE 'wiki.%'`,
-    [TENANT],
-  );
-  await pool.query(
-    `DELETE FROM job WHERE tenant_id=$1 AND job_type LIKE 'wiki_%'`,
-    [TENANT],
-  );
+  // 只清本套件测试产物（mock 页面/本套件文档）——真实 provider Wiki 保留
+  await cleanTestWiki(pool, os, TENANT, ALL_DOCS);
   await cleanupDocs(deps, TENANT, ALL_DOCS);
 
   // 同实体两文档、不同组 ACL → 同一页面内混合权限 claim
@@ -179,25 +148,12 @@ afterAll(async () => {
     TENANT,
     ALL_DOCS,
   ).catch(() => undefined);
-  await pool.query(`DELETE FROM wiki_claim WHERE tenant_id=$1`, [TENANT]);
-  await pool.query(`DELETE FROM wiki_claim_source_ref WHERE tenant_id=$1`, [
+  await cleanTestWiki(
+    pool,
+    new OpenSearchClient(process.env["OPENSEARCH_NODE"]!),
     TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_dependency_edge WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_review_decision WHERE tenant_id=$1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_page WHERE tenant_id=$1`, [TENANT]);
-  await pool.query(
-    `DELETE FROM outbox WHERE tenant_id=$1 AND event_type LIKE 'wiki.%'`,
-    [TENANT],
-  );
-  await pool.query(
-    `DELETE FROM job WHERE tenant_id=$1 AND job_type LIKE 'wiki_%'`,
-    [TENANT],
-  );
+    ALL_DOCS,
+  ).catch(() => undefined);
   await pool.end();
   await app.close();
 });

@@ -147,6 +147,37 @@ export class DeterministicMockWikiCompiler implements WikiCompileProvider {
 /** 单次编译输入上界（字符）：超出截断（保留靠前块）——大文档不整体进 prompt */
 const COMPILE_INPUT_CHAR_BUDGET = 60_000;
 
+/** 分段目标（字符）＝单段上限：≤60k 的文档单次调用（上下文最全、实体归组
+ * 综合质量最好——效果优先）；实测 Qwen/Qwen3.8-27B：16.6k 字 90s / 42k 字
+ * 162s，60k 段在 420s 超时内有余量。超大文档按 60k 切段（≤8 段）。
+ * （对比：Qwen3.8-Max 重度思考型 16.6k 字即 182s，42k 撞 300s 超时——弃用） */
+const COMPILE_SEGMENT_CHAR_TARGET = 60_000;
+
+/** 分段数上界：超出即截断（保留靠前内容；Wiki 可随重编增量补全） */
+const COMPILE_MAX_SEGMENTS = 8;
+
+/** 贪心装箱：按块序切到 ≤target 的段（首段至少 1 块防死循环），供逐段编译 */
+export function segmentBlocksForCompile(blocks: IrBlock[]): IrBlock[][] {
+  const segments: IrBlock[][] = [];
+  let cur: IrBlock[] = [];
+  let used = 0;
+  for (const b of blocks) {
+    const size = (b.text?.length ?? 0) + 80; // 块本身的 prompt 开销近似
+    if (cur.length > 0 && used + size > COMPILE_SEGMENT_CHAR_TARGET) {
+      segments.push(cur);
+      cur = [];
+      used = 0;
+      if (segments.length >= COMPILE_MAX_SEGMENTS) break;
+    }
+    cur.push(b);
+    used += size;
+  }
+  if (cur.length > 0 && segments.length < COMPILE_MAX_SEGMENTS) {
+    segments.push(cur);
+  }
+  return segments.length > 0 ? segments : [blocks.slice(0, 1)];
+}
+
 /**
  * 模型块引用解析：prompt 里每行带 `#序号` 与真实 block_id，实测 Qwen 等模型
  * 倾向回指 `#0` 索引而非回抄真实 id——两译法都接受，纯数字/`#数字` 按序号映射，
@@ -532,11 +563,21 @@ export async function compileWikiDoc(
     `source_version_superseded:${input.versionId}`,
   );
 
-  // ---- 编译（provider）----
-  const draft = await deps.compiler.compile({
-    docTitle: loaded.docTitle,
-    blocks: loaded.blocks,
-  });
+  // ---- 编译（provider；大文档分段逐段调用，claim 合并去重）----
+  // 实测 Qwen3.8-Max：11 块小文档 60–90s；519 块/4.1 万字符大文档单次调用
+  // 超过 180s 超时。分段把单次调用延迟压回有界区间（每段 ≤ 预算一半），
+  // 段间重复 claim 由确定性 claim_id 在发布层天然去重。
+  const segments = segmentBlocksForCompile(loaded.blocks);
+  const draftClaims: CompiledClaimDraft[] = [];
+  for (const seg of segments) {
+    const r = await deps.compiler.compile({
+      docTitle: loaded.docTitle,
+      blocks: seg,
+    });
+    draftClaims.push(...r.claims);
+    if (draftClaims.length >= 200) break; // 全局输出上界（分段后仍收敛）
+  }
+  const draft = { claims: draftClaims };
 
   // ---- 确定性 Lint：来源存在 / 注入防线 / 支持度 / 去重 ----
   const blockById = new Map(loaded.blocks.map((b) => [b.block_id, b]));

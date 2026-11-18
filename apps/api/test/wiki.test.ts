@@ -16,6 +16,7 @@ import { Pool } from "pg";
 import { OpenSearchClient } from "@kb/retrieval";
 import { loadEnvFile } from "../src/lib/env.js";
 import { runJobBatch } from "../src/services/runner.js";
+import { cleanTestWiki } from "./wikiCleanup.js";
 
 loadEnvFile();
 
@@ -37,6 +38,10 @@ const DOC_CONF_A = `doc:wiki-ca-${randomUUID().slice(0, 6)}`;
 const DOC_CONF_B = `doc:wiki-cb-${randomUUID().slice(0, 6)}`;
 const ALL_DOCS = [DOC_LOW, DOC_HIGH, DOC_CONF_A, DOC_CONF_B];
 const RUN = randomUUID().slice(0, 6);
+// 实体名加纯中文后缀：与真实（provider 编译）页面隔离，避免同实体合并污染计数
+const E_LOW = "差旅报销制度测试甲";
+const E_HIGH = "保密管理制度测试甲";
+const E_CONF = "费用标准测试甲";
 
 const WORKER = `wiki-test-${RUN}`;
 
@@ -46,28 +51,6 @@ async function runJobs(): Promise<void> {
   for (let i = 0; i < 12; i++) {
     await runJobBatch(app.jobDeps, WORKER);
   }
-}
-
-async function cleanWiki(): Promise<void> {
-  await pool.query(`DELETE FROM wiki_claim_source_ref WHERE tenant_id = $1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_dependency_edge WHERE tenant_id = $1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_review_decision WHERE tenant_id = $1`, [
-    TENANT,
-  ]);
-  await pool.query(`DELETE FROM wiki_claim WHERE tenant_id = $1`, [TENANT]);
-  await pool.query(`DELETE FROM wiki_page WHERE tenant_id = $1`, [TENANT]);
-  await pool.query(
-    `DELETE FROM outbox WHERE tenant_id = $1 AND event_type LIKE 'wiki.%'`,
-    [TENANT],
-  );
-  await pool.query(
-    `DELETE FROM job WHERE tenant_id = $1 AND job_type LIKE 'wiki_%'`,
-    [TENANT],
-  );
 }
 
 interface QueryBody {
@@ -111,23 +94,9 @@ beforeAll(async () => {
   ]);
   const os = new OpenSearchClient(process.env["OPENSEARCH_NODE"]!);
   const deps = makeIndexDeps(pool, os);
-  await cleanWiki();
-  // 测试库无常驻 runner：清理历史套件残留的未处理 wiki 触发事件与任务，
-  // 避免分发队列按 id 序积压导致本套件事件排不到（Step 5 起已知测试库敏感性）
-  await pool.query(
-    `DELETE FROM outbox WHERE processed_at IS NULL AND event_type IN
-       ('version.published','document.tombstoned','version.retired','acl.replaced')`,
-  );
-  await pool.query(
-    `DELETE FROM job WHERE job_type LIKE 'wiki_%' AND status <> 'succeeded'`,
-  );
-  // OS wiki 索引同步清理（PG 已清；OS 残留会让 claim 计数/检索断言跨轮漂移）
-  const { recreateWikiIndex } = await import("@kb/retrieval");
-  await recreateWikiIndex(
-    new (await import("@kb/retrieval")).OpenSearchClient(
-      process.env["OPENSEARCH_NODE"]!,
-    ),
-  );
+  // 只清本套件测试产物（mock 页面/本套件文档的 claim·任务·事件）——
+  // 真实文档的 provider Wiki 保留（整租户清空曾误删真实数据，见 wikiCleanup.ts）
+  await cleanTestWiki(pool, os, TENANT, ALL_DOCS);
   await cleanupDocs(deps, TENANT, ALL_DOCS);
 
   // 低风险文档：normal 权威 → claim 自动发布
@@ -148,7 +117,7 @@ beforeAll(async () => {
         block_id: `blk-wiki-low-1-${RUN}`,
         type: "paragraph",
         text: `差旅报销制度 WIKI-LOW-${RUN}：一线城市住宿报销上限为每晚 550 元，超支部分自理。`,
-        section_path: ["差旅报销制度"],
+        section_path: [E_LOW],
         page: 1,
         confidence: 1,
         provenance: "extracted",
@@ -175,7 +144,7 @@ beforeAll(async () => {
         block_id: `blk-wiki-high-1-${RUN}`,
         type: "paragraph",
         text: `保密管理制度 WIKI-HIGH-${RUN}：涉密文件的销毁必须双人复核并留存记录 10 年。`,
-        section_path: ["保密管理制度"],
+        section_path: [E_HIGH],
         page: 1,
         confidence: 1,
         provenance: "extracted",
@@ -201,7 +170,7 @@ beforeAll(async () => {
         block_id: `blk-wiki-ca-1-${RUN}`,
         type: "paragraph",
         text: `费用标准 WIKI-CONF-${RUN}：市内交通报销上限为每次 300 元。`,
-        section_path: ["费用标准"],
+        section_path: [E_CONF],
         page: 1,
         confidence: 1,
         provenance: "extracted",
@@ -219,7 +188,7 @@ afterAll(async () => {
   await cleanupDocs(makeIndexDeps(pool, os), TENANT, ALL_DOCS).catch(
     () => undefined,
   );
-  await cleanWiki();
+  await cleanTestWiki(pool, os, TENANT, ALL_DOCS).catch(() => undefined);
   await pool.end();
   await app.close();
 });
@@ -228,7 +197,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
   it("低风险 claim 自动发布：页面/claim/血缘/依赖边齐全", async () => {
     const pages = await app.inject({
       method: "GET",
-      url: "/wiki/admin/pages?q=差旅报销制度",
+      url: `/wiki/admin/pages?q=${encodeURIComponent(E_LOW)}`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
     expect(pages.statusCode).toBe(200);
@@ -239,7 +208,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       review_status: string;
       claim_counts: { active: number };
     }[];
-    const page = list.find((p) => p.entity_name === "差旅报销制度");
+    const page = list.find((p) => p.entity_name === E_LOW);
     expect(page).toBeDefined();
     expect(page!.status).toBe("published");
     expect(page!.review_status).toBe("auto_published");
@@ -285,8 +254,8 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
     const before = await pool.query<{ n: string }>(
       `SELECT count(*) AS n FROM wiki_claim
        WHERE tenant_id = $1 AND page_id IN (
-         SELECT page_id FROM wiki_page WHERE tenant_id = $1 AND entity_name = '差旅报销制度')`,
-      [TENANT],
+         SELECT page_id FROM wiki_page WHERE tenant_id = $1 AND entity_name = $2)`,
+      [TENANT, E_LOW],
     );
     // 手动再编译同一版本（重放路径）
     const trigger = await app.inject({
@@ -300,8 +269,8 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
     const after = await pool.query<{ n: string }>(
       `SELECT count(*) AS n FROM wiki_claim
        WHERE tenant_id = $1 AND page_id IN (
-         SELECT page_id FROM wiki_page WHERE tenant_id = $1 AND entity_name = '差旅报销制度')`,
-      [TENANT],
+         SELECT page_id FROM wiki_page WHERE tenant_id = $1 AND entity_name = $2)`,
+      [TENANT, E_LOW],
     );
     expect(Number(after.rows[0]!.n)).toBe(Number(before.rows[0]!.n));
   });
@@ -321,7 +290,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       state: string;
       sources: { doc_id: string }[];
     }[];
-    const high = queue.find((q) => q.entity_name === "保密管理制度");
+    const high = queue.find((q) => q.entity_name === E_HIGH);
     expect(high).toBeDefined();
     expect(high!.risk).toBe("high");
     expect(high!.state).toBe("draft");
@@ -332,7 +301,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       aliceToken,
       `保密管理制度 WIKI-HIGH 涉密文件销毁双人复核要求`,
     );
-    expect(resp.wiki.some((w) => w.entity_name === "保密管理制度")).toBe(false);
+    expect(resp.wiki.some((w) => w.entity_name === E_HIGH)).toBe(false);
   });
 
   it("审核 approve → active 进检索；wiki 命中回查 raw（证据来自原文）", async () => {
@@ -345,7 +314,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       claim_id: string;
       entity_name: string;
     }[];
-    const high = queue.find((q) => q.entity_name === "保密管理制度")!;
+    const high = queue.find((q) => q.entity_name === E_HIGH)!;
 
     const approve = await app.inject({
       method: "POST",
@@ -362,7 +331,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       aliceToken,
       `保密管理制度 涉密文件销毁双人复核留存几年`,
     );
-    const ctx = resp.wiki.find((w) => w.entity_name === "保密管理制度");
+    const ctx = resp.wiki.find((w) => w.entity_name === E_HIGH);
     expect(ctx).toBeDefined();
     expect(ctx!.sources.length).toBeGreaterThan(0);
     expect(ctx!.sources[0]!.doc_id).toBe(DOC_HIGH);
@@ -400,7 +369,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
           block_id: `blk-wiki-cb-1-${RUN}`,
           type: "paragraph",
           text: `费用标准 WIKI-CONF-${RUN}：市内交通报销上限为每次 500 元。`,
-          section_path: ["费用标准"],
+          section_path: [E_CONF],
           page: 1,
           confidence: 1,
           provenance: "extracted",
@@ -413,8 +382,8 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
     const states = await pool.query<{ claim_id: string; state: string }>(
       `SELECT c.claim_id, c.state FROM wiki_claim c
        JOIN wiki_page p ON p.tenant_id = c.tenant_id AND p.page_id = c.page_id
-       WHERE c.tenant_id = $1 AND p.entity_name = '费用标准'`,
-      [TENANT],
+       WHERE c.tenant_id = $1 AND p.entity_name = $2`,
+      [TENANT, E_CONF],
     );
     expect(states.rows.length).toBe(2);
     for (const row of states.rows) {
@@ -423,7 +392,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
 
     // 冲突期间不参与事实回答（wiki 上下文无该实体）
     const resp = await ask(aliceToken, `费用标准 市内交通报销上限多少元`);
-    expect(resp.wiki.some((w) => w.entity_name === "费用标准")).toBe(false);
+    expect(resp.wiki.some((w) => w.entity_name === E_CONF)).toBe(false);
 
     // 失效视图可见冲突项与原因码
     const invalidated = await app.inject({
@@ -437,7 +406,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       state: string;
       invalid_reason: string | null;
     }[];
-    expect(items.filter((i) => i.entity_name === "费用标准").length).toBe(2);
+    expect(items.filter((i) => i.entity_name === E_CONF).length).toBe(2);
     expect(items[0]!.invalid_reason).toBe("conflicting_sources");
   });
 
@@ -454,11 +423,11 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
       title: string | null;
       visible_claims: number;
     }[];
-    const page = list.find((p) => p.entity_name === "差旅报销制度");
+    const page = list.find((p) => p.entity_name === E_LOW);
     expect(page).toBeDefined();
     expect(page!.visible_claims).toBeGreaterThan(0);
     // 单一来源（finance）页面对 alice 全可见 → 标题可见
-    expect(page!.title).toBe("差旅报销制度");
+    expect(page!.title).toBe(E_LOW);
 
     const detail = await app.inject({
       method: "GET",
@@ -472,7 +441,7 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
     };
     expect(proj.claims.length).toBeGreaterThan(0);
     expect(proj.claims[0]!.sources[0]!.doc_id).toBe(DOC_LOW);
-    expect(proj.title).toBe("差旅报销制度");
+    expect(proj.title).toBe(E_LOW);
 
     // bob（hr）对该页面零可见 claim → 页面 404
     const bobDetail = await app.inject({

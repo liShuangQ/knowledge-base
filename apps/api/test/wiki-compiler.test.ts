@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   OpenAICompatibleWikiCompiler,
   WikiCompileError,
+  segmentBlocksForCompile,
 } from "../src/services/wikiService.js";
 
 const BLOCKS = [
@@ -149,6 +150,34 @@ describe("OpenAICompatibleWikiCompiler（stub fetch）", () => {
       blocks: BLOCKS,
     });
     expect(claims).toHaveLength(60);
+  });
+
+  it("segmentBlocksForCompile：大文档切段有界（段数/段宽/空输入）", () => {
+    const mk = (i: number, chars: number) => ({
+      block_id: `blk:seg-${i}`,
+      type: "paragraph",
+      text: "长".repeat(chars),
+      confidence: 1,
+      provenance: "extracted",
+    });
+    // 60 块 × 1k 字 ≈ 65k 开销 > 60k 单段目标 → 切 2 段
+    const segs = segmentBlocksForCompile(
+      Array.from({ length: 60 }, (_, i) => mk(i, 1000)),
+    );
+    expect(segs.length).toBeGreaterThanOrEqual(2);
+    expect(segs.length).toBeLessThanOrEqual(8);
+    for (const seg of segs) {
+      const chars = seg.reduce((n, b) => n + b.text.length + 80, 0);
+      expect(chars).toBeLessThanOrEqual(60_000 + 1_080); // 单块可超界并入
+    }
+    // 超大文档截断到段数上界
+    const many = segmentBlocksForCompile(
+      Array.from({ length: 2000 }, (_, i) => mk(i, 500)),
+    );
+    expect(many.length).toBeLessThanOrEqual(8);
+    // 小文档单段；空输入返回单空段（compile 层自然产出 0 claim）
+    expect(segmentBlocksForCompile([mk(0, 100)])).toHaveLength(1);
+    expect(segmentBlocksForCompile([])).toHaveLength(1);
   });
 
   it("fail closed：非 JSON 输出抛错；HTTP 非 200 抛错", async () => {
