@@ -21,7 +21,9 @@ export default async function AdminLayout({
         <Link href="/admin">文档治理</Link>
         <Link href="/admin/review">质量复核</Link>
         <Link href="/admin/feedback">反馈队列</Link>
-        <Link href="/admin/wiki">Wiki 治理</Link>
+        {/* /admin/wiki 目标页在 prod 构建下软导航被 Next 打包 bug 静默中止（直链正常），
+            用原生 <a> 整页加载规避；其余页签保留 Link 软导航 */}
+        <a href="/admin/wiki">Wiki 治理</a>
         <Link href="/admin/ops">运维</Link>
       </nav>
       {children}

@@ -47,7 +47,7 @@ export default async function AdminWikiInvalidatedPage({
     return (
       <div>
         <nav className="tabs" aria-label="Wiki 子页">
-          <Link href="/admin/wiki">页面总览</Link>
+          <a href="/admin/wiki">页面总览</a>
           <Link href="/admin/wiki/review">审核队列</Link>
           <Link href="/admin/wiki/invalidated" aria-current="page">
             失效视图

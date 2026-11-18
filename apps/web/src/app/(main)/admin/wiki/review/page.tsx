@@ -34,7 +34,7 @@ export default async function AdminWikiReviewPage() {
     return (
       <div>
         <nav className="tabs" aria-label="Wiki 子页">
-          <Link href="/admin/wiki">页面总览</Link>
+          <a href="/admin/wiki">页面总览</a>
           <Link href="/admin/wiki/review" aria-current="page">
             审核队列
           </Link>
