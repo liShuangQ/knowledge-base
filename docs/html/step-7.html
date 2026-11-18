@@ -24,6 +24,9 @@
       <a href="step-5.html">5 · 索引</a>
       <a href="step-6.html">6 · 检索</a>
       <a href="step-7.html" aria-current="page">7 · Web</a>
+      <a href="step-8.html">8 · 安全</a>
+      <a href="step-9.html">9 · Wiki</a>
+      <a href="step-10.html">10 · Agent</a>
     </nav>
     <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
   </div>
@@ -36,6 +39,7 @@
     <div class="sidebar-extra">
       <b>本步状态</b>
       <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span>（授权预签） · commit <span class="mono">7199399</span> + 修复 <span class="mono">c1271e1</span>。</span>
+      <span>本页改版：v2 深化版 · 新增登录链路动画 / 代理层逐步拆解 / 页面与 API 对照表 / env 参数表与代码地图</span>
     </div>
   </aside>
 
@@ -51,6 +55,8 @@
         这一步不是“给 API 套个页面”，而是交付一个完整的知识库工作台：登录后能看到自己的权限上下文，
         上传后能看见文件走到哪一步，提问后能打开引用原文，管理员能配 ACL、看复核队列、删除文档，
         用户反馈能进入待审队列且在撤权后失效。界面必须真实调用后端，不能有假数据。
+        本页重点拆两层：BFF（Backend for Frontend，专门给前端打杂的中间层：代理 API、管会话）如何让浏览器永远拿不到
+        access token（访问令牌，代表用户身份的凭证），以及每个页面到底调了哪些 API。
       </p>
       <div class="meta-chips">
         <span class="badge">Next.js 15</span>
@@ -69,7 +75,7 @@
         ADR-0003 把 Step 7 从“最小可用”升级为“完整可用”。原因很现实：演示级 UI 通常只覆盖
         “顺利路径”——上传一个文件、问一个问题、出现漂亮答案。但真实使用会立刻遇到：
         文件还在扫描怎么办？解析失败怎么重试？引用打不开是权限问题还是版本问题？
-        管理员怎么给一个没有 ACL 的文档配权限？用户说答案不对，反馈去哪了？
+        管理员怎么给一个没有 ACL（访问控制列表：贴在某份文档上的允许/拒绝规则清单）的文档配权限？用户说答案不对，反馈去哪了？
       </p>
       <p>
         这一步的定义是：<strong>知识库核心流程全覆盖，页面完成度达到可日常使用</strong>，
@@ -78,7 +84,7 @@
 
       <div class="grid grid-3">
         <div class="card accent"><div class="card-kicker">用户侧</div><h4>看得懂状态</h4><p>上传后不是转圈，而是看到 uploaded → scanning → parsing → quality_checked → indexing → published 的当前步骤。</p></div>
-        <div class="card teal"><div class="card-kicker">用户侧</div><h4>敢点引用</h4><p>答案里的每条 claim 都能展开证据抽屉：版本、页码、bbox、块 id、摘录、是否当前版本。</p></div>
+        <div class="card teal"><div class="card-kicker">用户侧</div><h4>敢点引用</h4><p>答案里的每条 claim（一条可单独验证的结论断言）都能展开证据抽屉：版本、页码、bbox（内容在页面上的矩形坐标框）、块 id、摘录、是否当前版本。</p></div>
         <div class="card purple"><div class="card-kicker">管理侧</div><h4>管得住</h4><p>ACL、复核、删除、撤版、重索引、重建、配额、反馈队列，全部有入口且真实生效。</p></div>
       </div>
 
@@ -92,65 +98,47 @@
         </p>
       </div>
 
-      <h2 data-kicker="IA">信息架构：五个入口，一条主线</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>页面</th><th>路径</th><th>核心内容</th><th>谁能看</th></tr></thead>
-          <tbody>
-            <tr><td><b>登录</b></td><td class="mono">/login</td><td>用户名/密码；错误态；登录后回跳</td><td>所有人</td></tr>
-            <tr><td><b>文档列表</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、业务域、更新时间；搜索/筛选/分页</td><td>已登录（逐文档 PDP）</td></tr>
-            <tr><td><b>文档详情</b></td><td class="mono">/documents/[docId]</td><td>状态机可视化、版本卡、解析预览、ACL 摘要、删除/撤版入口（admin）</td><td>可见者；admin 全量</td></tr>
-            <tr><td><b>上传</b></td><td class="mono">/upload</td><td>选文件、业务属性、进度与状态轮询</td><td>已登录</td></tr>
-            <tr><td><b>问答</b></td><td class="mono">/ask</td><td>问题、as_of、业务域；答案、claims、证据抽屉、反馈按钮</td><td>已登录</td></tr>
-            <tr><td><b>管理首页</b></td><td class="mono">/admin</td><td>文档治理、ACL 编辑、配额、索引操作</td><td class="mono">kb-admin</td></tr>
-            <tr><td><b>复核队列</b></td><td class="mono">/admin/review</td><td>quality_review 条目；approve/reject</td><td class="mono">kb-admin</td></tr>
-            <tr><td><b>反馈队列</b></td><td class="mono">/admin/feedback</td><td>反馈类型、query 模式、证据有效性、脱敏摘要</td><td class="mono">kb-admin</td></tr>
-            <tr><td><b>运维操作</b></td><td class="mono">/admin/ops</td><td>ACL 代际提升、蓝绿重建、死信回放等</td><td class="mono">kb-admin</td></tr>
-          </tbody>
-        </table>
+      <h2 data-kicker="BFF" id="sec-bff-login">运转流程：登录链路一步步拆解</h2>
+      <p>
+        单页应用常见做法是把 access token 放 localStorage（浏览器里给 JS 用的键值存储），
+        请求时由 JS 加 <span class="mono">Authorization</span> 头。这有两个问题：
+        XSS（跨站脚本攻击：恶意脚本被注入页面执行）一旦发生，token 可被直接读走；前端要自己处理刷新、过期、并发请求。
+        本仓库采用 BFF：浏览器只和 Next.js 服务通信，
+        token 保存在服务端签名的 httpOnly（一种 Cookie 属性：JS 读不到，只有浏览器自动携带）Cookie 里。
+      </p>
+
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="用户在登录页提交用户名/密码；页面本身不接触 Keycloak，也不保存任何令牌。"><b>① 登录页表单</b><span>POST /api/auth/login</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="BFF 服务端用公共客户端 kb-test 走 password grant（用户名+密码直接换令牌，测试用流程），向 Keycloak token 端点换取 access/refresh token。"><b>② password grant</b><span>client_id=kb-test</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="拿到的令牌先调 GET /me 完整走一遍认证链路：租户不可用直接拒绝登录，防止给死租户发会话。"><b>③ fetchMe 校验</b><span>失败即拒绝</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="写 kbweb_session Cookie：值是 base64url(载荷).HMAC-SHA256 签名，httpOnly、sameSite=lax、最长 8 小时。"><b>④ 写会话 Cookie</b><span>签名不加密</span></span>
+          <span class="arrow">→</span>
+          <span class="node dark" data-note="浏览器里从此只有一枚带签名的 Cookie；access_token 被封在 Cookie 载荷里，JS 永远读不到，后续请求全走代理。"><b>⑤ 浏览器无 token</b><span>XSS 偷不走</span></span>
+        </div>
       </div>
 
-      <h3>导航与权限上下文</h3>
-      <p>
-        顶部导航始终显示当前主体、租户、组、密级与授权代际。这不是装饰：用户能一眼确认
-        “我现在以什么身份在看”，管理员也能判断“为什么我看到/看不到某个文档”。
-        admin 才显示“管理”入口，但隐藏入口不是安全边界——后端仍然用
-        <span class="mono">requireAdmin</span> 校验角色。
-      </p>
+      <p>逐步展开，每步五要素：触发条件 → 做了什么 → 数据/状态变成什么样 → 代码在哪 → 失败会怎样。</p>
 
-      <h2 data-kicker="BFF">BFF 登录：为什么浏览器拿不到 token</h2>
-      <p>
-        单页应用常见做法是把 access token 放 <span class="mono">localStorage</span>，
-        请求时由 JS 加 <span class="mono">Authorization</span> 头。这有两个问题：
-        XSS 一旦发生，token 可被直接读走；前端要自己处理刷新、过期、并发请求。
-        本仓库采用 <strong>BFF（Backend for Frontend）</strong>：浏览器只和 Next.js 服务通信，
-        token 保存在服务端签名的 httpOnly Cookie 里。
-      </p>
-
-      <div class="diagram">
-        <div class="lane">
-          <div class="lane-label">① 登录</div>
-          <div class="lane-body">
-            <span class="node"><b>浏览器</b><span>只发同源请求，无 token</span></span>
-            <span class="arrow">→</span>
-            <span class="node accent"><b>Next.js BFF</b><span>读 httpOnly Cookie</span></span>
-            <span class="arrow">→</span>
-            <span class="node teal"><b>Keycloak</b><span>password grant（本地）</span></span>
-            <span class="arrow">→</span>
-            <span class="node purple"><b>签名会话</b><span>HMAC-SHA256 Cookie</span></span>
-          </div>
+      <div class="timeline">
+        <div class="timeline-item">
+          <b>① 登录页提交</b>
+          <span><strong>触发：</strong>用户在 <span class="mono">/login</span> 提交表单。<strong>做什么：</strong>页面 POST <span class="mono">/api/auth/login</span>（BFF 路由，不是 API 端点），体里只有 username/password。<strong>代码：</strong><span class="mono">apps/web/src/app/api/auth/login/route.ts</span>。<strong>失败：</strong>缺字段 → 400「请输入用户名和密码」。</span>
         </div>
-        <div class="lane">
-          <div class="lane-label">② 请求</div>
-          <div class="lane-body">
-            <span class="node"><b>页面/客户端</b><span>fetch /api/proxy/*</span></span>
-            <span class="arrow">→</span>
-            <span class="node accent"><b>代理路由</b><span>附加 Bearer</span></span>
-            <span class="arrow">→</span>
-            <span class="node dark"><b>Fastify API</b><span>真正鉴权与业务</span></span>
-            <span class="arrow">→</span>
-            <span class="node teal"><b>结果</b><span>不暴露 token</span></span>
-          </div>
+        <div class="timeline-item">
+          <b>② password grant 换令牌</b>
+          <span><strong>做什么：</strong>服务端 <span class="mono">passwordGrant(username, password)</span> 向 <span class="mono">KEYCLOAK_TOKEN_URL</span>（默认 <span class="mono">http://localhost:8081/realms/kb-local/protocol/openid-connect/token</span>）POST 表单 <span class="mono">grant_type=password &amp; client_id=kb-test</span>，15 秒超时。<strong>数据：</strong>得到 access_token / refresh_token（用来换取新 access token 的续期凭证）/ expires_in（900 秒）。<strong>代码：</strong><span class="mono">apps/web/src/lib/keycloak.ts:27-37</span>。<strong>失败：</strong>端点非 200 或缺 access_token → 统一 401「登录失败：用户名或密码错误」——同样不区分细节，防探测。</span>
+        </div>
+        <div class="timeline-item warn">
+          <b>③ fetchMe 校验：会话发出去之前先验货</b>
+          <span><strong>做什么：</strong>拿新 token 调 <span class="mono">GET /me</span>（<span class="mono">apps/web/src/lib/auth.ts</span> 的 <span class="mono">fetchMe</span>），让 API 完整走一遍 Step 2 的认证链路（验签 → 声明 → 租户 active）。<strong>数据：</strong>拿到 PrincipalContext 的回显（租户/组/角色/代际）。<strong>失败：</strong>401 返回 null → 403「所属租户不可用，请联系管理员」；不给"令牌有效但租户已死"的用户发会话。</span>
+        </div>
+        <div class="timeline-item ok">
+          <b>④ 写 kbweb_session Cookie</b>
+          <span><strong>做什么：</strong><span class="mono">writeSession</span> 写 <span class="mono">kbweb_session</span>：值 = <span class="mono">base64url(JSON 载荷) + "." + HMAC-SHA256(载荷, WEB_SESSION_SECRET)</span>（HMAC-SHA256：用密钥给数据算签名的方法，改一个字节签名就对不上）；属性 httpOnly + sameSite=lax + path=/ + maxAge 8 小时；<span class="mono">expires_at = now + expires_in - 30</span>（提前 30 秒视为需刷新）。<strong>代码：</strong><span class="mono">apps/web/src/lib/session.ts</span>。<strong>失败：</strong>无失败路径；Cookie 一旦写入即成为唯一会话凭证。</span>
         </div>
       </div>
 
@@ -162,11 +150,24 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
 
 <span class="c">// payload 含 access_token / refresh_token / expires_at / username / me</span></code></pre>
       </div>
+      <p>示意样例（字段以 <span class="mono">apps/web/src/lib/session.ts</span> 的 <span class="mono">WebSession</span> 为准）：</p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Cookie 载荷（解码后示意）</span></div>
+        <pre><code>{
+  <span class="s">"access_token"</span>: <span class="s">"eyJhbGciOiJSUzI1NiIs..."</span>,   <span class="c">// 只存在服务端签名的 Cookie 里，浏览器 JS 不可见</span>
+  <span class="s">"refresh_token"</span>: <span class="s">"eyJhbGciOi..."</span>,
+  <span class="s">"expires_at"</span>: 1760000000,                  <span class="c">// now + expires_in - 30</span>
+  <span class="s">"username"</span>: <span class="s">"alice"</span>,
+  <span class="s">"me"</span>: { <span class="s">"tenant_id"</span>: <span class="s">"tenant:a"</span>, <span class="s">"group_ids"</span>: [<span class="s">"group:finance"</span>], ... }
+}</code></pre>
+      </div>
 
       <p>
-        注意：Cookie 是<strong>签名</strong>而不是<strong>加密</strong>。这看起来不够安全，
-        但威胁模型不同：token 本身由 Keycloak 签发，攻击者拿到它等价于拿到登录态；
-        签名的目的是防止篡改（比如把 tenant 改成别人）。真正的保密靠 httpOnly +
+        注意：Cookie 是<strong>签名</strong>而不是<strong>加密</strong>（base64url 只是一种 URL 安全的文本编码，不是保密）。
+        这看起来不够安全，但威胁模型不同：token 本身由 Keycloak 签发，攻击者拿到它等价于拿到登录态；
+        签名的目的是防止篡改（比如把 tenant 改成别人）。校验用 <span class="mono">timingSafeEqual</span>
+        （恒定时间比较：无论两个签名差在哪一位、耗时都相同，防时序侧信道探测），
+        长度不等或签名不符都判定无效。真正的保密靠 httpOnly +
         SameSite + 不把 token 回显给浏览器 JS。
       </p>
 
@@ -174,77 +175,148 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="callout-title">这是本地试点的简化，不是生产最终形态</div>
         <p>
           本地使用 Keycloak password grant（公共客户端 <span class="mono">kb-test</span>），
-          因为要跑无浏览器的 E2E。生产应使用标准 OIDC 授权码 + PKCE，由 BFF 完成回调，
-          并注入强随机 <span class="mono">WEB_SESSION_SECRET</span>、启用 HTTPS/Secure Cookie。
+          因为要跑无浏览器的 E2E。生产应使用标准 OIDC 授权码 + PKCE（授权码流程的防截获扩展：一次性验证码绑定回调），
+          由 BFF 完成回调，并注入强随机 <span class="mono">WEB_SESSION_SECRET</span>、启用 HTTPS/Secure Cookie。
           台账把这一点列为限制项。
         </p>
       </div>
 
-      <h3>静默刷新：用户不应该被频繁踢回登录页</h3>
+      <h2 data-kicker="Proxy" id="sec-proxy">代理层：所有浏览器流量走同一扇门</h2>
       <p>
-        access token 默认 15 分钟过期。BFF 在会话里记 <span class="mono">expires_at</span>
-        （提前 30 秒视为过期）。当代理请求收到 401 时，用 refresh token 换新 token，
-        重试一次原请求；刷新失败才清会话、返回 401，前端统一跳转 <span class="mono">/login</span>。
+        登录之后的每一次 API 调用都有两条路：<strong>浏览器端</strong>统一走
+        <span class="mono">/api/proxy/[...path]</span> 代理路由；<strong>服务端组件</strong>（在服务器上渲染、
+        不把数据获取逻辑发给浏览器的组件）直接用 <span class="mono">apiJson()</span> 调 API。
+        两条路都不把 token 交给浏览器：
       </p>
 
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/web/src/app/api/proxy/[...path]/route.ts（核心逻辑）</span></div>
-        <pre><code><span class="k">let</span> res = <span class="k">await</span> fetch(target, buildInit(session.access_token));
-<span class="k">if</span> (res.status === 401) {
-  <span class="k">const</span> refreshed = <span class="k">await</span> tryRefresh(session);
-  <span class="k">if</span> (!refreshed) {
-    <span class="k">await</span> clearSession();
-    <span class="k">return</span> unauthorized();       <span class="c">// 前端统一跳 /login</span>
-  }
-  res = <span class="k">await</span> fetch(target, buildInit(refreshed.access_token));
-}</code></pre>
+      <div class="diagram" data-anim>
+        <div class="lane">
+          <div class="lane-label">① 浏览器侧</div>
+          <div class="lane-body">
+            <span class="node" data-note="页面/客户端组件用 apiCall() 发同源请求，路径前缀 /api/proxy；请求里没有任何令牌。"><b>① fetch /api/proxy/*</b><span>同源、无 token</span></span>
+            <span class="arrow">→</span>
+            <span class="node accent" data-note="代理读 httpOnly Cookie 解出会话，给上游请求附加 Authorization: Bearer 头（Bearer token：放在 HTTP 头里的签名身份令牌）；multipart 体交给 fetch 重新编码，不手工设 boundary。"><b>② 附加 Bearer</b><span>服务端拼头</span></span>
+            <span class="arrow">→</span>
+            <span class="node dark" data-note="Fastify API 完成真正的认证与授权（Step 2 链路）；代理不做任何权限判断，只搬运。"><b>③ Fastify API</b><span>真正鉴权</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal" data-note="响应加 cache-control: no-store 原样返回；token 从不出现在浏览器可读的任何位置。"><b>④ no-store 返回</b><span>不落缓存</span></span>
+          </div>
+        </div>
+        <div class="lane">
+          <div class="lane-label">② 过期处理</div>
+          <div class="lane-body">
+            <span class="node amber" data-note="上游返回 401（多半是 access token 过期，有效期 900 秒），代理不立刻放弃。"><b>⑤ 上游 401</b><span>令牌临期</span></span>
+            <span class="arrow">→</span>
+            <span class="node purple" data-note="用会话里的 refresh token 静默换新令牌并重写 Cookie（expires_at 再减 30 秒余量），用户完全无感。"><b>⑥ tryRefresh</b><span>静默续期</span></span>
+            <span class="arrow">→</span>
+            <span class="node teal" data-note="用新令牌把原请求重试一次——注意只重试一次，避免循环刷新。"><b>⑦ 重试一次</b><span>原样重发</span></span>
+            <span class="arrow">→</span>
+            <span class="node red" data-note="刷新也失败（refresh token 已吊销/过期）则清空会话并回 401；浏览器端 apiCall 统一跳转 /login。"><b>⑧ 清会话 401</b><span>跳 /login</span></span>
+          </div>
+        </div>
       </div>
 
-      <p>
-        代理还负责透传 multipart：如果 <span class="mono">content-type</span> 是
-        <span class="mono">multipart/form-data</span>，不能手工设置 boundary，
-        而是把 <span class="mono">req.formData()</span> 交给 fetch 重新编码。否则上传会 400。
-      </p>
-
-      <h2 data-kicker="Next Image" id="sec-next-image">镜像内部：Next.js standalone 是怎么打的</h2>
-      <p>
-        Web 镜像也采用多阶段构建。build 阶段安装依赖并 <span class="mono">next build</span>，
-        产出 <span class="mono">.next/standalone</span>——这是 Next.js 的“自包含运行产物”：
-        它把服务端需要的 node_modules 子集、编译后的页面与路由都收进一个目录，
-        运行时不需要完整源码和 dev 依赖。
-      </p>
-
-      <div class="stack">
-        <div class="stack-row"><b>build 阶段</b><span><span class="mono">node:20-alpine</span> + corepack + pnpm install + next build。</span><span class="tag badge">编译</span></div>
-        <div class="stack-row"><b>standalone 产物</b><span>server.js、必要依赖、静态资源清单。</span><span class="tag badge">自包含</span></div>
-        <div class="stack-row"><b>运行阶段</b><span>同样是 <span class="mono">node:20-alpine</span>，只复制 standalone 与 static，<span class="mono">USER node</span>。</span><span class="tag badge">小镜像</span></div>
-      </div>
-
-      <p>
-        Next.js 15 的 App Router 把组件分成 Server Component 与 Client Component：
-        页面默认在服务端渲染，可以直接读 Cookie、调 API，不把 token 发到浏览器；
-        需要交互的部分（上传表单、问答面板）才标 <span class="mono">"use client"</span>。
-        这正好契合 BFF：服务端组件负责“取数据 + 判定权限”，客户端组件负责“交互 + 展示”。
-      </p>
-
-      <h2 data-kicker="Flows">三条核心用户流程</h2>
-
-      <h3>流程一：上传与状态机可视化</h3>
       <div class="timeline">
-        <div class="timeline-item"><b>选择文件 + 业务属性</b><span>文件名、业务域、权威级别、生效时间；提交到 <span class="mono">/api/proxy/documents</span>。</span></div>
-        <div class="timeline-item"><b>上传成功</b><span>返回 doc_id，跳转详情页；页面显示状态机与当前步骤。</span></div>
-        <div class="timeline-item"><b>轮询状态</b><span>前端定时刷新文档详情；状态从 quarantined → scanning → parsing → quality_checked → indexing → published。</span></div>
-        <div class="timeline-item ok"><b>已发布</b><span>版本卡显示 current、解析器版本、质量结论；可预览解析块。</span></div>
+        <div class="timeline-item">
+          <b>代理细节一：原始 URL 透传，防双重编码</b>
+          <span>App Router（Next.js 的路由系统）动态路由的 params 段是<strong>未解码原文</strong>；浏览器侧已 <span class="mono">encodeURIComponent</span> 一次，代理若再编码会变成 <span class="mono">%253A</span>。代理用 <span class="mono">url.pathname.replace(/^\/api\/proxy\/?/, "")</span> 取原始路径直拼 <span class="mono">API_BASE_URL</span>。<strong>代码：</strong><span class="mono">apps/web/src/app/api/proxy/[...path]/route.ts</span>。<strong>失败：</strong>双重编码的后果是详情页 404（实测踩坑，见踩坑表）。</span>
+        </div>
+        <div class="timeline-item">
+          <b>代理细节二：multipart 重新编码</b>
+          <span>如果 <span class="mono">content-type</span> 是 multipart（一种把文件放进 HTTP 表单上传的编码格式，文件和普通字段混在一个请求里）/<span class="mono">form-data</span>，不能手工设置 boundary（ multipart 请求里各字段的分隔标记），而是把 <span class="mono">req.formData()</span> 交给 fetch 重新编码；JSON 等其他体直接透传文本。<strong>失败：</strong>手工设 boundary 会导致上传 400。</span>
+        </div>
+        <div class="timeline-item">
+          <b>服务端直调：apiJson</b>
+          <span>Server Component 取数不走代理（省一次回环），直接 <span class="mono">apiJson(path, { token })</span>：附加 Bearer、30 秒超时、非 2xx 抛 <span class="mono">ApiError(status, code, message, request_id)</span>。<strong>代码：</strong><span class="mono">apps/web/src/lib/api.ts</span>。<strong>失败：</strong>页面捕获 <span class="mono">ApiError</span> 渲染错误态，而不是白屏。</span>
+        </div>
+        <div class="timeline-item ok">
+          <b>会话生命周期闭环</b>
+          <span><span class="mono">requireSession</span>（未登录 redirect /login）、<span class="mono">ensureSession</span>（临期先刷新）、<span class="mono">destroySession</span>（登出时先向 Keycloak 吊销 refresh token、失败不阻断，再清 Cookie）。<strong>代码：</strong><span class="mono">apps/web/src/lib/auth.ts</span>；登出路由 <span class="mono">app/api/auth/logout/route.ts</span>（POST 后前端 push /login）。</span>
+        </div>
       </div>
 
+      <div class="callout decision">
+        <div class="callout-title">为什么 401 只重试一次</div>
+        <p>
+          access token 有效期 900 秒，过期是常态；refresh token 失效（被吊销、已用过一次——
+          refreshTokenMaxReuse=0）则说明会话本身该结束。重试一次能覆盖"临期过期"这种可恢复情形；
+          如果重试仍 401，继续重试只会制造循环请求。清会话 + 引导登录是唯一正确的终点。
+        </p>
+      </div>
+
+      <h2 data-kicker="IA" id="sec-pages">页面清单：每页做什么、调哪些 API</h2>
       <p>
-        状态机可视化的关键不是“画一排圆点”，而是<strong>只认当前真实状态</strong>。
-        E2E 曾经踩过一个坑：页面把“所有步骤标签”都渲染出来，测试用“包含某文字”判断，
-        结果在还没到那一步时就假通过了。修复后只认 <span class="mono">.step.current</span>
-        高亮和版本卡徽标。
+        页面都在 <span class="mono">apps/web/src/app/(main)/</span> 下（App Router 路由组）。
+        下表是"打开这个页面会发生什么"的速查：服务端列用 <span class="mono">apiJson</span> 直调，
+        客户端列经 <span class="mono">/api/proxy</span> 转发：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>页面</th><th>路径</th><th>做什么</th><th>调哪些 API</th><th>谁能看</th></tr></thead>
+          <tbody>
+            <tr><td><b>登录</b></td><td class="mono">/login</td><td>用户名/密码；错误态；登录后回跳</td><td class="mono">POST /api/auth/login（BFF）</td><td>所有人</td></tr>
+            <tr><td><b>文档列表</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、业务域、更新时间；搜索/筛选/分页</td><td class="mono">GET /documents（服务端，逐文档 PDP）</td><td>已登录</td></tr>
+            <tr><td><b>文档详情</b></td><td class="mono">/documents/[docId]</td><td>状态机可视化（只认当前真实状态）、manifest（可见性清单表）与版本卡、解析预览；admin 有删除/撤版/ACL/重索引入口</td><td class="mono">GET /documents/:id + GET /documents/:id/preview（仅 current/fallback；admin 可指定版本）；AutoRefresh 轮询直到状态稳定</td><td>可见者；admin 全量</td></tr>
+            <tr><td><b>上传</b></td><td class="mono">/upload</td><td>multipart 选文件 + 业务属性；提交后跳详情页看状态机</td><td class="mono">POST documents（multipart，经 /api/proxy）；admin 可补 PUT documents/:id/governance</td><td>已登录</td></tr>
+            <tr><td><b>问答</b></td><td class="mono">/ask</td><td>问题、as_of、业务域；答案 claims、证据抽屉、反馈按钮</td><td class="mono">POST query；GET query/evidence/:id（抽屉）；POST feedback</td><td>已登录</td></tr>
+            <tr><td><b>管理首页</b></td><td class="mono">/admin</td><td>文档治理、ACL 编辑、配额、索引操作</td><td class="mono">GET /documents、GET /documents/:id、POST /admin/acl 等</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>复核队列</b></td><td class="mono">/admin/review</td><td>quality_review 条目；approve/reject</td><td class="mono">GET 复核队列 + POST /admin/quality-review/:id/decision</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>反馈队列</b></td><td class="mono">/admin/feedback</td><td>反馈类型、query 模式、证据有效性、脱敏摘要</td><td class="mono">GET /admin/feedback（服务端逐条懒复核有效性）</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>运维操作</b></td><td class="mono">/admin/ops</td><td>ACL 代际提升、蓝绿重建、配额调整、任务/死信查看</td><td class="mono">GET /admin/jobs?limit=100、GET /admin/quotas/:tenant、POST admin/authz/bump、POST admin/index/rebuild、PUT admin/quotas/:tenant</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>Wiki 管理</b></td><td class="mono">/admin/wiki(+/review/lineage/invalidated)</td><td>Step 9 的 claim/Wiki 治理视图</td><td class="mono">/admin/wiki 系列 API</td><td class="mono">kb-admin</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">表中 API 名为调用路径概览，具体参数以 <span class="mono">apps/web/src/app/(main)/</span> 各页面与组件源码为准。</p>
+
+      <h3>导航与权限上下文</h3>
+      <p>
+        顶部导航始终显示当前主体、租户、组、密级与授权代际。这不是装饰：用户能一眼确认
+        “我现在以什么身份在看”，管理员也能判断“为什么我看到/看不到某个文档”。
+        admin 才显示“管理”入口，但隐藏入口不是安全边界——后端仍然用
+        <span class="mono">requireAdmin</span> 校验角色。E2E 断言 alice 的导航显示
+        <span class="mono">user:…/tenant:a/group:finance</span> 且没有「管理」。
       </p>
 
-      <h3>流程二：问答与证据抽屉</h3>
+      <h2 data-kicker="Flows" id="sec-flows">流程一：上传与状态机可视化</h2>
+      <p>
+        文档详情页的核心是一排状态机可视化：<span class="mono">AutoRefresh</span> 组件在版本状态未稳定时
+        定时刷新页面（<span class="mono">documents/[docId]/page.tsx</span> 里判断
+        <span class="mono">versions.some(v =&gt; !STABLE_STATUSES.has(v.status))</span>），
+        让用户看着文件一步步走完管线：
+      </p>
+      <div class="stateflow">
+        <span class="state done">quarantined</span>
+        <span class="state-arrow">→</span>
+        <span class="state">scanning</span>
+        <span class="state-arrow">→</span>
+        <span class="state">parsing</span>
+        <span class="state-arrow">→</span>
+        <span class="state warn">quality_checked</span>
+        <span class="state-arrow">→</span>
+        <span class="state">indexing</span>
+        <span class="state-arrow">→</span>
+        <span class="state active">published</span>
+      </div>
+
+      <div class="timeline">
+        <div class="timeline-item"><b>选择文件 + 业务属性</b><span>文件名、业务域、权威级别、生效时间；<span class="mono">FormData</span> 提交到 <span class="mono">/api/proxy/documents</span>（multipart）。</span></div>
+        <div class="timeline-item"><b>上传成功</b><span>返回 doc_id，跳转详情页；页面显示状态机与当前步骤。</span></div>
+        <div class="timeline-item"><b>轮询状态</b><span>AutoRefresh 定时刷新文档详情；状态从 quarantined → scanning → parsing → quality_checked → indexing → published。</span></div>
+        <div class="timeline-item ok"><b>已发布</b><span>版本卡显示 current、解析器版本、质量结论；可预览解析块（仅 current/fallback 版本；admin 可指定版本）。</span></div>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">状态机可视化的“只认当前真实状态”</div>
+        <p>
+          关键不是“画一排圆点”，而是<strong>只认当前真实状态</strong>。
+          E2E 曾经踩过一个坑：页面把“所有步骤标签”都渲染出来，测试用“包含某文字”判断，
+          结果在还没到那一步时就假通过了。修复后只认 <span class="mono">.step.current</span>
+          高亮和版本卡徽标。
+        </p>
+      </div>
+
+      <h2 data-kicker="Evidence" id="sec-evidence">证据抽屉与反馈：引用可失效的最后一公里</h2>
       <div class="grid grid-2">
         <div class="card accent">
           <div class="card-kicker">答案区</div>
@@ -259,21 +331,32 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
       </div>
 
       <p>
-        抽屉打开时调用 <span class="mono">GET /query/evidence/:id</span>，而不是直接用前端手里的摘要。
-        这样撤权/删除后，抽屉会显示“证据不可访问”，而不是继续展示旧内容。
-        这是“引用可失效”在 UI 上的最后一公里。
+        抽屉打开时调用 <span class="mono">GET /query/evidence/:id</span>
+        （<span class="mono">apps/web/src/app/(main)/ask/AskPanel.tsx:68-82</span>），而不是直接用前端手里的摘要。
+        服务端会核对账本归属（不存在与他人的证据统一 404）、PDP 复核、manifest 终审；
+        拿不到就渲染 <span class="mono">gone</span> 状态——界面提示「证据已失效或不可访问」，
+        而不是继续展示旧内容。这是“引用可失效”在 UI 上的最后一公里。
       </p>
 
-      <h3>流程三：反馈提交与级联失效</h3>
+      <div class="stateflow">
+        <span class="state">点击证据卡片</span>
+        <span class="state-arrow">→</span>
+        <span class="state active">GET query/evidence/:id</span>
+        <span class="state-arrow">→</span>
+        <span class="state done">200：渲染详情（版本/页码/bbox/摘录）</span>
+        <span class="state-arrow">/</span>
+        <span class="state bad">404：gone「证据已失效或不可访问」</span>
+      </div>
+
+      <h3>反馈提交：最小字段 + answer_hash 一致性</h3>
       <p>
         用户点“有帮助 / 没帮助 / 已过期”时，前端只提交：
         <span class="mono">query_id</span>、<span class="mono">answer_hash</span>、
-        <span class="mono">evidence_ids</span>、类型、脱敏问题摘要（≤64 字符）。
-        不提交问题全文、答案全文、证据正文。
+        <span class="mono">evidence_ids</span>、类型、脱敏问题摘要（截 64 字符）。
+        不提交问题全文、答案全文、证据正文：
       </p>
-
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;反馈请求体（最小化）</span></div>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;反馈请求体（最小化；示意样例，schema 以 feedback 路由为准）</span></div>
         <pre><code>{
   <span class="s">"query_id"</span>: <span class="s">"q:..."</span>,
   <span class="s">"answer_hash"</span>: <span class="s">"&lt;sha256(answer)&gt;"</span>,
@@ -282,6 +365,11 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
   <span class="s">"question_summary"</span>: <span class="s">"差旅住宿标准..."</span>
 }</code></pre>
       </div>
+      <p>
+        <span class="mono">answer_hash</span> 必须与该次 <span class="mono">query_run</span> 记录一致，
+        不一致返回 <strong>409</strong>——前端提示「该次查询已失效（答案已更新），请重新提问后再反馈」。
+        409 的含义是：反馈只能挂在一次确定的答案上，防止对旧答案或伪造答案提反馈。
+      </p>
 
       <h3>服务端四道校验</h3>
       <div class="table-wrap">
@@ -299,12 +387,14 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
       <h3>读取时级联失效：为什么不在写入时删反馈</h3>
       <p>
         文档被删除/撤权/撤版时，系统不必去扫描所有反馈并删掉。管理端读取反馈队列时，
-        对每条证据实时复核四件事：证据行存在 → manifest 未阻断 → 版本仍在 current/fallback →
-        PDP 对反馈主体 allow。任何一项失败，反馈标记为失效，<strong>且不回显摘要</strong>。
+        对每条证据实时复核：证据行存在 → manifest 未阻断 → 版本仍在 current/fallback →
+        PDP 对反馈主体 allow（用反馈时的组快照重建 principal 走真实 PDP）。任何一项失败，
+        反馈标记为失效，<strong>且不回显摘要</strong>。
       </p>
 
       <div class="grid grid-4">
         <div class="card red"><div class="card-kicker">失效原因</div><h4>evidence_missing</h4><p>证据账本行已清理</p></div>
+        <div class="card red"><div class="card-kicker">失效原因</div><h4>document_missing</h4><p>文档已不存在</p></div>
         <div class="card red"><div class="card-kicker">失效原因</div><h4>document_blocked</h4><p>文档被删除/阻断</p></div>
         <div class="card amber"><div class="card-kicker">失效原因</div><h4>version_retired</h4><p>证据版本退出可见集</p></div>
         <div class="card amber"><div class="card-kicker">失效原因</div><h4>access_revoked</h4><p>反馈主体已无权访问</p></div>
@@ -319,6 +409,78 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         </p>
       </div>
 
+      <h2 data-kicker="Honesty" id="sec-honesty">诚实边界：哪些能力存在但 Web 没用</h2>
+      <ul class="checklist">
+        <li class="warn">SSE（服务器向浏览器持续推送消息的 HTTP 长连接技术）流式问答 API <strong>存在但 Web 前端目前未用</strong>：API 提供 <span class="mono">POST /query/stream</span>（问题走请求体不进 URL 日志；progress 事件只有阶段枚举、不含内容；答案仅在最终 result 里），但 AskPanel 走的是普通 <span class="mono">POST query</span>。接 SSE 是后续增强，不是已交付体验。</li>
+        <li class="warn">password grant <strong>仅测试用</strong>：它是给无浏览器 E2E 的权宜之计，生产必须换 OIDC 授权码 + PKCE，由 BFF 完成回调。</li>
+        <li class="warn">会话密钥有开发缺省值 <span class="mono">kb-local-dev-web-session-secret</span>：拿着它就能离线伪造合法签名的 Cookie。生产必须注入强随机 <span class="mono">WEB_SESSION_SECRET</span>。</li>
+      </ul>
+
+      <h2 data-kicker="Params" id="sec-params">参数与配置：env 表</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">API_BASE_URL</td><td class="mono">http://localhost:8080</td><td>env（<span class="mono">apps/web/src/lib/env.ts</span>）</td><td>指向 Fastify API；容器内改走 compose 内网地址；配错则所有页面报网络错误</td></tr>
+            <tr><td class="mono">KEYCLOAK_TOKEN_URL</td><td class="mono">http://localhost:8081/realms/kb-local/protocol/openid-connect/token</td><td>env（同上）</td><td>BFF 换取/刷新/吊销令牌的端点；换 realm（Keycloak 里隔离的一套用户/客户端口径）必须同步改，否则登录一律 401</td></tr>
+            <tr><td class="mono">KEYCLOAK_CLIENT_ID</td><td class="mono">kb-test</td><td>env（同上）</td><td>password/refresh grant 用的公共客户端；生产走授权码流程时换正式客户端</td></tr>
+            <tr><td class="mono">WEB_SESSION_SECRET</td><td class="mono">kb-local-dev-web-session-secret</td><td>env（同上）</td><td>Cookie 签名密钥；<strong>生产必须换强随机值</strong>，否则会话可被离线伪造；轮换密钥会使全部既有会话失效（等价强制全站重新登录）</td></tr>
+            <tr><td>Cookie 最长时长</td><td>8 小时（<span class="mono">8 * 60 * 60</span>）</td><td><span class="mono">session.ts</span> 的 <span class="mono">MAX_AGE_SECONDS</span></td><td>调长减少重复登录但拉长登出前的暴露窗口；调短更安全更烦人</td></tr>
+            <tr><td>刷新提前量</td><td>30 秒（<span class="mono">expires_at = now + expires_in - 30</span>）</td><td><span class="mono">login/route.ts</span> 与 <span class="mono">lib/auth.ts</span></td><td>太小可能拿着刚过期的 token 打 API（多一次 401 往返）；太大则每次会话提前结束 30 秒的可用期</td></tr>
+            <tr><td>服务端取数超时</td><td>30 秒</td><td><span class="mono">apps/web/src/lib/api.ts</span>（<span class="mono">AbortSignal.timeout(30_000)</span>）</td><td>调大容忍慢 API 但页面等待久；调小快速失败体验好但易误伤慢查询</td></tr>
+            <tr><td>代理超时</td><td>180 秒</td><td><span class="mono">app/api/proxy/[...path]/route.ts</span></td><td>必须覆盖最慢链路（上传+问答）；调小会让长请求在代理层被掐断</td></tr>
+            <tr><td>token 端点超时</td><td>15 秒（吊销 8 秒）</td><td><span class="mono">apps/web/src/lib/keycloak.ts</span></td><td>登录/刷新的等待上限；Keycloak 慢时调大，但登录按钮转圈时间变长</td></tr>
+            <tr><td class="mono">WEB_PORT</td><td>3300</td><td>env / compose</td><td>避开常用 3000，防与本机其他 dev server 冲突；env、compose、E2E 三处必须一致</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Code Map" id="sec-code-map">核心代码地图：Web 应用涉及哪些文件</h2>
+      <div class="filetree">
+        <div class="dir">apps/web/src/lib/ — BFF 核心库（全部只跑在服务端）</div>
+        <div class="note">env.ts — API 地址 / token 端点 / 客户端 id / 会话密钥的环境解析</div>
+        <div class="note">session.ts — kbweb_session 编解码（HMAC 签名、timingSafeEqual）、写/清 Cookie</div>
+        <div class="note">keycloak.ts — passwordGrant / refreshGrant / revokeRefreshToken 的 token 端点封装</div>
+        <div class="note">auth.ts — fetchMe / tryRefresh / ensureSession / requireSession / destroySession</div>
+        <div class="note">api.ts — apiJson：服务端组件直调 API 的客户端（30s 超时、ApiError）</div>
+        <div class="note">client.ts — 浏览器 apiCall：统一走 /api/proxy、401 一律跳 /login</div>
+        <div class="dir">apps/web/src/app/api/ — route handlers（会话只允许在这里写 Cookie）</div>
+        <div class="note">auth/login/route.ts — 登录：password grant → fetchMe → 写会话</div>
+        <div class="note">auth/logout/route.ts — 登出：吊销 refresh token → 清 Cookie</div>
+        <div class="note">proxy/[...path]/route.ts — 代理：附加 Bearer、401 刷新重试一次、no-store、multipart 透传</div>
+        <div class="dir">apps/web/src/app/(main)/ — 页面（App Router 路由组）</div>
+        <div class="note">documents/page.tsx — 文档列表（服务端 apiJson + 逐文档 PDP 结果渲染）</div>
+        <div class="note">documents/[docId]/page.tsx — 详情：状态机可视化 + manifest + 预览 + AutoRefresh</div>
+        <div class="note">upload/UploadForm.tsx — multipart 上传表单（客户端组件）</div>
+        <div class="note">ask/AskPanel.tsx — 问答 + 证据抽屉（openEvidence）+ 反馈提交</div>
+        <div class="note">admin/ + admin/{review,feedback,ops,wiki…} — 管理系列页面</div>
+        <div class="dir">apps/web/src/components/ — 共享组件</div>
+        <div class="note">SafeMarkdown.tsx — 无 dangerouslySetInnerHTML 的安全 Markdown 渲染器</div>
+        <div class="note">Nav.tsx / LogoutButton.tsx / AutoRefresh.tsx — 导航（admin 才显示「管理」）/ 登出 / 轮询</div>
+      </div>
+
+      <h2 data-kicker="Next Image" id="sec-next-image">镜像内部：Next.js standalone 是怎么打的</h2>
+      <p>
+        Web 镜像也采用多阶段构建。build 阶段安装依赖并 <span class="mono">next build</span>，
+        产出 <span class="mono">.next/standalone</span>——这是 Next.js 的“自包含运行产物”：
+        它把服务端需要的 node_modules 子集、编译后的页面与路由都收进一个目录，
+        运行时不需要完整源码和 dev 依赖。
+      </p>
+
+      <div class="stack">
+        <div class="stack-row"><b>build 阶段</b><span><span class="mono">node:20-alpine</span> + corepack + pnpm install + next build。</span><span class="tag badge">编译</span></div>
+        <div class="stack-row"><b>standalone 产物</b><span>server.js、必要依赖、静态资源清单。</span><span class="tag badge">自包含</span></div>
+        <div class="stack-row"><b>运行阶段</b><span>同样是 <span class="mono">node:20-alpine</span>，只复制 standalone 与 static，<span class="mono">USER node</span>。</span><span class="tag badge">小镜像</span></div>
+      </div>
+
+      <p>
+        Next.js 15 的 App Router 把组件分成 Server Component 与 Client Component（客户端组件：标注
+        <span class="mono">"use client"</span>、跑在浏览器、负责交互）：
+        页面默认在服务端渲染，可以直接读 Cookie、调 API，不把 token 发到浏览器；
+        需要交互的部分（上传表单、问答面板）才标 <span class="mono">"use client"</span>。
+        这正好契合 BFF：服务端组件负责“取数据 + 判定权限”，客户端组件负责“交互 + 展示”。
+      </p>
+
       <h2 data-kicker="Admin">管理页：治理不是“再写几个按钮”</h2>
       <p>
         管理页是 Step 2/3/5 已有能力的真实入口。每个操作都必须调用后端 API，不能前端直接改状态。
@@ -332,11 +494,11 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
             <tr><td>ACL 编辑</td><td class="mono">POST /admin/acl</td><td>整体替换；deny 优先由 PDP 保证</td></tr>
             <tr><td>授权代际提升</td><td class="mono">POST /admin/authz/bump</td><td>组变更后让缓存失效</td></tr>
             <tr><td>解析质量复核</td><td class="mono">POST /admin/quality-review/:id/decision</td><td>approve → quality_checked；reject → failed</td></tr>
-            <tr><td>删除文档</td><td class="mono">DELETE /documents/:docId</td><td>同步栅栏 + tombstone；异步清理</td></tr>
+            <tr><td>删除文档</td><td class="mono">DELETE /documents/:docId</td><td>同步栅栏 + tombstone（墓碑：删除/撤权先立碑阻断，物理清理异步慢慢做）；异步清理</td></tr>
             <tr><td>撤版</td><td class="mono">POST /documents/:docId/versions/:vid/retire</td><td>有 fallback 回退，否则阻断</td></tr>
             <tr><td>重索引</td><td class="mono">POST .../reindex</td><td>ACL 补齐后重放被拒版本</td></tr>
             <tr><td>蓝绿重建</td><td class="mono">POST /admin/index/rebuild</td><td>新代际 building→ready→active</td></tr>
-            <tr><td>配额</td><td class="mono">GET/PUT /admin/quota</td><td>字节数 + 文件数</td></tr>
+            <tr><td>配额</td><td class="mono">GET/PUT /admin/quotas/:tenant</td><td>字节数 + 文件数</td></tr>
           </tbody>
         </table>
       </div>
@@ -352,8 +514,8 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
 
       <h2 data-kicker="Safe Render">安全渲染：为什么不用 dangerouslySetInnerHTML</h2>
       <p>
-        模型输出或文档内容可能包含 Markdown/HTML。直接 <span class="mono">dangerouslySetInnerHTML</span>
-        会引入 XSS；即使 sanitize，也很难覆盖所有边缘情况。本仓库实现了一个小型安全渲染器
+        模型输出或文档内容可能包含 Markdown（一种用符号标记格式的轻量文本格式）/HTML。直接 <span class="mono">dangerouslySetInnerHTML</span>
+        （React 里绕过转义直接注入 HTML 的口子）会引入 XSS；即使 sanitize，也很难覆盖所有边缘情况。本仓库实现了一个小型安全渲染器
         <span class="mono">SafeMarkdown</span>：
       </p>
       <ul class="checklist">
@@ -365,8 +527,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
 
       <h2 data-kicker="E2E">E2E：11 条用例，跑真实链路</h2>
       <p>
-        Playwright 用例不是 mock 数据，而是真实使用 Keycloak、真实上传 fixture、真实 ClamAV、
-        真实 Worker 解析、真实索引与查询。测试串行执行，因为共用一套文档与反馈状态。
+        Playwright（浏览器自动化测试框架）用例不是 mock 数据，而是真实使用 Keycloak、真实上传 fixture（固定的测试样本文件）、真实 ClamAV（开源病毒扫描引擎）、
+        真实 Worker（后台工作进程）解析、真实索引与查询。这种 E2E（端到端测试：从浏览器 UI 一路打到真实后端）
+        测试串行执行，因为共用一套文档与反馈状态。
       </p>
 
       <div class="timeline">
@@ -382,7 +545,7 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
 
       <h3>E2E 里的三个“反作弊”设计</h3>
       <div class="grid grid-3">
-        <div class="card accent"><div class="card-kicker">反作弊 1</div><h4>真实 IdP</h4><p>不注入假 JWT；用 Keycloak 取 token，验证认证链路本身。</p></div>
+        <div class="card accent"><div class="card-kicker">反作弊 1</div><h4>真实 IdP</h4><p>不注入假 JWT（签名的身份令牌）；用 Keycloak 取 token，验证认证链路本身。</p></div>
         <div class="card teal"><div class="card-kicker">反作弊 2</div><h4>真实扫描/解析</h4><p>不 mock ClamAV/Worker；状态必须真的走到 published。</p></div>
         <div class="card purple"><div class="card-kicker">反作弊 3</div><h4>状态判据</h4><p>只认当前步骤高亮/版本徽标，不把“常驻步骤标签”当通过依据。</p></div>
       </div>
@@ -426,8 +589,9 @@ lint / typecheck exit 0</code></pre>
           <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
           <tbody>
             <tr><td>宿主 3000 被占用</td><td>本机其他 dev server</td><td><span class="mono">WEB_PORT</span> 固定 3300，env/compose/E2E 三处一致</td></tr>
-            <tr><td>web healthcheck 失败</td><td>node:20-alpine 新 digest 的 busybox wget 把 localhost 解析为 ::1</td><td>healthcheck 改 127.0.0.1</td></tr>
+            <tr><td>web healthcheck 失败</td><td>node:20-alpine 新 digest（镜像版本指纹）的 busybox wget 把 localhost 解析为 ::1</td><td>healthcheck 改 127.0.0.1</td></tr>
             <tr><td>文档详情 404/代理路径错</td><td>App Router 动态 params 是未解码原文，二次编码变 %253A</td><td>详情页与代理各解码一次</td></tr>
+            <tr><td>上传 400</td><td>代理手工设置了 multipart boundary</td><td>把 <span class="mono">req.formData()</span> 交给 fetch 重新编码</td></tr>
             <tr><td>E2E 假通过</td><td>状态机常驻步骤标签被当作状态判据</td><td>只认当前步骤高亮/版本卡徽标</td></tr>
             <tr><td>反馈级联断言被旧数据污染</td><td>开发库残留 doc:upload-*</td><td>beforeAll admin 清理</td></tr>
             <tr><td>删除后普通用户仍看到文档</td><td>列表未过滤 blocked</td><td>普通用户列表隐藏 blocked；admin 治理视图保留</td></tr>
@@ -436,7 +600,18 @@ lint / typecheck exit 0</code></pre>
         </table>
       </div>
 
-      <h2 data-kicker="Hands-on">上手：加一个页面</h2>
+      <h2 data-kicker="Hands-on">想复刻？照这个顺序做</h2>
+      <ol>
+        <li><strong>先定会话模型</strong>：写 <span class="mono">session.ts</span>（编码/解码/签名校验/timingSafeEqual），单测"改一个字节必失败"。</li>
+        <li><strong>接 IdP</strong>：<span class="mono">keycloak.ts</span> 封装 token 端点（grant/refresh/revoke），全部服务端调用。</li>
+        <li><strong>登录路由</strong>：password grant（测试）或授权码（生产）→ <span class="mono">fetchMe</span> 校验 → 写 httpOnly Cookie。</li>
+        <li><strong>代理路由</strong>：透传方法/路径/查询/体 + 附加 Bearer + 401 静默刷新重试一次 + <span class="mono">no-store</span>；multipart 特判。</li>
+        <li><strong>双客户端</strong>：<span class="mono">apiJson</span> 给服务端组件、<span class="mono">apiCall</span> 给浏览器（统一走代理、401 跳登录）。</li>
+        <li><strong>页面按权限分层</strong>：用户页面默认 Server Component 取数；管理页全部后端 <span class="mono">requireAdmin</span>，前端只做入口显隐。</li>
+        <li><strong>自测</strong>：无会话重定向 /login、伪造 Cookie 拒绝、过期自动刷新、bob 全程零泄漏、E2E 跑真实链路。</li>
+      </ol>
+
+      <h3>日常上手：加一个页面</h3>
       <ol>
         <li>在 <span class="mono">apps/web/src/app/(main)/</span> 下建路由；默认 Server Component，需要交互才标 <span class="mono">"use client"</span>。</li>
         <li>服务端取数用 <span class="mono">apiJson()</span> + <span class="mono">requireSession()</span>；客户端请求走 <span class="mono">/api/proxy/*</span>。</li>
@@ -447,12 +622,13 @@ lint / typecheck exit 0</code></pre>
 
       <div class="step-nav">
         <a href="step-6.html"><span class="dir">← 上一步</span><span class="title">Step 6 · 混合检索、重排、证据与引用 API</span></a>
-        <a class="next" href="index.html"><span class="dir">返回 →</span><span class="title">文档总览</span></a>
+        <a class="next" href="step-8.html"><span class="dir">下一步 →</span><span class="title">Step 8 · 权限、安全、删除与撤权加固</span></a>
       </div>
 
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">7199399 step(7): 完整可用 Web UI 与管理页、反馈 API 与 Playwright E2E</span>；复核修复 <span class="mono">c1271e1</span>。</p>
-        <p><b>关键文件：</b><span class="mono">apps/web/src/lib/{session,auth,keycloak,api}.ts</span>、<span class="mono">apps/web/src/app/api/{auth,proxy}</span>、<span class="mono">apps/web/src/app/(main)/*</span>、<span class="mono">apps/api/src/services/feedbackService.ts</span>、<span class="mono">tests/e2e/main-flow.spec.ts</span>。</p>
+        <p><b>关键文件：</b><span class="mono">apps/web/src/lib/{session,auth,keycloak,api,client,env}.ts</span>、<span class="mono">apps/web/src/app/api/{auth,proxy}</span>、<span class="mono">apps/web/src/app/(main)/*</span>、<span class="mono">apps/api/src/services/feedbackService.ts</span>、<span class="mono">tests/e2e/main-flow.spec.ts</span>。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。</p>
       </div>
     </div>
   </main>

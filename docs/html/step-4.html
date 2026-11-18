@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Step 4 · 混合解析与 DocumentIR</title>
-<meta name="description" content="把 PDF、Office、图片、邮件、压缩包统一成带页码/坐标/置信度的 DocumentIR：解析器、OCR、质量门禁与确定性哈希。">
+<meta name="description" content="把 PDF、Office、图片、邮件、压缩包统一成带页码/坐标/置信度的 DocumentIR：Worker 三阶段、14 个解析器、OCR、置信度公式、质量门禁与确定性哈希。">
 <link rel="stylesheet" href="assets/docs.css">
 <script defer src="assets/docs.js"></script>
 </head>
@@ -24,6 +24,9 @@
       <a href="step-5.html">5 · 索引</a>
       <a href="step-6.html">6 · 检索</a>
       <a href="step-7.html">7 · Web</a>
+      <a href="step-8.html">8 · 安全</a>
+      <a href="step-9.html">9 · Wiki</a>
+      <a href="step-10.html">10 · Agent</a>
     </nav>
     <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
   </div>
@@ -36,6 +39,7 @@
     <div class="sidebar-extra">
       <b>本步状态</b>
       <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span> · commit <span class="mono">b3b18a1</span>。视觉复核凭据未提供，低置信度阻断进复核。</span>
+      <span>本页改版：<b>v2 深化版</b> · 新增逐步拆解 / 置信度公式 / 门禁动画 / 参数表。</span>
     </div>
   </aside>
 
@@ -50,11 +54,13 @@
       <p class="lede">
         检索系统最怕的不是“解析不出来”，而是“解析出来了，但不知道这句话在第几页、
         哪个位置、有多可信”。这一步的核心不是支持多少格式，而是建立一个所有格式都必须遵守的
-        统一表示：DocumentIR。
+        统一表示：DocumentIR（解析后的统一文档中间表示——无论原文是 PDF、Excel 还是截图，
+        都变成同一种“带页码、带坐标、带来源标记的内容块”结构），并且让“解析得可不可信”
+        变成一个可计算、可复核的判定，而不是一句口号。
       </p>
       <div class="meta-chips">
         <span class="badge">python:3.12-slim</span>
-        <span class="badge">PyMuPDF</span>
+        <span class="badge">14 个解析器 · 21 个扩展名</span>
         <span class="badge">Tesseract OCR</span>
         <span class="badge">DocumentIR v1</span>
         <span class="badge">三值质量门禁</span>
@@ -69,13 +75,14 @@
         如果只把 PDF 里的字符抽出来拼成一个长字符串，你会失去四样东西：
         <strong>结构</strong>（这是标题还是脚注）、<strong>位置</strong>（第几页、哪个区域）、
         <strong>关系</strong>（这句话属于哪个章节、哪个表格的哪一行）、
-        <strong>可信度</strong>（是原生文本还是 OCR 猜的）。
+        <strong>可信度</strong>（是原生文本还是 OCR（光学字符识别：从图片里认出文字）猜的）。
         没有这四样，后面的切块、引用、质检全部无从谈起。
       </p>
       <p>
         更麻烦的是格式差异：Word 有标题样式和批注，PDF 有版式和扫描页，Excel 有工作表，
-        PPT 有演讲者备注，邮件有附件，ZIP 里有目录。如果每个解析器直接产出“检索 chunk”，
-        切块策略会被格式绑死，改一次切块要改八个解析器。
+        PPT 有演讲者备注，邮件有附件，ZIP 里有目录。如果每个解析器直接产出“检索
+        chunk（检索用的文本片段，系统里一切搜索、引用都以 chunk 为单位）”，
+        切块策略会被格式绑死，改一次切块要改十四个解析器。
       </p>
 
       <div class="callout decision">
@@ -83,7 +90,8 @@
         <p>
           所有解析路线（原生抽取、OCR、视觉复核）都收敛到同一个 <span class="mono">ParseOutput → DocumentIR</span>。
           切块是下一步（Step 5）的事，由统一算法处理 DocumentIR。这样格式差异被关在解析器内部，
-          检索侧只面对一种结构。
+          检索侧只面对一种结构。schema（结构定义文件，相当于解析与检索之间的“合同”）里写死了这条纪律：
+          blocks（块数组，IR 的正文载体）是“文档正文唯一载体；不允许解析器直接产出检索 chunk”。
         </p>
       </div>
 
@@ -92,96 +100,272 @@
         <p>
           你有中文、英文、日文的说明书，纸张大小、装订方式都不同。你不直接按“第几页第几行”去拼，
           而是先把每份说明书拆成标准积木：这是 2×4 砖、这是窗户、这是轮子，并记下它在原说明书的位置。
-          之后无论用哪种拼法，积木本身是通用的。DocumentIR 就是这套标准积木。
+          之后无论用哪种拼法，积木本身是通用的。DocumentIR 就是这套标准积木——而本章还要回答两个更进一步的问题：
+          每块积木的“可信度数字”是怎么算出来的，以及整份译稿“合格不合格”是怎么判出来的。
         </p>
       </div>
 
-      <h2 data-kicker="Worker">Worker：一个只做解析的独立进程</h2>
+      <h2 data-kicker="Pipeline">运转流程：一个 parse_version 任务的一生</h2>
       <p>
-        解析放在 Python Worker 里，而不是 Node API 进程里。理由不是“Python 更好”，而是
-        <strong>复杂格式解析的生态与资源模型不同</strong>：PyMuPDF、python-docx、openpyxl、
-        python-pptx、extract-msg、Tesseract 都是成熟库；解析大 PDF 可能吃几百 MB 内存、
-        跑几十秒，不应该拖住 API 的请求线程。
+        解析的入口是 Step 3 的 job（数据库里的待办清单表，多进程认领执行）队列：
+        扫描通过后，API 在同一个事务里入队一个 <span class="mono">parse_version</span> 任务。
+        Python Worker 与 TS API <strong>共用同一张 job 表、同一套认领协议</strong>
+       （<span class="mono">FOR UPDATE SKIP LOCKED</span>（数据库行锁选项：跳过已被别人锁住的行，让多个消费者不抢活）
+        + 按 job_type 过滤），双方按类型分工、互不争抢。
+        下面这组动画就是任务的完整旅程——节点可点击查看每一步的说明：
       </p>
 
-      <div class="diagram">
+      <div class="diagram" data-anim>
         <div class="flow wrap">
-          <span class="node dark"><b>job 表</b><span>FOR UPDATE SKIP LOCKED</span></span>
+          <span class="node dark" data-note="认领 pending 且到期的 parse_version 任务，按优先级排序置 running。worker.py:36-59、jobs.py:61-84"><b>① 认领任务</b><span>SKIP LOCKED</span></span>
           <span class="arrow">→</span>
-          <span class="node accent"><b>parse_version</b><span>Worker 认领</span></span>
+          <span class="node accent" data-note="阶段 1 短事务：SELECT … FOR UPDATE 锁住版本行，防止与治理操作并发推进。pipeline.py:63-103"><b>② 锁版本</b><span>阶段 1 · 短事务</span></span>
           <span class="arrow">→</span>
-          <span class="node"><b>锁版本</b><span>状态/路径/hash</span></span>
+          <span class="node" data-note="已越过 parsing 直接记成功（重放安全）；failed 回 parsing 修复重跑；非法状态抛错。pipeline.py:40-43,78-95"><b>③ 幂等分流</b><span>重放安全</span></span>
           <span class="arrow">→</span>
-          <span class="node amber"><b>取原文</b><span>RustFS</span></span>
+          <span class="node amber" data-note="阶段 2 无事务（解析可能跑几十秒，不占长事务）：从对象存储取回原文。store.py:19-32"><b>④ 取原文</b><span>阶段 2 · 无事务</span></span>
           <span class="arrow">→</span>
-          <span class="node teal"><b>校验 hash</b><span>防存储损坏</span></span>
+          <span class="node teal" data-note="128MB 上限；重算 hash 与上传时比对，不一致即失败（防存储损坏）。pipeline.py:107-113"><b>⑤ 复验 hash</b><span>128MB / SHA-256</span></span>
           <span class="arrow">→</span>
-          <span class="node purple"><b>格式识别</b><span>纵深防御再验一次</span></span>
+          <span class="node purple" data-note="扩展名 × magic × MIME 三方同族，不一致抛 FormatError（伪装拒收）。detect.py:82-96"><b>⑥ 三方一致门禁</b><span>防伪装</span></span>
           <span class="arrow">→</span>
-          <span class="node accent"><b>专用解析器</b><span>DocumentIR</span></span>
+          <span class="node accent" data-note="注册表分流到 14 个解析器；ValueError（损坏/加密/病毒）→ parse_error。parsers/__init__.py:57-160"><b>⑦ 专用解析器</b><span>14 选 1</span></span>
           <span class="arrow">→</span>
-          <span class="node"><b>质量门禁</b><span>passed/review/failed</span></span>
+          <span class="node amber" data-note="质量门禁六步三值裁决：passed / review / failed。quality.py:34-116（详见下文专节）"><b>⑧ 质量门禁</b><span>三值裁决</span></span>
           <span class="arrow">→</span>
-          <span class="node teal"><b>落库 + 事件</b><span>同事务</span></span>
+          <span class="node" data-note="组装 DocumentIR 并过 schema 校验；不合契约即 ir_contract_violation。irschema.py:165-200"><b>⑨ build_ir + 契约校验</b><span>ir_hash</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="同一事务：落 IR（冲突忽略）→ 推进版本状态 → review 写复核条目 → outbox 事件。pipeline.py:174-261"><b>⑩ 同事务落库</b><span>IR+状态+outbox</span></span>
+          <span class="arrow">→</span>
+          <span class="node red" data-note="确定性失败收口：版本 failed + 原因截断 1000 字 + outbox；任务记成功不重试。pipeline.py:268-307"><b>⑪ 失败收口</b><span>不重试</span></span>
+        </div>
+        <p class="diagram-caption">Worker 三阶段：锁版本（短事务）→ 无事务解析 → 同事务落库。三个失败码的出口分别在 ⑥⑦（format_rejected / parse_error）与 ⑨（ir_contract_violation）。</p>
+      </div>
+
+      <h3>逐步拆解：每步的触发、动作、结果、代码与失败路径</h3>
+      <div class="timeline">
+        <div class="timeline-item">
+          <b>① 认领（worker.py:36-59）</b>
+          <span>
+            <b>触发</b>：主循环每轮（空轮 sleep <span class="mono">WORKER_POLL_INTERVAL_MS</span>=1000ms）。
+            <b>动作</b>：先 <span class="mono">reclaim_stale_jobs</span>（锁龄 &gt; 300s 的 running 任务回 pending，不吞 attempt 次数），再
+            <span class="mono">claim_jobs</span> 认领最多 <span class="mono">WORKER_BATCH_SIZE</span>=3 个任务；
+            认领 SQL 是 <span class="mono">UPDATE job SET status='running' … WHERE id IN (SELECT … WHERE status='pending' AND next_attempt_at&lt;=now() AND job_type=ANY(%s) ORDER BY priority, next_attempt_at, id LIMIT %s FOR UPDATE SKIP LOCKED) RETURNING *</span>（jobs.py:61-84）。
+            <b>结果</b>：job 行变 running。认领到非 parse_version 类型直接 fail（防御，worker.py:48-49）。
+            <b>失败路径</b>：数据库断连 → 5 秒后重连继续；单任务异常 → 退避重试
+            <span class="mono">min(2000·2^(n-1), 300000) × (1±50% 抖动)</span>（jobs.py:18-42），达 max_attempts 进死信。
+          </span>
+        </div>
+        <div class="timeline-item">
+          <b>② 阶段 1 · 锁版本（pipeline.py:63-103）</b>
+          <span>
+            <b>触发</b>：拿到 parse_version 任务，payload 里有 tenant_id/doc_id/version_id 三元组（缺即 ParseJobError）。
+            <b>动作</b>：<span class="mono">SELECT … FOR UPDATE</span> 锁 source_version 行，读状态。
+            <b>结果</b>：登记 <span class="mono">parse_started_at</span>。
+            <b>失败路径</b>：版本不存在 → ParseJobError；状态非法 → ParseJobError（走任务重试/死信，因为这不是内容问题而是时序问题）。
+          </span>
+        </div>
+        <div class="timeline-item ok">
+          <b>③ 幂等分流（pipeline.py:40-43,78-95）</b>
+          <span>
+            <b>动作</b>：状态在 <span class="mono">{quality_review, quality_checked, indexing, published, superseded, blocked, tombstoned}</span>
+            里 → 直接 return（任务记成功，重放安全）；状态是 <span class="mono">failed</span> → 拉回 <span class="mono">parsing</span>（修复重跑路径）；
+            只有 parsing/failed 可以解析。<b>为什么非它不可</b>：outbox（事务型发件箱：先把“要发的事件”和业务数据写进同一个数据库事务，之后再投递，保证不丢不重）事件可能重复投递、
+            任务可能被回收后重跑——没有这一步，重跑会把已发布的版本状态倒拨回 parsing。
+          </span>
+        </div>
+        <div class="timeline-item">
+          <b>④⑤ 取原文 + 复验（pipeline.py:107-113，store.py:19-32）</b>
+          <span>
+            <b>动作</b>：阶段 1 事务已提交，此时无事务。boto3（AWS 官方 S3 SDK）以 path-style（以路径而非虚拟主机形式寻址的 S3 访问方式，兼容 RustFS/MinIO 等自建存储）从 RustFS 取回字节；
+            <span class="mono">len(data) &gt; max_parse_bytes</span>（128MB）→ ParseJobError（明确失败，不静默截断）；
+            重算 SHA-256（把任意内容算成一串 64 位十六进制指纹的哈希算法，同样内容必得同样指纹），
+            <span class="mono">content_hash(data) != row.content_hash</span> → “原文完整性校验失败”。
+            <b>为什么再验一次</b>：上传门禁验的是“当时的字节”；Worker 面对的是“存储里的字节”——
+            存储层损坏、运维误替换、旧版本代码写入都可能让两者不一致，必须以取回的字节为准（纵深防御）。
+            <b>失败路径</b>：这两类是基础设施问题而非内容问题 → 抛异常走任务退避重试（版本停在 parsing 等修复）。
+          </span>
+        </div>
+        <div class="timeline-item warn">
+          <b>⑥ 三方一致格式识别（detect.py:82-96）</b>
+          <span>
+            <b>动作</b>：扩展名查 <span class="mono">EXTENSION_FAMILY</span> 白名单（不在表里 → 明确失败，doc/xls/ppt 旧格式在这里被拒）；
+            按文件头 magic（文件开头几个字节的“真实身份签名”，如 PDF 永远以 %PDF- 开头）判实际家族；
+            两者不同族 → FormatError“伪装文件”。<b>失败路径</b>：<span class="mono">format_rejected</span>（确定性失败，任务记成功，详见下文失败分类）。
+          </span>
+        </div>
+        <div class="timeline-item">
+          <b>⑦ 解析（parsers/__init__.py:173-179）</b>
+          <span>
+            <b>动作</b>：注册表按扩展名取解析函数，输入字节与 ParseContext（承载 OCR 引擎、视觉适配器、clamd、展开深度等跨解析器资源），
+            输出统一的 <span class="mono">ParseOutput{blocks, metrics, engine_notes, review_reasons}</span>。
+            随后语言 = 块文本多数投票（平票按字典序裁决，保证确定性，pipeline.py:310-319）；
+            语言检测器是字符集占比启发式（CJK ≥ 0.2 → zh-CN 等，language.py:21-45）。
+            <b>失败路径</b>：FormatError → <span class="mono">format_rejected</span>；ValueError（损坏/加密/病毒/嵌套超限）→ <span class="mono">parse_error</span>。
+          </span>
+        </div>
+        <div class="timeline-item">
+          <b>⑧ 质量门禁（quality.py:34-116）</b>
+          <span>
+            <b>动作</b>：<span class="mono">evaluate_quality(output, config)</span> 按六步顺序检查指标，输出
+            <span class="mono">QualityDecision{status, reasons, warnings, metrics}</span>。三值：passed / review / failed。
+            详见下文专节。
+          </span>
+        </div>
+        <div class="timeline-item">
+          <b>⑨ 组装 + 契约校验（irschema.py:165-200）</b>
+          <span>
+            <b>动作</b>：<span class="mono">build_ir</span> 把 blocks/语言/质量结论组装成 IR dict，先做应用层检查
+            （doc:/ver: 前缀、block_id 字符集、表格块必带 table_ref），再用 jsonschema 对
+            <span class="mono">document-ir.schema.json</span>（$id 为 <span class="mono">urn:kb:contracts:document-ir:v1</span>）整体校验。
+            <b>失败路径</b>：IRValidationError → <span class="mono">ir_contract_violation</span>（解析器产出了不合契约的结构，属于代码 bug 级失败，显式暴露而不是落库）。
+            通过后计算 <span class="mono">ir_hash</span>，并准备 engines 指纹（写 DB 列，不进 IR）。
+          </span>
+        </div>
+        <div class="timeline-item ok">
+          <b>⑩ 阶段 3 · 同一事务落库（pipeline.py:174-261）</b>
+          <span>
+            <b>动作</b>：新事务里重读版本状态做并发防御——若解析期间版本被治理操作改走（不再是 parsing），
+            <strong>只落 IR、不推进状态</strong>（不“复活”已阻断/已删除的版本）；
+            正常路径依次执行：INSERT <span class="mono">document_ir</span>（唯一键 (tenant, doc, version, parser_name, parser_version, ir_hash)，
+            ON CONFLICT DO NOTHING）→ UPDATE 版本状态（passed→quality_checked / review→quality_review / failed→failed，同时写 parser、ir_hash、
+            failed 时 parse_error 截断 1000 字）→ review 时写 <span class="mono">quality_review_item</span>（pending 部分唯一索引，ON CONFLICT DO UPDATE 刷新理由）→
+            写 outbox 事件（version.parsed / version.quality_review_required / version.parse_failed，priority 3）。
+            <b>为什么同一事务</b>：IR、状态、复核条目、事件要么全部生效要么全不生效——不存在“状态推进了但 IR 没落”或“事件发了但状态没变”。
+          </span>
+        </div>
+        <div class="timeline-item bad">
+          <b>⑪ 失败收口 _mark_failed（pipeline.py:268-307）</b>
+          <span>
+            <b>动作</b>：短事务里锁版本，仍在 parsing 才执行：置 failed、parse_error=原因（截断 1000 字）、
+            outbox <span class="mono">version.parse_failed</span>（priority 2，比成功事件更高优先投递）。
+            <b>关键语义</b>：<strong>任务本身记成功</strong>——format_rejected / parse_error / ir_contract_violation 都是确定性失败，
+            同样的字节重跑一万次结果一样，重试只会浪费机器，所以不占退避次数、不进死信；
+            版本停在 failed 等人工处理（或上游修复后走 failed→parsing 重跑）。
+          </span>
         </div>
       </div>
 
-      <h3>为什么 Worker 还要再验一次格式</h3>
-      <p>
-        上传门禁已经验过扩展名/MIME/magic。但 Worker 取回的是对象存储里的字节，
-        理论上可能被存储层损坏、被运维误替换、或被旧版本代码写入。所以 Worker
-        <span class="mono">detect_format()</span> 以<strong>实际取回的字节</strong>为准再验一次。
-        这是纵深防御，不是重复劳动。
-      </p>
-
-      <h3>幂等与并发：重放不会产生第二份 IR</h3>
-      <p>
-        <span class="mono">document_ir</span> 的唯一键是
-        <span class="mono">(tenant, doc, version, parser_name, parser_version, ir_hash)</span>。
-        同一原文 + 同一解析器版本重复解析，<span class="mono">ir_hash</span> 相同，
-        <span class="mono">ON CONFLICT DO NOTHING</span>，不会新增行。
-        如果解析期间版本被治理操作改走（比如删除/阻断），末尾事务会重新检查状态：
-        只落 IR，不推进状态，避免把已阻断的版本“复活”。
-      </p>
-
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/ingestion-worker/src/kb_worker/pipeline.py（阶段划分）</span></div>
-        <pre><code><span class="c"># 阶段 1：短事务 —— 锁版本、幂等检查、登记 parse_started_at</span>
-<span class="c"># 阶段 2：无事务 —— 取原文、校验 hash、格式识别、解析、质量门禁</span>
-<span class="c"># 阶段 3：短事务 —— 重新锁版本；只落 IR 不复活已变更状态</span>
-
-target_status = {
-    <span class="s">"passed"</span>: <span class="s">"quality_checked"</span>,
-    <span class="s">"review"</span>: <span class="s">"quality_review"</span>,
-    <span class="s">"failed"</span>: <span class="s">"failed"</span>,
-}[decision.status]</code></pre>
+      <div class="callout decision">
+        <div class="callout-title">失败分类：三个码，三种“谁的锅”</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>失败码</th><th>异常类型</th><th>含义</th><th>典型例子</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">format_rejected</td><td><span class="mono">FormatError</span></td><td>格式不支持 / 伪装 / 不一致</td><td>doc/xls/ppt 旧格式；扩展名与内容不符；二进制垃圾</td></tr>
+              <tr><td class="mono">parse_error</td><td><span class="mono">ValueError</span></td><td>内容损坏 / 加密 / 恶意 / 嵌套超限</td><td>损坏 PDF、加密 PDF、EICAR-in-zip（EICAR：业界标准的无害测试病毒样本，用来验证杀毒引擎真的会报毒）、嵌套压缩包</td></tr>
+              <tr><td class="mono">ir_contract_violation</td><td><span class="mono">IRValidationError</span></td><td>解析器产出不合契约的 IR</td><td>表格块漏 table_ref、block_id 含非法字符</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          三者都走 <span class="mono">_mark_failed</span>（pipeline.py:115-136）且<strong>任务记成功（确定性失败不重试）</strong>——这就是 fail closed（无法确认安全时选择拒绝/停住，绝不带着不确定继续跑）在解析层的含义；
+          与之相对，取件失败、hash 不一致、clamd 不可用这类<strong>环境性失败</strong>才抛异常走任务退避重试——
+          区分“内容烂”与“环境抖”是这条管线最重要的运维语义之一。
+        </p>
       </div>
 
-      <h2 data-kicker="Matrix">格式矩阵：每种格式的“脾气”不同</h2>
-      <p>
-        ADR-0004 要求按设计 §4.1 全量落地（音视频除外）。同样是“文本”，HTML 要考虑隐藏元素，
-        Excel 要考虑公式与显示值，PDF 要区分文本型/扫描型/混合型，邮件要考虑附件血缘。
+      <h2 data-kicker="Code Map">核心代码地图</h2>
+      <p>拿着这张树能直接定位本步每一块源码（均在 <span class="mono">apps/ingestion-worker/</span> 下）：</p>
+      <div class="filetree">
+        <div class="dir">apps/ingestion-worker/</div>
+        <div class="note"><span class="mono">Dockerfile</span> —— python:3.12-slim + tesseract(eng/chi_sim) + 非 root uid 10001</div>
+        <div class="note"><span class="mono">requirements.txt</span> —— 14 个依赖全部精确锁版本（引擎指纹）</div>
+        <div class="dir">&nbsp;&nbsp;src/kb_worker/</div>
+        <div class="note"><span class="mono">worker.py</span> —— 主循环：认领 / SIGTERM 优雅退出 / 断连重连 / 日志纪律</div>
+        <div class="note"><span class="mono">jobs.py</span> —— job 表客户端：认领 SQL、退避公式、outbox 写入</div>
+        <div class="note hl"><span class="mono">pipeline.py</span> —— run_parse_version 三阶段编排 + _mark_failed + 语言多数投票</div>
+        <div class="note"><span class="mono">detect.py</span> —— 扩展名×magic×MIME 三方一致格式识别</div>
+        <div class="note"><span class="mono">config.py</span> —— 全部 env 与质量阈值（注释明示“调整=管线语义变更”）</div>
+        <div class="note hl"><span class="mono">irschema.py</span> —— Block/ParseOutput/QualityMetrics、build_ir、canonical_json、ir_hash、schema 校验</div>
+        <div class="note hl"><span class="mono">quality.py</span> —— 六步三值裁决 evaluate_quality</div>
+        <div class="note"><span class="mono">ocr.py</span> —— Tesseract/Null 双引擎适配（词级 conf、引擎不可用时绝不产猜测文本）</div>
+        <div class="note"><span class="mono">vision.py</span> —— 视觉复核适配器（有凭据/无凭据两态）</div>
+        <div class="note"><span class="mono">clamd.py</span> —— INSTREAM（ClamAV 守护进程的流式扫描协议）客户端（32KB 分块）</div>
+        <div class="note"><span class="mono">language.py</span> —— 字符集占比语言启发式</div>
+        <div class="note"><span class="mono">store.py</span> —— 对象存储取件（boto3 path-style）</div>
+        <div class="note"><span class="mono">pipeline_version.py</span> —— PARSE_PIPELINE_VERSION 与 TS 侧镜像</div>
+        <div class="dir">&nbsp;&nbsp;&nbsp;&nbsp;parsers/</div>
+        <div class="note"><span class="mono">__init__.py</span> —— REGISTRY：21 扩展名 → 14 解析器注册表 + ParseContext</div>
+        <div class="note"><span class="mono">common.py</span> —— BlockSeq（block_id/text_offset）、TableStats（table_integrity）</div>
+        <div class="note"><span class="mono">pdf_parser.py</span> —— 混合三型：文本抽取/渲染 OCR/词聚行</div>
+        <div class="note"><span class="mono">docx/xlsx/pptx_parser.py</span> —— Office 三件套（保序/双开取值/EMU（Office 内部长度单位）坐标）</div>
+        <div class="note"><span class="mono">markdown/html_parser.py</span> —— MD 逐 token；HTML 剔隐身元素</div>
+        <div class="note"><span class="mono">structext.py / tabledata.py / textlike.py</span> —— JSON/XML 展平；CSV/TSV 截断；TXT 分段</div>
+        <div class="note"><span class="mono">emailmsg.py</span> —— EML/MSG：信头/正文/附件逐个扫描+递归血缘</div>
+        <div class="note"><span class="mono">image_parser.py / zip_parser.py</span> —— 整图 OCR；受控展开+逐条目扫描</div>
+      </div>
+      <p class="small">
+        契约与库表：<span class="mono">packages/contracts/schemas/document-ir.schema.json</span>（与
+        <span class="mono">docs/contracts/document-ir.schema.json</span> 逐字节相同，双目录只是发布习惯）；
+        <span class="mono">infra/migrations/011_parse_document_ir.sql</span>（document_ir 唯一键、quality_review_item 部分唯一索引）。
       </p>
 
+      <h2 data-kicker="Formats">格式识别：三方一致 + 21 扩展名 × 14 解析器全矩阵</h2>
+      <p>
+        格式识别的原则只有一条：<strong>三方一致才放行</strong>——扩展名（来自上传时的原始文件名，已规范化）、
+        magic（文件头字节签名）、声明 MIME（标注文件类型的标准标签，由上传方声明、可以伪造）必须指向同一家族；
+        任何一方对不上就是伪装文件，抛 <span class="mono">FormatError</span>（detect.py:82-96）。
+        例如改名的 zip 冒充 docx 可以通过（同族 zip），但 jpg 改名 pdf 会在 magic 检查处现形。
+      </p>
+      <div class="grid grid-3">
+        <div class="card accent"><div class="card-kicker">扩展名白名单</div><h4>21 个扩展名</h4><p>text 族 9 个 + pdf + zip 族 4 个 + image 族 6 个 + ole(msg) 1 个；不在表里直接拒——<b>doc/xls/ppt 旧格式明确不支持</b>（detect.py:87-88），不做“尽力解析”。</p></div>
+        <div class="card teal"><div class="card-kicker">magic 判定</div><h4>按序探测文件头</h4><p>%PDF- → pdf；PK\x03\x04 → zip；OLE 头 → ole；PNG/JPG/TIFF 头、RIFF…WEBP → image；其余必须能按 UTF-8 文本解码（detect.py:47-79）。</p></div>
+        <div class="card amber"><div class="card-kicker">嵌套黑名单</div><h4>压缩包内禁再压缩</h4><p>zip/gz/bz2/xz/7z/rar/tar/jar 后缀的条目直接拒绝（detect.py:25-27，与上传门禁同清单）——嵌套压缩是炸弹与逃逸扫描的温床。</p></div>
+      </div>
+
+      <h3>扩展名 → 解析器全矩阵（注册表实列）</h3>
+      <p>
+        注册表（<span class="mono">parsers/__init__.py:57-160</span>）一共登记了 <strong>21 个扩展名、14 个解析器</strong>（htm/jpeg/tiff 是别名），
+        每个解析器版本统一 <span class="mono">1.0.0</span>。解析器名会进 IR 的 parser 字段与 document_ir 唯一键，所以它本身就是“解析语义”的一部分：
+      </p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>类别</th><th>格式</th><th>解析策略</th><th>证据定位</th></tr></thead>
+          <thead><tr><th>扩展名</th><th>解析器</th><th>版本</th><th>家族</th><th>核心库 / 策略要点</th></tr></thead>
           <tbody>
-            <tr><td>纯文本</td><td class="mono">TXT / MD</td><td>UTF-8 解码；Markdown 识别标题层级、列表、代码块</td><td>text_offset</td></tr>
-            <tr><td>Web</td><td class="mono">HTML / HTM</td><td>BeautifulSoup + lxml 抽正文；忽略 script/style；保留标题与链接文本</td><td>section_path</td></tr>
-            <tr><td>结构化文本</td><td class="mono">JSON / XML</td><td>递归展平为可读文本块；保留键路径作为章节</td><td>section_path / text_offset</td></tr>
-            <tr><td>表格数据</td><td class="mono">CSV / TSV</td><td>首行作表头；按行组组织；保留列名</td><td>table_ref</td></tr>
-            <tr><td>Word</td><td class="mono">DOCX</td><td>标题样式、段落、表格、页眉页脚、批注；按文档顺序迭代</td><td>section_path / table_ref</td></tr>
-            <tr><td>Excel</td><td class="mono">XLSX</td><td>逐工作表；首行表头；单元格值（公式取显示值）</td><td>table_ref（sheet/row/col）</td></tr>
-            <tr><td>PPT</td><td class="mono">PPTX</td><td>逐页形状、演讲者备注；标题作为章节</td><td>page / section_path</td></tr>
-            <tr><td>PDF 文本型</td><td class="mono">PDF</td><td>PyMuPDF blocks 按阅读顺序抽取；保留页码与 bbox</td><td>page + bbox</td></tr>
-            <tr><td>PDF 扫描型</td><td class="mono">PDF</td><td>页面渲染 200dpi → Tesseract OCR → 词聚合成行</td><td>page + bbox（换算回 PDF 点）</td></tr>
-            <tr><td>PDF 混合型</td><td class="mono">PDF</td><td>逐页判断：可抽取字符 &lt; 32 视为扫描页，否则走文本抽取</td><td>page + bbox</td></tr>
-            <tr><td>图片</td><td class="mono">PNG / JPEG / TIFF / WebP</td><td>Tesseract OCR；词级置信度；按行聚合</td><td>bbox（图片坐标）</td></tr>
-            <tr><td>邮件</td><td class="mono">EML / MSG</td><td>头信息、正文、附件清单；附件递归解析并保留血缘</td><td>section_path + source_object</td></tr>
-            <tr><td>压缩包</td><td class="mono">ZIP</td><td>受控展开：清单块 + 逐条目扫描 + 递归解析；深度 ≤ 1</td><td>source_object（zip://idx）</td></tr>
+            <tr><td class="mono">txt</td><td class="mono">plain-text</td><td class="mono">1.0.0</td><td>text</td><td>UTF-8 解码；空行分段（textlike.py:14-27）</td></tr>
+            <tr><td class="mono">md</td><td class="mono">markdown-native</td><td class="mono">1.0.0</td><td>text</td><td>MarkdownIt("commonmark") 启用 table，逐 token 识别标题/列表/代码块（markdown_parser.py:22）</td></tr>
+            <tr><td class="mono">html / htm</td><td class="mono">html-native</td><td class="mono">1.0.0</td><td>text</td><td>BeautifulSoup+lxml；剔除 script/style/template/noscript/iframe、hidden、display:none/visibility:hidden（html_parser.py:16,25-34）；仅 UTF-8</td></tr>
+            <tr><td class="mono">json</td><td class="mono">json-native</td><td class="mono">1.0.0</td><td>text</td><td>对象数组升级为表格，列=首见键序（structext.py:30-46）</td></tr>
+            <tr><td class="mono">xml</td><td class="mono">xml-native</td><td class="mono">1.0.0</td><td>text</td><td>xml.etree（不解析外部实体）；叶文本成块、section_path=标签路径（structext.py:82-109）</td></tr>
+            <tr><td class="mono">csv</td><td class="mono">delimited-native</td><td class="mono">1.0.0</td><td>text</td><td>容忍 BOM；MAX_ROWS=20000 截断并给 review reason <span class="mono">table_rows_capped</span>（tabledata.py:13-35）</td></tr>
+            <tr><td class="mono">tsv</td><td class="mono">delimited-native</td><td class="mono">1.0.0</td><td>text</td><td>同上，分隔符为制表符</td></tr>
+            <tr><td class="mono">docx</td><td class="mono">docx-native</td><td class="mono">1.0.0</td><td>zip</td><td>python-docx 迭代 <span class="mono">iter_inner_content()</span> 保序；页眉/页脚/批注（docx_parser.py:50-93,115-137）</td></tr>
+            <tr><td class="mono">xlsx</td><td class="mono">xlsx-native</td><td class="mono">1.0.0</td><td>zip</td><td>openpyxl 双开（data_only=True 取显示值 + False 取公式）；MAX_SHEETS=256、每表 5000 行（xlsx_parser.py:18-19,32-98）</td></tr>
+            <tr><td class="mono">pptx</td><td class="mono">pptx-native</td><td class="mono">1.0.0</td><td>zip</td><td>幻灯片=页；EMU（Office 文档内部的长度单位）/12700→磅 bbox；演讲者备注（pptx_parser.py:18,84-104）</td></tr>
+            <tr><td class="mono">pdf</td><td class="mono">hybrid-pdf</td><td class="mono">1.0.0</td><td>pdf</td><td>PyMuPDF blocks 按阅读顺序抽取；扫描页渲染 200dpi + OCR（pdf_parser.py）</td></tr>
+            <tr><td class="mono">png / jpg / jpeg / webp / tif / tiff</td><td class="mono">image-ocr</td><td class="mono">1.0.0</td><td>image</td><td>整图 OCR；bbox 像素坐标；<span class="mono">image_ref=image://{w}x{h}</span>、page=1（image_parser.py:39-58）</td></tr>
+            <tr><td class="mono">eml</td><td class="mono">eml-native</td><td class="mono">1.0.0</td><td>text</td><td>信头→header 块；text/plain 优先；附件逐个 clamd 后递归解析、重打 block_id 带血缘（emailmsg.py:27-238）</td></tr>
+            <tr><td class="mono">msg</td><td class="mono">msg-native</td><td class="mono">1.0.0</td><td>ole</td><td>extract-msg 解析 Outlook 消息，其余同 EML</td></tr>
+            <tr><td class="mono">zip</td><td class="mono">zip-controlled</td><td class="mono">1.0.0</td><td>zip</td><td>受控展开：清单块 + 逐条目 clamd + 递归解析（深度 ≤ 1）（zip_parser.py）</td></tr>
+            <tr><td class="mono">doc / xls / ppt</td><td>—</td><td>—</td><td>ole</td><td><b>明确不支持</b>：扩展名不在白名单，detect 即拒（建议先转 docx/xlsx/pptx）</td></tr>
           </tbody>
         </table>
+      </div>
+
+      <h3>依赖库版本矩阵（requirements.txt 精确锁定）</h3>
+      <p>为什么逐个锁死版本：解析库换一个版本，输出就可能变——而 IR 的确定性要求“同原文+同解析器版本 ⇒ 同 ir_hash”。版本就是解析语义的一部分：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>依赖</th><th>锁定版本</th><th>谁在用</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">psycopg[binary]</td><td class="mono">3.2.3</td><td>PostgreSQL 驱动（job/outbox/版本表）</td></tr>
+            <tr><td class="mono">boto3</td><td class="mono">1.35.36</td><td>对象存储取件（store.py）</td></tr>
+            <tr><td class="mono">PyMuPDF</td><td class="mono">1.24.14</td><td>PDF 打开/文本块/渲染（fitz）</td></tr>
+            <tr><td class="mono">python-docx</td><td class="mono">1.1.2</td><td>DOCX</td></tr>
+            <tr><td class="mono">openpyxl</td><td class="mono">3.1.5</td><td>XLSX（双开取值/公式）</td></tr>
+            <tr><td class="mono">python-pptx</td><td class="mono">1.0.2</td><td>PPTX</td></tr>
+            <tr><td class="mono">beautifulsoup4 + lxml</td><td class="mono">4.12.3 / 5.3.0</td><td>HTML 正文抽取</td></tr>
+            <tr><td class="mono">markdown-it-py</td><td class="mono">3.0.0</td><td>MD 逐 token</td></tr>
+            <tr><td class="mono">extract-msg</td><td class="mono">0.52.0</td><td>MSG</td></tr>
+            <tr><td class="mono">Pillow</td><td class="mono">11.0.0</td><td>图片解码/RGB 归一</td></tr>
+            <tr><td class="mono">pytesseract</td><td class="mono">0.3.13</td><td>OCR 词级输出</td></tr>
+            <tr><td class="mono">jsonschema</td><td class="mono">4.23.0</td><td>DocumentIR 契约校验</td></tr>
+            <tr><td class="mono">pytest</td><td class="mono">8.3.3</td><td>测试</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">容器层（Dockerfile:6-15）：<span class="mono">python:3.12-slim</span> + apt 安装 <span class="mono">tesseract-ocr / -eng / -chi-sim</span>；tesseract 二进制版本进 engines 指纹但不进 IR。</p>
       </div>
 
       <h3>PDF 三型：同一后缀，三种完全不同的处理</h3>
@@ -207,47 +391,139 @@ target_status = {
         <div class="callout-title">混合型 PDF 的陷阱：不能“能抽多少抽多少”</div>
         <p>
           如果一篇 PDF 有 10 页，前 9 页是文本、第 10 页是扫描件，只发布前 9 页会得到一个
-          “看起来完整、实际缺关键条款”的文档。正确做法是：扫描页无法可靠解析时，
-          整篇进入 <span class="mono">quality_review</span>，等 OCR 或人工复核。
+          “看起来完整、实际缺关键条款”的文档。代码里的处理是：扫描页零产出且 OCR 引擎不可用时登记
+          <span class="mono">ocr_engine_unavailable</span> 理由（pdf_parser.py:97-108），
+          门禁第五步看到这个码<strong>即使其余页都有文本也阻断进 review</strong>（quality.py:105-109，注释原话“混合型不能只发文本页”）。
         </p>
       </div>
 
-      <h2 data-kicker="DocumentIR">DocumentIR：一块“证据积木”长什么样</h2>
+      <h2 data-kicker="DocumentIR">DocumentIR：字段全解与完整样例</h2>
       <p>
-        顶层是文档身份、解析器版本、原文 hash、语言、块数组和质量结论。每个块都带类型、文本、
-        章节路径、页码、bbox、表格定位、置信度和来源类型。下面是一个表格行的真实形态：
+        DocumentIR 的顶层必填字段是：<span class="mono">ir_version</span>（const 1）、
+        <span class="mono">doc_id</span>（<span class="mono">^doc:</span> 前缀）、<span class="mono">version_id</span>（<span class="mono">^ver:</span>）、
+        <span class="mono">parser{name, version}</span>（版本须是 semver 语义化版本号，形如 x.y.z）、
+        <span class="mono">content_hash</span>（<span class="mono">^sha256:</span> + 64 位十六进制）、
+        <span class="mono">language</span>（BCP-47（标注语言代码的国际标准，如 zh-CN、en）格式）、
+        <span class="mono">blocks</span>、<span class="mono">quality{status∈passed|review|failed, warnings, metrics}</span>。
+        每个 block（DocumentIR 里的最小内容单元：段落/标题/表格行/图片……）必填四件套：
+        <span class="mono">block_id / type / text / provenance / confidence</span>——provenance（内容来源标记：这段字是直接抽取的、OCR 认的、还是视觉模型猜的）与 confidence（置信度，0 到 1）的含义见下两节。
       </p>
 
+      <h3>12 种 block 类型</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>type</th><th>装什么</th><th>定位字段</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">heading</td><td>标题（带 heading_level 1-6）</td><td>section_path + heading_level</td></tr>
+            <tr><td class="mono">paragraph</td><td>正文段落（最常见，PDF/OCR 行块也用它）</td><td>page+bbox 或 text_offset</td></tr>
+            <tr><td class="mono">list_item</td><td>列表项</td><td>section_path</td></tr>
+            <tr><td class="mono">table</td><td>表格整体（表头/结构），必带 table_ref</td><td>table_ref</td></tr>
+            <tr><td class="mono">table_row</td><td>表格数据行，必带 table_ref（含 row/columns/units）</td><td>table_ref + page+bbox</td></tr>
+            <tr><td class="mono">image</td><td>图片对象（引用，不嵌内容）</td><td>image_ref + page+bbox</td></tr>
+            <tr><td class="mono">figure_caption</td><td>图注</td><td>紧邻 image 块</td></tr>
+            <tr><td class="mono">code_block</td><td>代码/等宽内容</td><td>text_offset</td></tr>
+            <tr><td class="mono">header / footer</td><td>页眉 / 页脚（DOCX 解析产出）</td><td>page</td></tr>
+            <tr><td class="mono">annotation</td><td>批注（DOCX comments）</td><td>section_path</td></tr>
+            <tr><td class="mono">footnote</td><td>脚注</td><td>section_path</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">除必填四件套外的可选字段：<span class="mono">section_path</span>（标题层级路径）、<span class="mono">page</span>（≥1）、<span class="mono">bbox</span>（内容在页面上的矩形坐标框 x1,y1,x2,y2，用于“跳转到原文位置”）、<span class="mono">text_offset</span>（无坐标文档在纯文本流里的字符偏移 {start,end}）、<span class="mono">table_ref / image_ref / language / source_object</span>（来源对象定位，如 page://12）。</p>
+      </div>
+
+      <h3>provenance（内容来源标记）四枚举</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>provenance</th><th>来源</th><th>置信度怎么给</th><th>能否替代原文证据</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">extracted</td><td>文件原生文字层直接抽取</td><td>固定 <span class="mono">1.0</span></td><td>可以</td></tr>
+            <tr><td class="mono">ocr</td><td>Tesseract 从渲染图识别</td><td>行内词置信度算术平均</td><td>可以，但需标注来源</td></tr>
+            <tr><td class="mono">vision_model</td><td>视觉模型描述（复核路线）</td><td>固定 <span class="mono">0.5</span>，永远触发复核路由</td><td><b>不可以</b>；只能作为复核线索</td></tr>
+            <tr><td class="mono">derived</td><td>派生/推断内容</td><td>枚举存在，当前无赋值点</td><td><b>不可以</b>；不作为事实</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">schema 描述里的硬规矩：“视觉模型推测内容不得与直接抽取混存”——同一段文字的来源永远可分。</p>
+      </div>
+
+      <h3>完整样例（示意）</h3>
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;DocumentIR v1（节选）</span></div>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;DocumentIR v1 · 示意样例，字段以 document-ir.schema.json 为准</span></div>
         <pre><code>{
   <span class="s">"ir_version"</span>: 1,
   <span class="s">"doc_id"</span>: <span class="s">"doc:travel-policy"</span>,
-  <span class="s">"version_id"</span>: <span class="s">"ver:9f2c1a..."</span>,
+  <span class="s">"version_id"</span>: <span class="s">"ver:9f2c1a7e..."</span>,
   <span class="s">"parser"</span>: { <span class="s">"name"</span>: <span class="s">"hybrid-pdf"</span>, <span class="s">"version"</span>: <span class="s">"1.0.0"</span> },
-  <span class="s">"content_hash"</span>: <span class="s">"sha256:..."</span>,
-  <span class="s">"language"</span>: <span class="s">"zh"</span>,
+  <span class="s">"content_hash"</span>: <span class="s">"sha256:64位十六进制..."</span>,
+  <span class="s">"language"</span>: <span class="s">"zh-CN"</span>,
   <span class="s">"blocks"</span>: [
     {
-      <span class="s">"block_id"</span>: <span class="s">"blk:pdf-p012-t01-r04"</span>,
+      <span class="s">"block_id"</span>: <span class="s">"blk:docx-h-0003"</span>,
+      <span class="s">"type"</span>: <span class="s">"heading"</span>,
+      <span class="s">"text"</span>: <span class="s">"第二章 住宿标准"</span>,
+      <span class="s">"section_path"</span>: [<span class="s">"差旅管理制度"</span>, <span class="s">"第二章 住宿标准"</span>],
+      <span class="s">"heading_level"</span>: 2,
+      <span class="s">"text_offset"</span>: { <span class="s">"start"</span>: 1042, <span class="s">"end"</span>: 1051 },
+      <span class="s">"confidence"</span>: 1.0,
+      <span class="s">"provenance"</span>: <span class="s">"extracted"</span>
+    },
+    {
+      <span class="s">"block_id"</span>: <span class="s">"blk:docx-p-0007"</span>,
+      <span class="s">"type"</span>: <span class="s">"paragraph"</span>,
+      <span class="s">"text"</span>: <span class="s">"员工出差住宿按城市分档报销，需保留发票原件。"</span>,
+      <span class="s">"section_path"</span>: [<span class="s">"差旅管理制度"</span>, <span class="s">"第二章 住宿标准"</span>],
+      <span class="s">"text_offset"</span>: { <span class="s">"start"</span>: 1052, <span class="s">"end"</span>: 1076 },
+      <span class="s">"confidence"</span>: 1.0,
+      <span class="s">"provenance"</span>: <span class="s">"extracted"</span>
+    },
+    {
+      <span class="s">"block_id"</span>: <span class="s">"blk:docx-tr-0012"</span>,
       <span class="s">"type"</span>: <span class="s">"table_row"</span>,
-      <span class="s">"text"</span>: <span class="s">"一线城市 | 500 元/晚"</span>,
-      <span class="s">"section_path"</span>: [<span class="s">"差旅制度"</span>, <span class="s">"住宿标准"</span>],
-      <span class="s">"page"</span>: 12,
-      <span class="s">"bbox"</span>: [72, 318, 540, 366],
+      <span class="s">"text"</span>: <span class="s">"北京 | 800 元/晚 | 需市中心发票"</span>,
+      <span class="s">"section_path"</span>: [<span class="s">"差旅管理制度"</span>, <span class="s">"第二章 住宿标准"</span>],
+      <span class="s">"text_offset"</span>: { <span class="s">"start"</span>: 1077, <span class="s">"end"</span>: 1098 },
       <span class="s">"table_ref"</span>: {
-        <span class="s">"table_id"</span>: <span class="s">"tbl:3"</span>,
+        <span class="s">"table_id"</span>: <span class="s">"tbl:docx-t1"</span>,
         <span class="s">"row"</span>: 4,
-        <span class="s">"columns"</span>: [<span class="s">"城市"</span>, <span class="s">"上限"</span>],
-        <span class="s">"units"</span>: [<span class="s">""</span>, <span class="s">"元/晚"</span>]
+        <span class="s">"columns"</span>: [<span class="s">"城市"</span>, <span class="s">"住宿上限"</span>, <span class="s">"备注"</span>],
+        <span class="s">"units"</span>: [<span class="s">""</span>, <span class="s">"元/晚"</span>, <span class="s">""</span>],
+        <span class="s">"spans_pages"</span>: <span class="k">false</span>
       },
-      <span class="s">"provenance"</span>: <span class="s">"extracted"</span>,
-      <span class="s">"confidence"</span>: 0.99
+      <span class="s">"confidence"</span>: 1.0,
+      <span class="s">"provenance"</span>: <span class="s">"extracted"</span>
+    },
+    {
+      <span class="s">"block_id"</span>: <span class="s">"blk:pdf-p005-p-0002"</span>,
+      <span class="s">"type"</span>: <span class="s">"paragraph"</span>,
+      <span class="s">"text"</span>: <span class="s">"附则 本标准自 2026 年 1 月 1 日起施行"</span>,
+      <span class="s">"page"</span>: 5,
+      <span class="s">"bbox"</span>: [86.4, 216.0, 496.8, 231.1],
+      <span class="s">"source_object"</span>: <span class="s">"page://5"</span>,
+      <span class="s">"confidence"</span>: 0.8,
+      <span class="s">"provenance"</span>: <span class="s">"ocr"</span>
     }
   ],
-  <span class="s">"quality"</span>: { <span class="s">"status"</span>: <span class="s">"passed"</span>, <span class="s">"warnings"</span>: [], <span class="s">"metrics"</span>: { ... } }
+  <span class="s">"quality"</span>: {
+    <span class="s">"status"</span>: <span class="s">"review"</span>,
+    <span class="s">"warnings"</span>: [],
+    <span class="s">"metrics"</span>: {
+      <span class="s">"text_char_count"</span>: 18230,
+      <span class="s">"block_count"</span>: 214,
+      <span class="s">"page_count"</span>: 6,
+      <span class="s">"blank_page_ratio"</span>: 0.0,
+      <span class="s">"text_coverage"</span>: 0.8333,
+      <span class="s">"scanned_page_count"</span>: 1,
+      <span class="s">"ocr_mean_confidence"</span>: 0.7733,
+      <span class="s">"table_integrity"</span>: 0.9583
+    }
+  }
 }</code></pre>
       </div>
+      <p class="small">
+        示意说明：实际每份 IR 由<b>单一解析器</b>产出，这里把 heading/paragraph/table_row（docx 路线）与
+        ocr 行块（扫描 PDF 路线）拼在一份里是为了展示字段全貌；OCR 行块 0.8 的来历见下文算例。
+        引擎指纹（PyMuPDF/tesseract 版本等）不进 IR，落在 DB 的 <span class="mono">document_ir.engines</span> JSONB 列。
+        这份样例的裁决是自洽的：<span class="mono">ocr_mean_confidence=0.7733 &lt; 0.80</span> → 第 2 步判
+        <span class="mono">review（low_ocr_confidence）</span>；table_integrity 0.9583 ≥ 0.90、空白页 0.0，后几步不再触发。
+      </p>
 
       <h3>五个字段，五种责任</h3>
       <div class="table-wrap">
@@ -256,6 +532,7 @@ target_status = {
           <tbody>
             <tr><td><span class="mono">block_id</span></td><td>块级稳定身份，便于引用、去重、追溯</td><td>切块器、证据包、预览</td></tr>
             <tr><td><span class="mono">page</span> + <span class="mono">bbox</span></td><td>“这句话在原文件哪里”</td><td>引用抽屉、原文高亮</td></tr>
+            <tr><td><span class="mono">text_offset</span></td><td>无页概念文档（TXT/MD/HTML）的字符级定位</td><td>证据高亮（纯文本流）</td></tr>
             <tr><td><span class="mono">section_path</span></td><td>句子的语义位置，减少“他/该制度”失联</td><td>切块上下文前缀、检索</td></tr>
             <tr><td><span class="mono">table_ref</span></td><td>表格行/列/单位，支持精确到单元格的引用</td><td>表格切块、证据定位</td></tr>
             <tr><td><span class="mono">provenance</span> + <span class="mono">confidence</span></td><td>区分“看到的”与“猜的”，驱动质量路由</td><td>质量门禁、复核队列</td></tr>
@@ -267,17 +544,21 @@ target_status = {
         <div class="callout-title">为什么 bbox 存了却不建索引</div>
         <p>
           bbox 只在“打开证据”时取回，用于前端高亮或定位；检索不需要按坐标查。
-          所以 OpenSearch mapping 里 <span class="mono">bbox</span> 与 <span class="mono">table_ref</span>
+          所以 OpenSearch mapping（索引的字段结构定义，相当于数据库的建表语句）里
+          <span class="mono">bbox</span> 与 <span class="mono">table_ref</span>
           是 <span class="mono">enabled:false</span>：存储但不解析、不索引。这既保留定位能力，
           又避免无意义的索引开销。
         </p>
       </div>
 
-      <h2 data-kicker="Determinism">确定性：为什么同一个文件必须解析出同一个 hash</h2>
+      <h2 data-kicker="Determinism">ir_hash：确定性是怎么炼成的</h2>
       <p>
-        <span class="mono">ir_hash = sha256(canonical_json(ir))</span>，其中 canonical JSON
-        要求键排序、无多余空白、不包含时间戳/随机数/主机名。同一个原文 + 同一个解析器版本，
-        必须得到同一个 hash。这不是洁癖，而是三个能力的根基：
+        <span class="mono">ir_hash = "sha256:" + sha256(canonical_json(ir))</span>。canonical JSON（规范化 JSON：
+        同一份内容只有唯一一种字节表示）由三件事保证——
+      </p>
+      <p class="equation">canonical_json = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))　　# 键排序 + 无空白 + 非 ASCII 不转义</p>
+      <p>
+        同一原文 + 同一解析器版本，必须得到同一个 hash。这不是洁癖，而是三个能力的根基：
       </p>
       <div class="grid grid-3">
         <div class="card accent"><div class="card-kicker">能力 1</div><h4>幂等</h4><p>重复解析不会新增 IR 行；任务重放安全。</p></div>
@@ -285,16 +566,25 @@ target_status = {
         <div class="card purple"><div class="card-kicker">能力 3</div><h4>可审计</h4><p>能证明某个答案依据的是哪一版解析结果。</p></div>
       </div>
 
+      <h3>IR 里为什么禁止时间戳、随机数、主机名</h3>
       <p>
-        为此，<span class="mono">block_id</span> 必须由内容位置稳定派生（如
-        <span class="mono">blk:pdf-p012-t01-r04</span>），不能用随机 UUID 或自增序号；
-        解析器也不能把“当前时间”“临时目录”写进块文本或 IR 结构。
-        引擎版本（PyMuPDF、Tesseract）放在数据库的 <span class="mono">engines</span> 列，
-        不属于 IR 内容。
+        只要 IR 里混进一个“每次运行都不一样的值”（当前时间、随机 UUID、机器名、临时目录），
+        同一原文两次解析的 hash 就不同——幂等键失灵、document_ir 表涨出重复行、重建索引时无法对账。
+        所以铁律是：<strong>易变的东西一律不进 IR</strong>。引擎版本（PyMuPDF 1.24.14、tesseract 版本）确实需要记录，
+        但它们是“引擎指纹”，落在数据库 <span class="mono">document_ir.engines</span> JSONB（PostgreSQL 的二进制 JSON 列类型）列：
+        <span class="mono">{pipeline, 解析器名:版本, ocr: "tesseract/&lt;version&gt;", vision, **engine_notes}</span>——
+        与 IR 内容解耦，改引擎不会破坏内容 hash。
+      </p>
+      <p>
+        block_id 同理必须确定：<span class="mono">blk:{stem}-{kind}-{序号04d}</span>（common.py:3-4,30-33），
+        stem 来自解析器（<span class="mono">pdf-p001</span> / <span class="mono">md</span> / <span class="mono">xlsx-Sheet1</span>…），
+        kind 是 h/p/li/code/tr/table/img/caption/hdr/ftr/ann/fn 之一的短码，序号由遍历顺序决定——
+        所以 <span class="mono">blk:md-h-0003</span>、<span class="mono">blk:pdf-p012-p-0007</span>、
+        <span class="mono">blk:xlsx-Sheet1-tr-0004</span> 都是真实形态；不能用随机 UUID 或数据库自增。
       </p>
 
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/ingestion-worker/src/kb_worker/irschema.py</span></div>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/ingestion-worker/src/kb_worker/irschema.py:66-71</span></div>
         <pre><code><span class="k">def</span> canonical_json(obj):
     <span class="k">return</span> json.dumps(obj, ensure_ascii=<span class="k">False</span>, sort_keys=<span class="k">True</span>,
                       separators=(<span class="s">","</span>, <span class="s">":"</span>))
@@ -305,22 +595,173 @@ target_status = {
     ).hexdigest()</code></pre>
       </div>
 
-      <h2 data-kicker="Quality">质量门禁：三值裁决，不给“差不多”留位置</h2>
+      <h3>PARSE_PIPELINE_VERSION：什么时候递增、递增后发生什么</h3>
       <p>
-        解析完成不等于可以发布。质量门禁只输出三种结论：
-        <span class="mono">passed</span>、<span class="mono">review</span>、
-        <span class="mono">failed</span>。没有“warning 但继续发布”的第四种状态。
+        <span class="mono">PARSE_PIPELINE_VERSION = "1.0.0"</span> 在两处镜像维护：
+        <span class="mono">pipeline_version.py:8</span>（Python Worker 侧）与
+        <span class="mono">packages/contracts/index.js:51</span>（TS 侧），一致性由
+        <span class="mono">tests/test_pipeline_contract.py</span> 守卫——任何一侧改了没同步另一侧，测试当场红。
       </p>
+      <ul>
+        <li><strong>递增时机</strong>：解析器/OCR 引擎的<b>语义变更</b>（输出内容或结构变了）或依赖库升级。改注释、改日志不算。</li>
+        <li><strong>递增效果</strong>：parse 任务的幂等键是 <span class="mono">parse:${doc_id}:${version_id}:${PARSE_PIPELINE_VERSION}</span>（scanService.ts:148-156，priority 4）——版本号进了键，新版本会生成新任务，对存量版本触发重解析；旧任务键不复用。</li>
+        <li><strong>为什么必须这样</strong>：如果不递增，升级后新代码的产出与已落库的 IR 不同，但任务键相同——重放直接“幂等跳过”，索引里就永远留着旧语义的结果。</li>
+      </ul>
 
+      <h2 data-kicker="Confidence">置信度专节：四种来源，四个公式</h2>
+      <p>
+        这是读者最容易误解的字段。先把 schema 的官方语义抄在门口：
+      </p>
+      <div class="callout decision">
+        <div class="callout-title">schema 原文：confidence 仅用于质量路由，不作为答案正确性概率</div>
+        <p>
+          也就是说 confidence 回答的是“<strong>这段内容解析得可不可靠</strong>”（要不要送去人工复核），
+          而不是“这段话是不是真的”。一句被 OCR 认错的金额，置信度可以是 0.9；
+          一句编造的假政策从原生 PDF 里抽出来，置信度是 1.0。内容真假是治理与溯源的事，
+          解析置信度只负责“识别质量”。
+        </p>
+      </div>
+
+      <h3>逐条公式</h3>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>判定</th><th>触发条件（默认阈值）</th><th>状态</th><th>含义</th></tr></thead>
+          <thead><tr><th>来源</th><th>公式</th><th>代码位置</th><th>为什么是这个数</th></tr></thead>
           <tbody>
-            <tr><td><b>failed</b></td><td>零文本 / 块数为 0；OCR 均值 &lt; 0.35</td><td class="mono">failed</td><td>无法可靠解析，明确失败</td></tr>
-            <tr><td><b>review</b></td><td>OCR 均值 &lt; 0.80；空白页占比 &gt; 0.5；表格完整率 &lt; 0.90；OCR 引擎不可用</td><td class="mono">quality_review</td><td>阻断自动发布，进人工/视觉复核</td></tr>
-            <tr><td><b>passed</b></td><td>以上都不触发</td><td class="mono">quality_checked</td><td>允许进入索引</td></tr>
+            <tr>
+              <td class="mono">extracted<br>（原生抽取）</td>
+              <td>固定 <span class="mono">1.0</span></td>
+              <td class="mono">common.py:39-41</td>
+              <td>文字层是逐字节复制，不是“识别”，没有出错机制；若按格式“打折”（比如 HTML 给 0.95），同一句话会因容器格式不同而置信度不同，质量路由将随格式漂移——语义上无意义。</td>
+            </tr>
+            <tr>
+              <td class="mono">ocr<br>（行块）</td>
+              <td><span class="mono">行置信度 = sum(词conf) / len(行内词)</span>；<br>词 conf = tesseract conf / 100，<span class="mono">min(conf, 1.0)</span> 钳制，conf&lt;0 或空文本的词跳过</td>
+              <td class="mono">pdf_parser.py:85<br>ocr.py:80-93<br>image_parser.py:44</td>
+              <td>tesseract 的 <span class="mono">image_to_data</span> 给每个词一个 0-100 的识别置信度；行是检索与引用的最小单位，行内取算术平均。</td>
+            </tr>
+            <tr>
+              <td class="mono">ocr_mean_confidence<br>（文档级指标）</td>
+              <td><span class="mono">所有 OCR 行块置信度的平均，round 4</span>；无 OCR 块则为 <span class="mono">None</span>（门禁跳过该项）</td>
+              <td class="mono">pdf_parser.py:117-120</td>
+              <td>门禁的 0.35/0.80 两条线作用在文档级；纯文本 PDF 该指标为 None，不会被 OCR 阈值误伤。</td>
+            </tr>
+            <tr>
+              <td class="mono">vision_model<br>（视觉模型描述）</td>
+              <td>固定 <span class="mono">0.5</span></td>
+              <td class="mono">vision.py:98-99</td>
+              <td>代码注释原话：“视觉描述无标定置信度：固定保守值（0.5），永远触发复核路由而不是直通”。视觉模型不输出校准过的概率，0.5 的意义是<strong>构造性地低于 0.80 review 线</strong>——这类内容永远进复核，永远不自动发布。</td>
+            </tr>
+            <tr>
+              <td class="mono">derived<br>（派生）</td>
+              <td>枚举存在，当前无赋值点</td>
+              <td class="mono">irschema.py:87</td>
+              <td>为未来派生内容预留的来源标记；一旦启用，其置信度语义需单独设计。</td>
+            </tr>
+            <tr>
+              <td>表格块<br>（table/table_row）</td>
+              <td>块 confidence = <span class="mono">1.0</span>；质量用独立指标 <span class="mono">table_integrity = rows_consistent / rows_total</span>（行宽==表头宽计一致，round 4）</td>
+              <td class="mono">common.py:81-97</td>
+              <td>单元格文本来自原生 XML，识别无损；表格真正的风险是“行列错位”，那是结构完整性问题，用专门指标衡量（门禁第 4 步）。</td>
+            </tr>
           </tbody>
         </table>
+      </div>
+      <p>
+        所有块置信度最后统一 <span class="mono">round(min(max(confidence, 0.0), 1.0), 4)</span>（common.py:64）——
+        钳进 [0,1] 再保留 4 位小数，防止任何解析器给出越界或带浮点尾巴的值。
+      </p>
+
+      <h3>算例：三个词怎么变成 0.8</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;OCR 行置信度与文档均值（算例）</span></div>
+        <pre><code><span class="c"># tesseract 对一行的输出（image_to_data，conf 为 0-100 整数）：</span>
+<span class="c">#   词1 "附则"     conf=90  → 0.90</span>
+<span class="c">#   词2 "本标准"   conf=70  → 0.70</span>
+<span class="c">#   词3 "施行"     conf=80  → 0.80</span>
+
+行置信度 = (0.9 + 0.7 + 0.8) / 3 = 0.8          <span class="c"># pdf_parser.py:85</span>
+
+<span class="c"># 文档共 3 个 OCR 行：0.80、0.85、0.82</span>
+ocr_mean_confidence = round((0.8+0.85+0.82)/3, 4) = 0.8233   <span class="c"># pdf_parser.py:117-120</span>
+
+<span class="c"># 门禁路由：0.8233 ≥ 0.80 → 不触发 review 线；若全文档均值是 0.30 → failed；0.60 → review</span></code></pre>
+      </div>
+      <p>
+        这个算例也解释了为什么用<strong>行</strong>而不是<strong>页</strong>作为置信度单位：行是引用与切块的原子；
+        页均值会把“半页清晰半页糊”稀释成中庸数字，行均值让糊的那几行在文档级均值里如实拉低权重。
+      </p>
+
+      <h2 data-kicker="Quality">质量门禁专节：六步三值裁决</h2>
+      <p>
+        解析完成不等于可以发布。质量门禁（<span class="mono">evaluate_quality</span>，quality.py:34-116）只输出三种结论：
+        <span class="mono">passed</span>、<span class="mono">review</span>、<span class="mono">failed</span>——
+        没有“warning 但继续发布”的第四种状态。判定按固定顺序逐步收窄，前面的步判死就直接返回：
+      </p>
+
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node red" data-note="text_char_count &lt; 1 或 block_count == 0（如 empty.txt）。引擎不可用改判 review，否则 failed。"><b>① 空文档？</b><span>min_text_chars=1</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="仅当经过 OCR（均值非 None）。例：模糊传真件。&lt;0.35 → failed；&lt;0.80 → review。"><b>② OCR 置信度</b><span>0.35 / 0.80 两道线</span></span>
+          <span class="arrow">→</span>
+          <span class="node" data-note="分页文档空白页占比 &gt; 0.5 → review。例：大量空白页的演示导出 PDF——怀疑解析器漏抽，让人确认。"><b>③ 空白页占比</b><span>&gt; 0.5 → review</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="table_integrity &lt; 0.90 → review。例：合并单元格导致行列错位的 XLSX/表格 PDF——单元格可能串位，不能盲发。"><b>④ 表格完整率</b><span>&lt; 0.90 → review</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="阻断码集四员 → review（引擎不可用即使有文本页也拦）；其余码降为 warning 不拦发布。"><b>⑤ 解析器阻断码</b><span>4 个阻断码</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="六步全过 → passed → 版本进 quality_checked，允许进入索引。warnings 只记录不拦（如 CSV 截断到 20000 行）。"><b>⑥ 通过</b><span>→ quality_checked</span></span>
+        </div>
+        <p class="diagram-caption">六步判定顺序（quality.py:34-116）。节点①②判 failed 的直接返回；③④⑤只会判 review；全部通过才是 passed。</p>
+      </div>
+
+      <h3>阈值表与“什么文件会走到这里”</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>步</th><th>指标 / 阈值</th><th>裁决</th><th>走到这一步的典型文件</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td class="mono">text_char_count &lt; 1 或 block_count == 0</td><td>failed（引擎不可用时 review）</td><td><span class="mono">empty.txt</span>；OCR 引擎在场却认不出任何字的扫描件</td></tr>
+            <tr><td>2</td><td class="mono">ocr_mean_confidence &lt; 0.35</td><td>failed</td><td>严重模糊/低分辨率的传真件、噪点图</td></tr>
+            <tr><td>2</td><td class="mono">ocr_mean_confidence &lt; 0.80</td><td>review</td><td>拍照歪斜、字体生僻的扫描合同</td></tr>
+            <tr><td>3</td><td class="mono">blank_page_ratio &gt; 0.5</td><td>review</td><td>扫描仪夹了白纸的多页 PDF；双面打印只扫了单面</td></tr>
+            <tr><td>4</td><td class="mono">table_integrity &lt; 0.90</td><td>review</td><td>合并单元格纵横交错的报表；列数不齐的 CSV</td></tr>
+            <tr><td>5</td><td>阻断码 ∈ <span class="mono">{ocr_engine_unavailable, low_ocr_confidence, blank_page_ratio, table_integrity}</span></td><td>review</td><td>混合型 PDF 遇上 OCR 引擎宕机（有文本页也拦）；解析器自报表格残缺</td></tr>
+            <tr><td>5</td><td>其余码（<span class="mono">table_rows_capped / sheets_capped / attachment_unsupported</span>）</td><td>warning（不拦）</td><td>2 万行 CSV 被截断；附件是不支持的格式但正文完好——父内容已如实解析，诚实记录即可</td></tr>
+            <tr><td>6</td><td>以上都不触发</td><td>passed</td><td>常规文本文档、清晰的 Office 文件</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">阈值常量都在 <span class="mono">config.py:56-62</span>，注释原话：“调整视为管线语义变更，需递增管线版本”——因为同一文件在旧阈值 passed、新阈值 review，等于解析语义变了。</p>
+      </div>
+
+      <h3>状态映射与人工复核闭环</h3>
+      <div class="stateflow">
+        <span class="state">passed</span><span class="state-arrow">→</span>
+        <span class="state done">quality_checked</span>
+        <span class="state-arrow">·</span>
+        <span class="state warn">review</span><span class="state-arrow">→</span>
+        <span class="state active">quality_review</span>
+        <span class="state-arrow">·</span>
+        <span class="state bad">failed（门禁）</span><span class="state-arrow">→</span>
+        <span class="state bad">failed（版本）</span>
+      </div>
+      <p>
+        映射在 pipeline.py:167-171；review 状态会同步写 <span class="mono">quality_review_item</span>（带 reasons + metrics）。
+        乱码率信号不存在——非 UTF-8 在解码处就直接失败了，走不到门禁。
+        人工裁决走 kb-admin 的治理 API（governanceService.ts:544-647）：
+      </p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;人工复核 API（示意请求）</span></div>
+        <pre><code><span class="c"># 列出待复核条目（status 可选 pending|approved|rejected，limit ≤ 200）</span>
+GET /admin/quality-review?status=pending
+
+<span class="c"># 裁决：note ≤ 1000 字</span>
+POST /admin/quality-review/:id/decision
+{ <span class="s">"decision"</span>: <span class="s">"approve"</span>, <span class="s">"note"</span>: <span class="s">"扫描件已人工核对无误"</span> }
+
+<span class="c"># approve  → 版本 quality_review → quality_checked（允许进入索引）</span>
+<span class="c"># reject   → 版本 → failed，parse_error 追加“复核驳回: note”</span>
+<span class="c"># 两者同一事务写 quality_review_item 落账 + outbox version.quality_review_decided (priority 3)</span>
+<span class="c"># 防重复裁决：条目非 pending、版本不在 quality_review 都直接拒绝（状态机+行锁）</span></code></pre>
       </div>
 
       <h3>为什么“空文档”必须 failed，而不是 passed</h3>
@@ -328,38 +769,60 @@ target_status = {
         如果解析器遇到损坏文件，返回零个块，而系统把“解析成功但内容为空”当成 passed，
         这个文档就会进入索引、占用配额、出现在列表里，却永远搜不到任何东西。
         更糟的是，用户会以为“系统里没有这条规定”，而不是“这份文件没解析成功”。
-        所以零文本是 <span class="mono">failed</span>，并带明确原因。
+        所以引擎在场仍零文本是 <span class="mono">failed(empty_document)</span>，并带明确原因。
       </p>
 
       <h3>为什么 OCR 引擎不可用时是 review，不是 failed</h3>
       <p>
         因为系统无法区分“这是一张空白扫描页”和“OCR 引擎没装好”。直接 failed 会误杀真实文档；
-        直接 passed 会发布空内容。正确做法是阻断进复核：等人来看，或等引擎恢复后重跑。
-        <strong>不猜，是质量门禁的核心美德。</strong>
+        直接 passed 会发布空内容。正确做法是阻断进复核（reason=ocr_engine_unavailable）：
+        等人来看，或等引擎恢复后重跑。<strong>不猜，是质量门禁的核心美德。</strong>
+        同理第五步：混合型 PDF 即使有部分文本页，只要扫描页没被 OCR 覆盖就整篇阻断——
+        “能抽的部分先发”会造成隐性内容缺口。
       </p>
 
       <div class="analogy">
         <div class="analogy-title">类比：出版社的三审三校</div>
         <p>
-          一审（解析器）把稿子排出来；二审（质量门禁）检查有没有缺页、糊字、表格错位；
+          一审（解析器）把稿子排出来；二审（质量门禁）按清单检查缺页、糊字、表格错位；
           三审（人工/视觉复核）处理拿不准的页面。三审没过的稿子不会直接下印厂，
           更不会“先印了再说”。
         </p>
       </div>
 
-      <h2 data-kicker="OCR">OCR：Tesseract 到底在做什么</h2>
+      <h2 data-kicker="OCR">OCR 细节：从扫描页判定到行块聚合</h2>
       <p>
-        Tesseract 不是“把图片变成文字的魔法”，它有一套完整的流水线：
-        图像预处理 → 版面分析（找文本行/块）→ 字符分割或序列识别 → 语言模型纠错 → 输出词与置信度。
-        现代 Tesseract 使用 LSTM 序列识别，对中文需要 <span class="mono">chi_sim</span> 训练数据。
+        Tesseract（开源 OCR 引擎，本系统以独立进程方式调用）不是“把图片变成文字的魔法”，它有一套完整的流水线：
+        图像预处理 → 版面分析（找文本行/块）→ 序列识别 → 语言模型纠错 → 输出词与置信度。
+        现代 Tesseract 使用 LSTM（长短期记忆网络，一种逐序列识别的神经网络）识别，中文需要
+        <span class="mono">chi_sim</span> 训练数据。
       </p>
 
       <div class="stack">
-        <div class="stack-row"><b>渲染</b><span>PDF 页面按 200dpi 渲染成 PNG；dpi 越高越清晰，但耗时与内存上升。</span><span class="tag badge">输入</span></div>
-        <div class="stack-row"><b>版面分析</b><span>找出文本区域与行；<span class="mono">--psm 6</span> 假定单一均匀文本块，适合大多数文档页。</span><span class="tag badge">定位</span></div>
-        <div class="stack-row"><b>识别</b><span>LSTM 逐行识别，输出词、词级 bbox、置信度（0–100，归一化到 0–1）。</span><span class="tag badge">文字</span></div>
-        <div class="stack-row"><b>行聚合</b><span>按 y 中心聚类成行，行内按 x 排序；行置信度 = 词置信度均值。</span><span class="tag badge">结构化</span></div>
+        <div class="stack-row"><b>扫描页判定</b><span>每页可抽取字符 <span class="mono">&lt; 32</span>（<span class="mono">pdf_scanned_chars_per_page</span>，config.py:57）即视为扫描页，进入渲染+OCR；否则走文本抽取（pdf_parser.py:57-70）。</span><span class="tag badge">触发</span></div>
+        <div class="stack-row"><b>渲染</b><span>PDF 页面按 200dpi（<span class="mono">OCR_DPI=200</span>，pdf_parser.py:21）渲染成 PNG；dpi 越高越清晰，但耗时与内存上升。</span><span class="tag badge">输入</span></div>
+        <div class="stack-row"><b>版面分析</b><span><span class="mono">--psm 6</span>（Tesseract 的页面分割模式参数：假定整页是单一均匀文本块）适合大多数文档页；语言 <span class="mono">chi_sim+eng</span>（ocr.py:70-77、config.py:39,91）。</span><span class="tag badge">定位</span></div>
+        <div class="stack-row"><b>识别</b><span><span class="mono">pytesseract.image_to_data(..., output_type=DICT)</span> 输出词、词级 bbox、置信度（0–100，归一化 conf/100 到 0–1）。</span><span class="tag badge">文字</span></div>
+        <div class="stack-row"><b>行聚合</b><span>按 y 中心聚类（同一行的阈值 = 词高 × 0.6，行内按 x 排序，pdf_parser.py:128-148）；行置信度 = 词置信度算术平均。</span><span class="tag badge">结构化</span></div>
         <div class="stack-row"><b>坐标换算</b><span>像素 bbox ÷ dpi × 72，转回 PDF 点坐标，与文本页 bbox 同一坐标系。</span><span class="tag badge">证据</span></div>
+        <div class="stack-row"><b>引擎不可用</b><span><span class="mono">NullOcrEngine</span> 调用即抛、绝不产猜测文本（ocr.py:97-107）；扫描页保持空并登记 <span class="mono">ocr_engine_unavailable</span>（pdf_parser.py:97-108）。</span><span class="tag badge">fail closed</span></div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/ingestion-worker/src/kb_worker/ocr.py:70-94（节选）</span></div>
+        <pre><code>data = self._pytesseract.image_to_data(
+    image, lang=self.languages, config=<span class="s">"--psm 6"</span>,
+    output_type=self._pytesseract.Output.DICT)
+<span class="k">for</span> i <span class="k">in</span> range(len(data[<span class="s">"text"</span>])):
+    text = (data[<span class="s">"text"</span>][i] <span class="k">or</span> <span class="s">""</span>).strip()
+    <span class="k">try</span>:
+        conf = float(data[<span class="s">"conf"</span>][i]) / 100.0      <span class="c"># 0-100 → 0..1</span>
+    <span class="k">except</span> (TypeError, ValueError):
+        conf = -1.0
+    <span class="k">if not</span> text <span class="k">or</span> conf &lt; 0:                     <span class="c"># 空词/无置信度的框直接丢</span>
+        <span class="k">continue</span>
+    words.append(OcrWord(text=text, conf=min(conf, 1.0),   <span class="c"># 钳制到 [0,1]</span>
+                         bbox=(x, y, x + w, y + h)))       <span class="c"># 词级像素 bbox</span></code></pre>
       </div>
 
       <div class="callout info">
@@ -368,28 +831,93 @@ target_status = {
           PDF 的坐标单位是“点”（1/72 英寸）。OCR 在 200dpi 的像素坐标里工作，
           如果不换算，前端拿到的 bbox 会比实际位置大近三倍，高亮框会飘到页面外。
           统一换算后，文本页与扫描页的证据定位才能共用同一套展示逻辑。
+          图片解析器（image-ocr）没有这层换算——它的 bbox 本来就是图片像素坐标，
+          并用 <span class="mono">image_ref=image://{w}x{h}</span> 记下画布尺寸（image_parser.py:39-58）。
         </p>
       </div>
 
-      <h2 data-kicker="Vision">视觉复核适配器：没有凭据就阻断，不伪造</h2>
+      <h3>视觉复核适配器：没有凭据就阻断，不伪造</h3>
       <p>
         设计文档允许把低置信度页面送到视觉模型复核，但本期没有提供 VLM 凭据。
         代码里的 <span class="mono">UnavailableVisionAdapter</span> 不会产生任何内容：
-        调用即抛错，低置信度页面留在 <span class="mono">quality_review</span> 队列。
-        有凭据时，<span class="mono">OpenAICompatVisionAdapter</span> 会真实调用视觉模型，
-        但输出标记为 <span class="mono">provenance=vision_model</span>，与 OCR/原生文本分开存。
+        调用即抛错（vision.py:46-51），低置信度页面留在 <span class="mono">quality_review</span> 队列，
+        引擎名登记为 <span class="mono">vision-review-unavailable</span>。
+        有凭据时，<span class="mono">OpenAICompatVisionAdapter</span> 会真实调用 OpenAI 兼容的视觉模型
+        （temperature=0、超时 60 秒、max_tokens=800），但输出标记为
+        <span class="mono">provenance=vision_model</span>、置信度固定 0.5，与 OCR/原生文本分开存——
+        Step 4 只做构造登记，解析器内没有调用点。
       </p>
 
+      <h2 data-kicker="Idempotency">幂等与缓存：两次解析为何只留一份 IR</h2>
+      <div class="grid grid-2">
+        <div class="card accent">
+          <div class="card-kicker">任务层</div>
+          <h4>幂等键含管线版本</h4>
+          <p><span class="mono">parse:${doc_id}:${version_id}:${PARSE_PIPELINE_VERSION}</span>，priority 4（scanService.ts:148-156）。
+          扫描通过后同事务入队；同键任务已存在则不新建（ON CONFLICT DO NOTHING）。重放场景：任务被回收重跑时阶段 1 发现版本已越过 parsing → 直接记成功，什么也不改。</p>
+        </div>
+        <div class="card teal">
+          <div class="card-kicker">数据层</div>
+          <h4>IR 唯一键六元组</h4>
+          <p><span class="mono">(tenant, doc, version, parser_name, parser_version, ir_hash)</span>，
+          INSERT … ON CONFLICT DO NOTHING（pipeline.py:183-212）。同原文+同解析器版本重解析 ⇒ 同 ir_hash ⇒ 不产生第二行。
+          引擎指纹单独存 <span class="mono">engines</span> JSONB 列，不参与 hash。</p>
+        </div>
+      </div>
+      <p>
+        这套语义有端到端测试背书（tests/test_worker_e2e.py:148-201，真实 PG/S3）：
+        同一任务键重复入队 → 仍是 1 个任务；重跑 <span class="mono">run_once</span> → 无事可做、document_ir 仍 1 行；
+        把同一原文挂到新版本、先置 failed 再走 failed→parsing 修复重跑 → 两次 IR
+        <strong>去掉 doc_id/version_id 后逐字段完全一致</strong>——“hash 由内容决定”不是口号，是断言。
+      </p>
+
+      <h2 data-kicker="Security">安全防线：解析是攻击面最大的环节</h2>
+      <p>
+        解析器要打开互联网上最混乱的一批文件格式，历史上 PyMuPDF/unrar/libreoffice 都出过解析即执行的漏洞。
+        本步的防线清单（与上传门禁同参复验，纵深防御）：
+      </p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>provenance</th><th>来源</th><th>可信度处理</th><th>能否替代原文证据</th></tr></thead>
+          <thead><tr><th>防线</th><th>参数 / 做法</th><th>代码位置</th></tr></thead>
           <tbody>
-            <tr><td class="mono">extracted</td><td>文件原生文字层</td><td>通常最高</td><td>可以</td></tr>
-            <tr><td class="mono">ocr</td><td>Tesseract 识别</td><td>带词级置信度，低值进复核</td><td>可以，但需标注来源</td></tr>
-            <tr><td class="mono">vision_model</td><td>视觉模型描述</td><td>固定保守置信度 0.5，永远触发复核</td><td><b>不可以</b>；只能作为复核线索</td></tr>
-            <tr><td class="mono">derived</td><td>派生/推断内容</td><td>不作为事实</td><td><b>不可以</b></td></tr>
+            <tr><td>解析大小上限</td><td><span class="mono">max_parse_bytes = 128MB</span>，超限明确失败不截断</td><td class="mono">config.py:53-54、pipeline.py:107-108</td></tr>
+            <tr><td>ZIP 纵深复验</td><td>与上传门禁同参：条目 2000 / 总量 256MB / 压缩比 100 / 深度 ≤ 1；路径穿越名与加密条目拒绝；<b>边读边累计实际展开量</b>防“清单作弊”（EOCD（ZIP 包尾部的“中央目录结束”标记，文件清单所在地）里清单报小、实际内容超大）</td><td class="mono">config.py:47-51、zip_parser.py:52-54,109-119</td></tr>
+            <tr><td>逐条目/逐附件病毒扫描</td><td>clamd（ClamAV 的常驻守护进程）INSTREAM（流式扫描协议：TCP 分块推入、不落临时文件）32KB chunk；检出 → 整包/整封 ValueError fail closed；clamd 不可用 → 任务退避重试、版本停 parsing</td><td class="mono">clamd.py:11,24-56、zip_parser.py:57-59、emailmsg.py:176-180</td></tr>
+            <tr><td>XXE（XML 外部实体注入）免疫</td><td>XML 用 <span class="mono">xml.etree</span>——它默认不解析外部实体，攻击者无法用 ENTITY 声明让解析器去读服务器文件；HTML 走 BeautifulSoup+lxml</td><td class="mono">structext.py:82-109、html_parser.py</td></tr>
+            <tr><td>图片解码防御</td><td><span class="mono">Image.open + load()</span> 抛异常 → ValueError；mode 归一 RGB</td><td class="mono">image_parser.py:22-33</td></tr>
+            <tr><td>容器非 root</td><td>专用用户 uid 10001 运行</td><td class="mono">Dockerfile:37-39</td></tr>
+            <tr><td>日志纪律</td><td>日志只输出 id/状态/原因码；原文与块文本禁止进日志</td><td class="mono">worker.py:4-5</td></tr>
+            <tr><td>防提示注入（输出侧）</td><td>HTML 剔除 script/style/hidden 等不可见内容——藏在网页隐身层的指令不进 IR</td><td class="mono">html_parser.py:25-34</td></tr>
           </tbody>
         </table>
+        <p class="table-note">已知限制：<b>无单文档解析超时机制</b>——只有 clamd 120s、vision HTTP 60s、stale 锁回收 300s 三处局部超时；一个故意构造的“慢性 PDF”会占住一个 worker 批次直到锁被回收。</p>
+      </div>
+
+      <h2 data-kicker="Config">参数与配置</h2>
+      <p>当前参数、在哪改、改了会怎样（默认值均来自 <span class="mono">config.py</span> / <span class="mono">jobs.py</span>，与本地 compose 一致）：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">MAX_PARSE_BYTES</td><td class="mono">128MB</td><td class="mono">env · config.py:101</td><td>调小：超大文件提前失败（fail closed）；调大：单任务内存峰值上升，需评估 worker 容器配额</td></tr>
+            <tr><td class="mono">pdf_scanned_chars_per_page</td><td class="mono">32</td><td class="mono">常量 · config.py:57</td><td>调小：更多“稀疏文字页”被判为文本页，稀疏内容可能漏 OCR；调大：低密度文字页也被整页渲染 OCR（慢且引入识别误差）</td></tr>
+            <tr><td class="mono">ocr_failed_confidence</td><td class="mono">0.35</td><td class="mono">常量 · config.py:59</td><td>failed 线。调高：更多低质量扫描件被判死；调低：烂识别结果可能只剩 review 一层保护</td></tr>
+            <tr><td class="mono">ocr_review_confidence</td><td class="mono">0.80</td><td class="mono">常量 · config.py:58</td><td>review 线。调低：复核队列变短但漏检增加；调高：人工复核工作量上升</td></tr>
+            <tr><td class="mono">blank_page_ratio_review</td><td class="mono">0.5</td><td class="mono">常量 · config.py:60</td><td>空白页占比阈值。调低：演示文稿类多空白布局更易进复核</td></tr>
+            <tr><td class="mono">min_text_chars</td><td class="mono">1</td><td class="mono">常量 · config.py:61</td><td>空文档判死线。调大：极短文档（如一行便签）也会 failed</td></tr>
+            <tr><td class="mono">table_integrity_review</td><td class="mono">0.90</td><td class="mono">常量 · config.py:62</td><td>表格完整率线。调低：错位表格更易自动发布（风险）；调高：轻微不齐也进复核（打扰人）</td></tr>
+            <tr><td class="mono">OCR_ENGINE</td><td class="mono">tesseract</td><td class="mono">env · config.py:90-94</td><td><span class="mono">disabled/none/off</span> 任意一个 → NullOcrEngine：扫描件/图片全部进 review，绝不产猜测文本</td></tr>
+            <tr><td class="mono">OCR_LANGUAGES</td><td class="mono">chi_sim+eng</td><td class="mono">env · config.py:39,91</td><td>语言包组合。加语言会改变 OCR 输出 → 属语义变更，须递增 PARSE_PIPELINE_VERSION</td></tr>
+            <tr><td class="mono">MAX_ZIP_ENTRIES / MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES / MAX_ZIP_COMPRESSION_RATIO</td><td class="mono">2000 / 256MB / 100</td><td class="mono">env · config.py:98-100</td><td>与上传门禁同参；调松会在两处同时松（上传+解析），需评估 zip 炸弹风险</td></tr>
+            <tr><td class="mono">WORKER_POLL_INTERVAL_MS / WORKER_BATCH_SIZE / WORKER_STALE_JOB_SECONDS</td><td class="mono">1000 / 3 / 300</td><td class="mono">env · config.py:102-104</td><td>轮询间隔/每轮认领数/僵尸锁回收阈值；batch 调大吞吐升，单轮失败影响面也变大</td></tr>
+            <tr><td class="mono">CLAMAV_HOST / PORT / TIMEOUT_MS</td><td class="mono">localhost / 3310 / 120000</td><td class="mono">env · config.py:87-89</td><td>扫描服务地址与超时；不可用时解析任务退避重试（版本停 parsing，不放行）</td></tr>
+            <tr><td class="mono">VISION_REVIEW_BASE_URL / API_KEY / MODEL</td><td class="mono">未设置</td><td class="mono">env · config.py:95-97</td><td>三者齐备才启用真实视觉复核；否则 UnavailableVisionAdapter 阻断路线</td></tr>
+            <tr><td class="mono">DATABASE_URL / S3_* / RUSTFS_*</td><td class="mono">必填 / 本地默认</td><td class="mono">env · config.py:71-86</td><td>数据库与对象存储连接（S3_ENDPOINT/ACCESS_KEY_ID/SECRET_KEY/BUCKET/REGION，RUSTFS_* 为别名）</td></tr>
+            <tr><td class="mono">DOCUMENT_IR_SCHEMA</td><td class="mono">内置寻径</td><td class="mono">env · irschema.py:23</td><td>覆盖 schema 文件路径（默认按仓库/容器两种布局自动寻找）</td></tr>
+            <tr><td class="mono">BACKOFF_BASE_MS / BACKOFF_MAX_MS / JITTER_RATIO</td><td class="mono">2000 / 300000 / 0.5</td><td class="mono">常量 · jobs.py:18-20</td><td>任务退避曲线 min(base·2^(n-1), max)×(1±50% 抖动)；与 TS 侧同公式，改需双侧同步</td></tr>
+          </tbody>
+        </table>
+        <p class="table-note">注意：上表所有质量阈值都标注在 config.py:56 的注释下——“调整视为管线语义变更，需递增管线版本”，改阈值不是运维参数微调，而是一次语义发布。</p>
       </div>
 
       <h2 data-kicker="Python Image" id="sec-python-image">镜像内部：python:3.12-slim + Tesseract</h2>
@@ -397,13 +925,16 @@ target_status = {
         Worker 镜像选择 <span class="mono">python:3.12-slim</span>，而不是 alpine，也不是完整版。
         原因是解析库依赖大量 C 扩展（PyMuPDF、lxml、Pillow），alpine 的 musl 往往需要现场编译，
         构建慢且容易失败；完整版又太大。slim 基于 Debian，glibc 兼容性好，体积适中。
+        解析放在 Python Worker 里而不是 Node API 进程里，理由也不是“Python 更好”，而是
+        <strong>复杂格式解析的生态与资源模型不同</strong>：解析大 PDF 可能吃几百 MB 内存、跑几十秒，
+        不应该拖住 API 的请求线程。
       </p>
 
       <div class="stack">
         <div class="stack-row"><b>基础层</b><span>Debian slim + Python 3.12；提供 glibc 与包管理。</span><span class="tag badge">运行时</span></div>
         <div class="stack-row"><b>系统层</b><span>apt 安装 <span class="mono">tesseract-ocr</span> + <span class="mono">eng</span> + <span class="mono">chi_sim</span> 语言包。</span><span class="tag badge">OCR</span></div>
-        <div class="stack-row"><b>依赖层</b><span>pip 精确锁定版本（PyMuPDF 1.24.14、python-docx 1.1.2、openpyxl、python-pptx、extract-msg…）。</span><span class="tag badge">解析</span></div>
-        <div class="stack-row"><b>应用层</b><span>复制 Worker 源码、契约 Schema、golden fixtures；非 root UID 10001 运行。</span><span class="tag badge">代码</span></div>
+        <div class="stack-row"><b>依赖层</b><span>pip 精确锁定版本（PyMuPDF 1.24.14、python-docx 1.1.2、openpyxl 3.1.5…见版本矩阵）。</span><span class="tag badge">解析</span></div>
+        <div class="stack-row"><b>应用层</b><span>复制 Worker 源码、契约 Schema、golden fixtures（金样固定输入：预置的标准测试文件，输出逐字节可比）；非 root UID 10001 运行。</span><span class="tag badge">代码</span></div>
       </div>
 
       <h3>为什么构建时换了 apt/pip 镜像源</h3>
@@ -431,6 +962,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ \
     -r /tmp/requirements.txt
 
+RUN useradd --create-home --uid 10001 kbworker
 USER kbworker</code></pre>
       </div>
 
@@ -452,22 +984,20 @@ USER kbworker</code></pre>
           <ul>
             <li>TXT/MD/HTML/JSON/XML/CSV/TSV/DOCX/XLSX/PPTX/PDF 三型/图片 OCR/EML/MSG/ZIP</li>
             <li>DocumentIR Schema 校验</li>
-            <li>IR hash 确定性（同输入同 hash）</li>
-            <li>跨语言版本守卫（TS/Python 管线版本一致）</li>
-            <li>伪装/损坏/嵌套/炸弹/加密全部 fail closed</li>
+            <li>IR hash 确定性（test_ir_determinism：同输入同 hash）</li>
+            <li>跨语言版本守卫（test_pipeline_contract：TS/Python 管线版本一致）</li>
+            <li>test_detect：伪装/二进制垃圾/不支持扩展全部拒绝</li>
           </ul>
         </div>
         <div class="card purple">
           <div class="card-kicker">test-quality · 18/18</div>
           <h4>质量门禁与端到端</h4>
           <ul>
-            <li>三值路由：passed / review / failed</li>
-            <li>空文档 → failed</li>
-            <li>低 OCR 置信度 → review</li>
-            <li>真实 PG/S3/clamd 端到端</li>
+            <li>test_quality_gates：三值路由 passed / review / failed</li>
+            <li>空文档 → failed；低 OCR 置信度 → review</li>
+            <li>test_worker_e2e：真实 PG/S3/clamd；幂等重放；failed→parsing 修复重跑同 hash</li>
             <li>EICAR-in-zip fail closed</li>
             <li>clamd 不可用任务退避</li>
-            <li>幂等重放；failed → parsing 修复重跑同 hash</li>
           </ul>
         </div>
       </div>
@@ -492,28 +1022,60 @@ $ make test-quality # 18/18
         </p>
       </div>
 
+      <details class="deep">
+        <summary>深潜：golden fixtures 清单与测试矩阵</summary>
+        <div class="deep-body">
+          <p>
+            <span class="mono">tests/fixtures/golden/</span> 是解析测试的“标准考卷”，每一份都有明确考点：
+            text.pdf / scanned.pdf / hybrid.pdf / blank.pdf / corrupt.pdf（PDF 五态）；
+            img_text.{png,jpg,webp,tiff} / img_blank.png（图片有无文字）；
+            sample.{txt,md,html,json,xml,csv,tsv,docx,xlsx,pptx}（文本与 Office 十格式；PDF/图片/邮件/zip 见上下各行，合计覆盖 14 个解析器）；
+            email.eml / message.msg（邮件两协议）；archive.zip / nested.zip / eicar.zip / eicar.txt（压缩包正/反/病毒样本）；empty.txt（空文档）。
+            测试套件按层组织：test_detect（伪装/垃圾/不支持扩展拒绝）→ test_parsers_*（逐格式字段断言）→
+            test_ir_determinism（同输入同 hash）→ test_pipeline_contract（双语言版本一致）→
+            test_quality_gates（三值路由）→ test_worker_e2e（真实 PG/S3/clamd 下的幂等重放）。
+            容器内执行：<span class="mono">make test-parse</span> 与 <span class="mono">make test-quality</span>。
+          </p>
+        </div>
+      </details>
+
       <h2 data-kicker="Pitfalls">踩坑与限制</h2>
       <div class="table-wrap">
         <table>
           <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
           <tbody>
-            <tr><td>python:3.12-slim 在 M 系列 Mac 上是 amd64</td><td>拉到的镜像架构为 amd64</td><td>经 Rosetta 运行；引擎逻辑不变，台账记录</td></tr>
+            <tr><td>python:3.12-slim 在 M 系列 Mac 上是 amd64</td><td>拉到的镜像架构为 amd64</td><td>经 Rosetta（把 x86 指令翻译成 ARM 指令执行的模拟层）运行；引擎逻辑不变，台账记录</td></tr>
             <tr><td>构建卡在 apt/pip</td><td>官方源在本网络不可达</td><td>换 USTC / 阿里云镜像，内容一致</td></tr>
             <tr><td>视觉复核未生效</td><td>未提供 VLM 凭据</td><td>适配器在位，低置信度阻断进复核；不伪造结果</td></tr>
             <tr><td>MSG fixture 来源</td><td>本地没有现成样例</td><td>取自 msg-extractor 官方样例库，台账记录</td></tr>
             <tr><td>加密 PDF/压缩包</td><td>无法扫描/无法可靠解析</td><td>明确失败或拒绝，不猜密码</td></tr>
             <tr><td>GBK 文本</td><td>上传门禁只接受 UTF-8</td><td>先转码；这是明确的输入契约</td></tr>
+            <tr><td>巨型 CSV/Excel 只解析了一部分</td><td>MAX_ROWS=20000 / 每表 5000 行截断</td><td>按设计降为 warning（table_rows_capped / sheets_capped），不拦发布；大型数据应走结构化查询</td></tr>
           </tbody>
         </table>
       </div>
 
+      <h2 data-kicker="Replicate">想复刻？照这个顺序做</h2>
+      <ol>
+        <li><strong>建表</strong>：复用 Step 3 的 job/outbox；新建 <span class="mono">document_ir</span>（唯一键 (tenant_id, doc_id, version_id, parser_name, parser_version, ir_hash)）与 <span class="mono">quality_review_item</span>（(tenant,doc,version) WHERE status='pending' 部分唯一索引）——迁移 011。</li>
+        <li><strong>写任务客户端</strong>：认领 SQL 用 FOR UPDATE SKIP LOCKED + job_type ANY + priority/next_attempt_at/id 排序；退避公式 min(base·2^(n-1), max)×(1±jitter)；锁龄超阈值回收回 pending。</li>
+        <li><strong>写格式识别</strong>：扩展名白名单 → magic 家族判定 → 三方一致校验；压缩包嵌套黑名单；不一致抛 FormatError。</li>
+        <li><strong>定契约</strong>：用 JSON Schema 定义 DocumentIR（$id urn:kb:contracts:document-ir:v1），实现 canonical_json（键排序无空白）与 ir_hash；block_id 生成器 stem-kind-序号制；表格块强制 table_ref。</li>
+        <li><strong>逐格式写解析器</strong>：全部签名 bytes × ParseContext → ParseOutput{blocks, metrics, engine_notes, review_reasons}；注册表集中登记扩展名→解析器/版本；解析器绝不直接产 chunk。</li>
+        <li><strong>写质量门禁</strong>：六步固定顺序，三值输出；阈值集中在 config 并注释“调整=语义变更”；阻断码集合与 warning 降级规则写死。</li>
+        <li><strong>接 OCR</strong>：pytesseract image_to_data(--psm 6) → 词 conf/100 → 词→行 y 中心聚类 → 行均值；引擎不可用时 Null 实现调用即抛，绝不产猜测文本。</li>
+        <li><strong>串联三阶段管线</strong>：短事务锁版本+幂等分流 → 无事务取件/复验 hash/解析/门禁 → 同事务落 IR+推进状态+复核条目+outbox；三个确定性失败码统一 _mark_failed 且任务记成功。</li>
+        <li><strong>铺测试</strong>：golden fixtures 覆盖每格式正反例；test_ir_determinism（同输入同 hash）、test_pipeline_contract（双侧版本一致）、test_quality_gates（三值路由）、test_worker_e2e（真实 PG/S3/clamd 幂等重放）。</li>
+        <li><strong>验收</strong>：容器内 make test-parse / make test-quality 全绿，再冒烟一条“上传→扫描→解析→quality_checked”真实链路。</li>
+      </ol>
+
       <h2 data-kicker="Hands-on">上手：新增一个解析器</h2>
       <ol>
-        <li>在 <span class="mono">parsers/__init__.py</span> 的 <span class="mono">REGISTRY</span> 注册扩展名、解析函数、名字与版本。</li>
+        <li>在 <span class="mono">parsers/__init__.py</span> 的 <span class="mono">REGISTRY</span> 用 <span class="mono">@_register(扩展名, name=…, version=…)</span> 注册。</li>
         <li>解析函数返回 <span class="mono">ParseOutput</span>：blocks + metrics + review_reasons + engine_notes。</li>
-        <li>块 id 用内容位置稳定派生；表格块必须带 <span class="mono">table_ref</span>；扫描内容标 <span class="mono">provenance=ocr</span>。</li>
+        <li>块 id 用 <span class="mono">BlockSeq</span>（stem-kind-序号）稳定派生；表格块必须带 <span class="mono">table_ref</span>；扫描内容标 <span class="mono">provenance=ocr</span>。</li>
         <li>如果格式可能为空/损坏，抛 <span class="mono">ValueError</span> 或 <span class="mono">FormatError</span>，让上层 fail closed。</li>
-        <li>补 golden fixture、契约测试、确定性测试；如果语义变了，递增 <span class="mono">PARSE_PIPELINE_VERSION</span>。</li>
+        <li>补 golden fixture、契约测试、确定性测试；如果语义变了，递增 <span class="mono">PARSE_PIPELINE_VERSION</span>（两侧同步）。</li>
       </ol>
 
       <div class="step-nav">
@@ -523,7 +1085,8 @@ $ make test-quality # 18/18
 
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">b3b18a1 step(4): 混合解析与 DocumentIR</span>。</p>
-        <p><b>关键文件：</b><span class="mono">apps/ingestion-worker/src/kb_worker/{pipeline,quality,irschema,detect,ocr,vision}.py</span>、<span class="mono">parsers/*</span>、<span class="mono">infra/migrations/011_parse_document_ir.sql</span>。</p>
+        <p><b>关键文件：</b><span class="mono">apps/ingestion-worker/src/kb_worker/{pipeline,quality,irschema,detect,ocr,vision,config,jobs,worker}.py</span>、<span class="mono">parsers/*</span>、<span class="mono">packages/contracts/schemas/document-ir.schema.json</span>、<span class="mono">infra/migrations/011_parse_document_ir.sql</span>、<span class="mono">apps/api/src/services/{scanService,governanceService}.ts</span>。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。</p>
       </div>
     </div>
   </main>

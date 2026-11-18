@@ -167,4 +167,97 @@
       document.body.removeChild(ta);
     }
   });
+
+  /* ---------- 流程动画播放器（diagram[data-anim]） ----------
+     容器内 .node 依次高亮；node 的 data-note 属性写入底部说明条；
+     点击任一节点跳到该步；右上按钮暂停/继续；滚出视口自动暂停。
+     prefers-reduced-motion 时不自动播放，但仍可点击节点查看说明。 */
+  document.addEventListener("DOMContentLoaded", function () {
+    var reduce =
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    document.querySelectorAll("[data-anim]").forEach(function (host) {
+      var selector = host.getAttribute("data-anim-target") || ".node";
+      var nodes = Array.prototype.slice.call(host.querySelectorAll(selector));
+      if (!nodes.length) return;
+
+      var note = document.createElement("p");
+      note.className = "anim-note";
+      host.appendChild(note);
+
+      var ctl = document.createElement("button");
+      ctl.type = "button";
+      ctl.className = "anim-ctl";
+      host.appendChild(ctl);
+
+      var idx = 0;
+      var timer = null;
+      var wantPlay = !reduce;
+
+      function render() {
+        nodes.forEach(function (n, i) {
+          n.classList.toggle("now", i === idx);
+          n.classList.toggle("done", i < idx);
+        });
+        var cur = nodes[idx];
+        var title = "";
+        var bold = cur.querySelector("b");
+        if (bold) title = bold.textContent || "";
+        var text = cur.getAttribute("data-note") || "";
+        note.innerHTML = "";
+        var b = document.createElement("b");
+        b.textContent = "第 " + (idx + 1) + " 步 · " + title;
+        var span = document.createElement("span");
+        span.textContent = text;
+        var step = document.createElement("span");
+        step.className = "anim-step";
+        step.textContent = idx + 1 + " / " + nodes.length;
+        note.appendChild(step);
+        note.appendChild(b);
+        note.appendChild(span);
+      }
+
+      function step() {
+        idx = (idx + 1) % nodes.length;
+        render();
+      }
+
+      function start() {
+        if (timer) return;
+        timer = setInterval(step, 2000);
+        ctl.textContent = "暂停动画";
+      }
+      function stop() {
+        if (timer) clearInterval(timer);
+        timer = null;
+        ctl.textContent = "播放动画";
+      }
+
+      ctl.addEventListener("click", function () {
+        wantPlay = !wantPlay;
+        wantPlay ? start() : stop();
+      });
+
+      nodes.forEach(function (n, i) {
+        n.addEventListener("click", function () {
+          idx = i;
+          render();
+        });
+      });
+
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) {
+            if (e.isIntersecting && wantPlay) start();
+            else if (!e.isIntersecting) stop();
+          });
+        }).observe(host);
+      }
+
+      render();
+      if (wantPlay && !reduce) start();
+      if (reduce) stop();
+    });
+  });
 })();

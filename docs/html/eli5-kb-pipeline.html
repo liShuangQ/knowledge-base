@@ -136,7 +136,7 @@
       <div class="n">🦠</div>
       <div class="words">
         <h3>第 2 关 · 病毒扫描<span class="tag" style="background:var(--red-bg);color:var(--red)">带毒 = 直接拒收</span></h3>
-        <p>真正的 ClamAV 引擎查毒。查出病毒 ➜ 文档被标记<b>拒收</b>，旅程终止；扫描服务挂了 ➜ 宁可停住不放进（fail closed，坏也坏在安全那一边）。</p>
+        <p>真正的 ClamAV（开源杀毒引擎）查毒。查出病毒 ➜ 文档被标记<b>拒收</b>，旅程终止；扫描服务挂了 ➜ 宁可停住不放进（fail closed（不确定就拒绝）：坏也坏在安全那一边）。</p>
       </div>
       <div class="pic">
         <div class="row"><span class="box">🦠 ClamAV</span><span class="arr">➜</span><span class="box green">干净 ✓ 放行</span></div>
@@ -148,7 +148,7 @@
       <div class="n">🧩</div>
       <div class="words">
         <h3>第 3 关 · 解析成"标准积木"<span class="tag" style="background:var(--blue-bg);color:var(--blue)">DocumentIR</span></h3>
-        <p>Python 解析工人把 Word / PDF / 扫描件(OCR) / 表格 / 邮件……统一拆成<b>结构化块</b>：每块是标题还是段落、在第几页、在页面什么位置(坐标框)、属于哪个章节、把握有多大(置信度)。格式不同，积木相同。</p>
+        <p>Python 解析工人把 Word / PDF / 扫描件（OCR，光学字符识别：从图片里认出文字）/ 表格 / 邮件……统一拆成<b>结构化块</b>（block，文档块：DocumentIR（统一文档中间表示——所有格式都变成同一种"带坐标的积木"）的最小单元）：每块是标题还是段落、在第几页、在页面什么位置(坐标框 bbox)、属于哪个章节、把握有多大(置信度)。格式不同，积木相同。</p>
       </div>
       <div class="pic">
         <div class="row">
@@ -176,7 +176,7 @@
       <div class="n">✂️</div>
       <div class="words">
         <h3>第 5 关 · 聪明地剪碎<span class="tag" style="background:var(--green-bg);color:var(--green)">小块找 · 大块读</span></h3>
-        <p>不按字数傻切。按<b>章节结构</b>剪成两层：小碎片（≤600字，负责被搜到）+ 大碎片（整节 ≤1600字，负责读起来完整）。表格每 6 行一组、每组重复表头，所以搜"某一行"也能命中整张表。每片都带着页码、章节路径当"回程地址"。</p>
+        <p>不按字数傻切。按<b>章节结构</b>剪成两层：小碎片（child chunk，子块，≤600字，负责被搜到）+ 大碎片（parent chunk，父块，整节 ≤1600字，负责读起来完整）。表格每 6 行一组、每组重复表头，所以搜"某一行"也能命中整张表。每片都带着页码、章节路径当"回程地址"。</p>
       </div>
       <div class="pic">
         <div class="row"><span class="box blue">第一章</span><span class="arr">➜</span>
@@ -196,7 +196,7 @@
       <div class="n">🗂️</div>
       <div class="words">
         <h3>第 6 关 · 登记入柜 + 揭牌<span class="tag" style="background:var(--blue-bg);color:var(--blue)">发布</span></h3>
-        <p>每片内容算出<b>语义向量</b>（数字指纹），连同原文一起写进搜索引擎。写进去的是一份"四合一"档案：原文（字面队用）+ 向量（语义队用）+ 权限字段（过滤用）+ 定位信息（引用用）。最后还有一道"开业揭牌"：只有这张借阅卡（ACL）上至少写了一个"谁可以看"，索引才真正把文档<b>发布</b>给搜索。</p>
+        <p>每片内容算出<b>语义向量</b>（embedding，向量化：把一段文字变成一串数字，意思近的数字距离也近），连同原文一起写进搜索引擎。写进去的是一份"四合一"档案：原文（字面队用）+ 向量（语义队用）+ 权限字段（过滤用）+ 定位信息（引用用）。最后还有一道"开业揭牌"：只有这张借阅卡（ACL，访问控制列表：写明"谁可以看/谁禁止看"的规则清单）上至少写了一个"谁可以看"，索引才真正把文档<b>发布</b>给搜索。</p>
       </div>
       <div class="pic">
         <div class="row"><span class="box">🔢 向量</span><span class="box">📝 原文</span><span class="arr">➜</span><span class="box blue">🔍 搜索引擎</span></div>
@@ -231,8 +231,8 @@
       <div class="n">🔍</div>
       <div class="words">
         <h3>第 2 步 · 两队人马同时找<span class="tag" style="background:var(--green-bg);color:var(--green)">双路召回</span></h3>
-        <p><b>字面队</b>（BM25 中文分词）：像查目录卡片，逐字逐词匹配，"KB-2026-E2E7"这种编号一击必中。<b>语义队</b>（向量）：把问题也变成数字指纹，找"意思接近"的碎片，换个说法也能找到。</p>
-        <p style="font-size:13.5px;margin-top:8px"><b>引擎内幕：</b>字面队是"词典 ➜ 倒排表 ➜ 打分"——smartcn 分词后直接查内存里的词表，命中词表后面挂着"哪些碎片含这个词"的清单；语义队是"问题先算 1 次向量 ➜ 在 HNSW 图上贪心漫步"——从入口点跳邻居、每步留最好的 K 个，几步就逼近最相似的碎片（不用和全部向量逐个比对，这就是 ANN 近似检索）。</p>
+        <p><b>字面队</b>（BM25，经典的按词频打分的检索算法；中文先用 smartcn（中文分词插件）切词）：像查目录卡片，逐字逐词匹配，"KB-2026-E2E7"这种编号一击必中。<b>语义队</b>（kNN 向量近邻搜索）：把问题也变成数字指纹，找"意思接近"的碎片，换个说法也能找到。</p>
+        <p style="font-size:13.5px;margin-top:8px"><b>引擎内幕：</b>字面队是"词典 ➜ 倒排表 ➜ 打分"——smartcn 分词后直接查内存里的词表，命中词表后面挂着"哪些碎片含这个词"的清单；语义队是"问题先算 1 次向量 ➜ 在 HNSW 图（分层近邻图索引：一张"向量邻居地图"）上贪心漫步"——从入口点跳邻居、每步留最好的 K 个，几步就逼近最相似的碎片（不用和全部向量逐个比对，这就是 ANN（近似最近邻）检索）。</p>
       </div>
       <div class="pic">
         <div class="row"><span class="box">🔤 字面队 BM25</span><span class="arr">+</span><span class="box">🧠 语义队 向量</span></div>
@@ -246,7 +246,7 @@
       <div class="n">🔀</div>
       <div class="words">
         <h3>第 3 步 · 合并名次<span class="tag" style="background:var(--blue-bg);color:var(--blue)">RRF 融合</span></h3>
-        <p>两队各交一份排行榜，用 RRF 规则合并：两队都点名的碎片（既字面像又意思近）排最前，只被一队点名的靠后。</p>
+        <p>两队各交一份排行榜，用 RRF（倒数排名融合：只用"名次"合并榜单，不用两队的原始分数）合并：两队都点名的碎片（既字面像又意思近）排最前，只被一队点名的靠后。</p>
       </div>
       <div class="pic">
         <div class="row"><span class="box blue">榜A</span><span class="box blue">榜B</span><span class="arr">➜</span><span class="box green">🏆 合并榜</span></div>
@@ -329,9 +329,9 @@
       <p><b>不用任何外部框架，是仓库里 60 行自研代码</b>（<span class="mono">DeterministicMockEmbedder</span>，名字叫 <span class="mono">deterministic-mock-v1</span>，256 维）。它不是"假装有模型"，而是一个<b>确定性的词重叠编码器</b>：</p>
       <div class="code">
 ① 分词：英文/数字按整词；中文按 <span class="k">单字 + 相邻两字组合</span>（解决中文没空格）<br>
-② 每个 token 算一次 <span class="k">sha256</span> 哈希<br>
+② 每个 token（分出来的词）算一次 <span class="k">sha256</span> 哈希（把任意内容算成一串固定长度指纹的算法，同词必同指纹）<br>
 ③ 哈希的字节决定四件事：<span class="c">h[0..1]</span>→落在 256 维中的哪一维；<span class="c">h[2]</span>→正号还是负号；<span class="c">h[3]</span>→加权多少（1~2 倍）<br>
-④ 同一维上累加，最后整体缩放成<b>长度为 1 的单位向量</b>（L2 归一化）<br>
+④ 同一维上累加，最后整体缩放成<b>长度为 1 的单位向量</b>（L2 归一化：把向量长度缩放为 1）<br>
 ⑤ 保证：<b>同一句话永远得到同一个向量</b>；不同词近似随机散开
       </div>
       <div class="row">
@@ -346,13 +346,14 @@
     <div class="qa">
       <h3><span class="q">追问 2</span>向量存在哪里？</h3>
       <p><b>就存在 OpenSearch 的 chunk 文档里，没有单独的向量库。</b>每个 chunk 入库时是一份文档：原文文本字段（BM25 用，smartcn 中文分词）+ 向量字段（kNN 用）+ 权限/版本过滤字段——三者同进同出，永远一致。</p>
+      <p style="font-size:13.5px">词儿太多记不住？文末有一张「术语小词典」，看完正文再回查也行。</p>
       <div class="code">
 kb-chunks-* 索引里的一份 chunk 文档：<br>
 &nbsp;&nbsp;text: <span class="c">"报销单编号 KB-2026-E2E7 需在 12 个工作日内提交…"</span>  <span class="k">← BM25 字面队用</span><br>
 &nbsp;&nbsp;embedding: [0.031, −0.117, 0.002, …]  <span class="k">← kNN 语义队用，256 维，l2 空间</span><br>
 &nbsp;&nbsp;acl_tokens / tenant_id / state / effective_to…  <span class="k">← 权限闸门用（前置过滤）</span>
       </div>
-      <p>细节：OpenSearch 2.17 的 kNN 不支持 cosine 空间，所以向量先做 L2 归一化再用 <span class="mono">l2</span>——对单位向量而言两种排序完全等价（已知兼容性处理，非降级）。</p>
+      <p>细节：OpenSearch 2.17 的 kNN（向量近邻搜索）不支持 cosine（余弦相似度）空间，所以向量先做 L2 归一化再用 <span class="mono">l2</span>（欧氏距离）——对单位向量而言两种排序完全等价（已知兼容性处理，非降级）。</p>
     </div>
 
     <!-- Q3 OpenSearch 运行机制 -->
@@ -361,10 +362,10 @@ kb-chunks-* 索引里的一份 chunk 文档：<br>
       <p><b>向量是持久化的。</b>一句话记住：<b>磁盘上持久，内存中服务。</b>写入的向量（连同 HNSW 图）都落成不可变的"段"文件，存在 Docker named volume（<span class="mono">os_data</span>）里——重启不丢、<b>绝不重新计算 embedding</b>；查询时才把向量和图加载进 JVM 堆外内存做检索（ANN 索引的性能要求）。每次查询唯一实时计算的向量，只有<b>问题本身那 1 次</b>。</p>
       <p><b>一次写入的完整旅程：</b></p>
       <div class="code">
-bulk 写入 <span class="arr">➜</span> ① 内存缓冲区 + translog（防宕机的预写日志）<br>
-&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="arr">➜</span> ② <span class="k">refresh</span>：缓冲区生成"段"（segment，不可变文件）→ 从此可被搜到<br>
+bulk 写入（批量写入接口）<span class="arr">➜</span> ① 内存缓冲区 + translog（防宕机的预写日志：先记下来再改数据）<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="arr">➜</span> ② <span class="k">refresh</span>（刷新：把缓冲区变成可搜索的段）：缓冲区生成"段"（segment，不可变文件）→ 从此可被搜到<br>
 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="arr">➜</span> ③ 段落盘；小段后台合并成大段（减少碎片）<br>
-<span class="c">// 近实时（NRT）：写完 ≠ 立刻搜得到，要等 refresh——</span><br>
+<span class="c">// 近实时（NRT：写完不等于立刻搜得到，要等 refresh）——</span><br>
 <span class="c">// 所以本项目每次 bulk 后都显式调用一次 refresh（代码里有注释的已知坑）</span>
       </div>
       <p><b>一个"段"文件里装了四样东西</b>（对应 chunk 文档的四种字段）：</p>
@@ -376,7 +377,7 @@ bulk 写入 <span class="arr">➜</span> ① 内存缓冲区 + translog（防宕
         <tr><td>_source 原文 JSON</td><td>证据卡回显原文</td><td class="mono">整份 chunk 文档原样保存</td></tr>
       </table>
       <p><b>内存账（为什么维度不能随便选大）：</b>查询时每个向量驻留 ≈ 4字节 × 维度 × 1.1。256 维 mock ≈ 1.2KB/碎片，4096 维 ≈ 18KB/碎片——本机 compose 只给了 OpenSearch 512MB 堆，试点语料没问题，几十万碎片 × 高维就要加内存。</p>
-      <p><b>代际与别名（蓝绿切换的物理真相）：</b>每次管线变更（换模型/换维度/升级切块器）不是原地改索引，而是<b>新建一个物理索引</b>（<span class="mono">kb-chunks-gen-指纹-序号</span>，试点单节点 1 分片 0 副本）全量灌数据，灌完把读写别名（<span class="mono">kb-chunks-read / -write</span>）原子地指过去，旧索引退役——查询方永远只认别名，切换瞬间无感知、无空窗。对账脚本还会校验"别名只指向 active 索引"。</p>
+      <p><b>代际与别名（蓝绿切换的物理真相）：</b>每次管线变更（换模型/换维度/升级切块器）不是原地改索引，而是<b>新建一个物理索引</b>（<span class="mono">kb-chunks-gen-指纹-序号</span>，试点单节点 1 分片 0 副本）全量灌数据，灌完把读写别名（alias，给索引起的稳定外号：<span class="mono">kb-chunks-read / -write</span>）原子地指过去，旧索引退役——查询方永远只认别名，切换瞬间无感知、无空窗。对账脚本还会校验"别名只指向 active 索引"。</p>
     </div>
 
     <!-- Q3 反馈 -->
@@ -389,7 +390,7 @@ bulk 写入 <span class="arr">➜</span> ① 内存缓冲区 + translog（防宕
         <span class="arr">⤻</span>
         <span class="box orange">将来：人工审核后才可能进评测集</span>
       </div>
-      <div class="reject">✗ 不进排序器 &nbsp;✗ 不进 prompt &nbsp;✗ 证据失效后连摘要都不回显</div>
+      <div class="reject">✗ 不进排序器 &nbsp;✗ 不进 prompt（发给大模型的指令文本）&nbsp;✗ 证据失效后连摘要都不回显</div>
       <p style="margin-top:10px">设计原则（设计文档 §13）："点赞点踩用于发现问题，不能直接当作无噪声金标准"——反馈的价值在 Step 11 评测，不在实时检索。</p>
     </div>
 
@@ -402,7 +403,7 @@ bulk 写入 <span class="arr">➜</span> ① 内存缓冲区 + translog（防宕
         <tr><td>语义队召回（kNN）</td><td class="mono">k = 50</td><td>同上，两路各 50</td></tr>
         <tr><td>RRF 融合常数</td><td class="mono">k = 60</td><td>业界标准值，见下卡</td></tr>
         <tr><td>证据包上限</td><td class="mono">maxItems = 12</td><td>最多 12 张证据卡</td></tr>
-        <tr><td>证据包字符预算</td><td class="mono">12,000 字</td><td>超出按序裁剪（pruned 计数会在页面小字显示）</td></tr>
+        <tr><td>证据包字符预算</td><td class="mono">12,000 字</td><td>超出按序裁剪（pruned（被裁掉的数量）会在页面小字显示）</td></tr>
         <tr><td>多样性</td><td class="mono">单文档上限 + 同父块去重 + 内容哈希去重</td><td>避免一个文档刷屏、重复内容</td></tr>
         <tr><td>精排</td><td class="mono">不截断，只重排</td><td>换顺序绝不加候选</td></tr>
       </table>
@@ -447,6 +448,38 @@ bulk 写入 <span class="arr">➜</span> ① 内存缓冲区 + translog（防宕
       <div class="gate"><b>③ 入上下文前</b>版本+权限双审<span class="where">召回·第5步</span></div>
       <div class="gate"><b>④ 打开证据时</b>旧引用当场复验，失效即 404<span class="where">证据卡</span></div>
       <div class="gate"><b>⑤ 撤权/删除后</b>栅栏落下，答案、引用、反馈级联失效<span class="where">随时</span></div>
+    </div>
+  </section>
+
+  <!-- ===================== 术语小词典 ===================== -->
+  <section class="deep">
+    <div class="chapter">
+      <div class="num">📖</div>
+      <h2>术语小词典：把英文黑话翻译成人话</h2>
+    </div>
+    <div class="note">正文里第一次出现的英文词都带了括号解释；这里集中放一张表，忘了随时回来查。</div>
+    <div class="qa">
+      <table class="table">
+        <tr><th style="width:180px">术语</th><th>人话解释</th></tr>
+        <tr><td class="mono">chunk</td><td>切块：把文档剪出的检索小片段，一切搜索、引用都以它为单位</td></tr>
+        <tr><td class="mono">child / parent</td><td>子块（小块，负责被搜到）/ 父块（大块，负责给模型完整上下文）</td></tr>
+        <tr><td class="mono">DocumentIR</td><td>统一文档中间表示：所有格式解析后都变成同一种"带页码坐标的积木"</td></tr>
+        <tr><td class="mono">block / bbox</td><td>文档块 / 块在页面上的矩形坐标框（用于"跳回原文位置"）</td></tr>
+        <tr><td class="mono">OCR</td><td>光学字符识别：从图片里认出文字</td></tr>
+        <tr><td class="mono">embedding / 向量</td><td>把文字变成一串数字；意思越近，数字距离越近</td></tr>
+        <tr><td class="mono">BM25</td><td>经典的按词频打分的检索算法（字面队用的）</td></tr>
+        <tr><td class="mono">kNN / HNSW / ANN</td><td>向量近邻搜索 / 它常用的"邻居地图"图索引 / 近似检索的统称</td></tr>
+        <tr><td class="mono">smartcn</td><td>OpenSearch 的中文分词插件：把中文句子切成一个个词</td></tr>
+        <tr><td class="mono">RRF</td><td>倒数排名融合：只用名次合并两路搜索结果，两路都命中的排最前</td></tr>
+        <tr><td class="mono">rerank / 重排</td><td>用更细的模型对候选重新排序；只换顺序，不加新候选</td></tr>
+        <tr><td class="mono">ACL / PDP</td><td>借阅卡（允许/拒绝规则清单）/ 管裁决的纯函数代码（"这个人能不能看这份"）</td></tr>
+        <tr><td class="mono">claim / evidence_id</td><td>一条可验证的结论断言 / 支撑它的证据编号（点开能看原文出处）</td></tr>
+        <tr><td class="mono">manifest / fencing token</td><td>可见性清单（此刻哪个版本能见）/ 栅栏令牌（旧任务拿着过期编号写入会被拒）</td></tr>
+        <tr><td class="mono">fail closed</td><td>不确定就拒绝：宁可停住，绝不带疑问放行</td></tr>
+        <tr><td class="mono">SSE</td><td>服务器向浏览器持续推送进度的长连接技术（回答到哪一步了）</td></tr>
+        <tr><td class="mono">alias / generation</td><td>索引别名（稳定外号）/ 索引代际（同一套配置建出来的一个物理索引版本）</td></tr>
+        <tr><td class="mono">mock</td><td>确定性替身：本地没配真模型时用的"假但稳定"的实现，便于测试复现</td></tr>
+      </table>
     </div>
   </section>
 

@@ -1640,3 +1640,111 @@ details.deep .deep-body > :last-child {
     transition: none !important;
   }
 }
+
+/* ==========================================================================
+   流程动画播放器：diagram[data-anim] 内的 .node 依次高亮，
+   .anim-note 展示当前步骤说明（node 的 data-note 属性）。
+   点击任一节点跳到该步；右上角按钮暂停/继续。纯 CSS + JS，无外部依赖。
+   ========================================================================== */
+
+.diagram[data-anim] {
+  position: relative;
+  cursor: default;
+}
+
+@keyframes nodePulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 38%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 10px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.node.now {
+  border-color: var(--accent);
+  border-width: 2px;
+  background: color-mix(in srgb, var(--accent-soft) 68%, var(--bg-elevated));
+  animation: nodePulse 1.7s ease-out infinite;
+  transform: translateY(-1px);
+}
+.node.now b {
+  color: var(--accent-ink);
+}
+.node.now span {
+  color: var(--ink-soft);
+}
+.node.done {
+  opacity: 0.6;
+}
+.node.done b {
+  color: var(--muted);
+}
+
+.anim-ctl {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  z-index: 2;
+}
+.anim-ctl:hover {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
+.anim-note {
+  margin: 16px 0 0;
+  padding: 11px 15px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--accent-soft) 30%, var(--bg-elevated));
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  line-height: 1.7;
+  min-height: 42px;
+}
+.anim-note b {
+  color: var(--accent-ink);
+  margin-right: 8px;
+}
+.anim-note .anim-step {
+  float: right;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+@media print {
+  .anim-ctl,
+  .anim-note {
+    display: none !important;
+  }
+  .node.now,
+  .node.done {
+    opacity: 1;
+    animation: none !important;
+    transform: none;
+    border-width: 1.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node.now {
+    animation: none;
+    transform: none;
+  }
+}

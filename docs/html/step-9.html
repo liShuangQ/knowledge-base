@@ -26,6 +26,7 @@
       <a href="step-7.html">7 · Web</a>
       <a href="step-8.html">8 · 安全</a>
       <a href="step-9.html" aria-current="page">9 · Wiki</a>
+      <a href="step-10.html">10 · Agent</a>
     </nav>
     <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
   </div>
@@ -38,6 +39,7 @@
     <div class="sidebar-extra">
       <b>本步状态</b>
       <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span>（授权预签） · commit <span class="mono">f29ede3</span> + 哈希回填 <span class="mono">932f632</span>。</span>
+      <span>本页改版：v2 深化版 · 新增编译链动画/可见性六规则/血缘与冲突专节。</span>
     </div>
   </aside>
 
@@ -55,7 +57,7 @@
         LLM Wiki 的思路是把这些重复的综合结论"沉淀"成词条。可沉淀一旦失控，它就变成第二个事实源：
         原文改了 Wiki 没改（旧结论污染）、没权限的人借 Wiki 摘要看走了原文（越权泄露）、
         模型综合出原文没有的"事实"（幻觉固化）。这一步的全部设计都围绕一条铁律——
-        <b>Wiki 是可重建的派生视图，可综合但不可替代原文</b>：每条结论（claim）都钉着来源版本，
+        <b>Wiki 是可重建的派生视图，可综合但不可替代原文</b>：每条结论（claim，一条可单独验证的结论断言）都钉着来源版本，
         来源一动它立即失效；权限算到 claim 粒度；所有 Wiki 命中都必须回查当前原文才能进答案。
       </p>
       <div class="meta-chips">
@@ -90,7 +92,7 @@
       </div>
       <h3>三个关键取舍（为什么这样做）</h3>
       <ul>
-        <li><b>选择性编译，不做全量摘要。</b> 设计 §8.1 明确：工单/聊天/高频变化内容默认 raw-only，实时业务状态永不进 Wiki。全量机械摘要不但贵，还会把低权威噪声固化成"结论"。编译入口只有一个事件：<span class="mono">DocumentPublished</span>——只有通过了质量门禁、激活进索引的版本才配被沉淀。</li>
+        <li><b>选择性编译，不做全量摘要。</b> 设计 §8.1 明确：工单/聊天/高频变化内容默认 raw-only，实时业务状态永不进 Wiki。全量机械摘要不但贵，还会把低权威噪声固化成"结论"。编译入口只有一个事件：<span class="mono">version.published</span>——只有通过了质量门禁、激活进索引的版本才配被沉淀。</li>
         <li><b>claim 是最小单元，页面不是。</b> 权限、血缘、失效、索引全部挂在 claim 上；页面（wiki_page）只是把同实体的 claim 组织起来给人看。这样"命中一个可见 claim 不带出同页不可见内容"才是结构上成立的，而不是靠渲染时小心。</li>
         <li><b>派生层可丢弃。</b> 删掉 wiki_* 五张表不丢失任何知识——它们都能从已发布文档重编出来。这个性质让失效策略可以激进（宁可错杀进失效视图，不可放过旧结论）。</li>
       </ul>
@@ -104,6 +106,89 @@
           借阅权限跟着原合同走（claim ACL）；回答问题时只把册子当地图，结论还得翻原合同核对（回查 raw）。</b>
         </p>
       </div>
+
+      <h2 data-kicker="Pipeline">运转流程：编译链一步步发生了什么</h2>
+      <p>
+        本步主流程是<b>编译链</b>：从一份文档版本发布，到一批可检索、带血缘、过了审的 claim。
+        逐步拆解（每步：触发 → 做什么 → 状态变成什么样 → 代码在哪 → 失败会怎样）：
+      </p>
+      <div class="timeline">
+        <div class="timeline-item"><b>① 版本发布落事件</b><span>触发：indexer 发布版本（fresh 或 switch 路径）。做：与发布同一事务写 outbox（事务型发件箱：事件和业务数据同事务落库，之后投递，保证不丢不重）事件 <span class="mono">version.published</span>。状态：事件表多一行。代码：<span class="mono">packages/retrieval/src/indexer.ts</span>。失败：非 published 状态（staged/blocked）不落此事件——Wiki 对它们永远 no-op。</span></div>
+        <div class="timeline-item"><b>② 派发编译任务</b><span>触发：<span class="mono">dispatchOutboxOnce</span> 消费到 version.published。做：入队 <span class="mono">wiki_compile_doc</span>，幂等键（让同一操作重复执行结果保持不变的保障键）<span class="mono">wiki:&lt;doc&gt;/&lt;ver&gt;:wiki-v1</span>（含管线版本），priority 4（普通级，不与撤权清理抢）。状态：job 表一行。失败：任务重放不产生重复 claim（幂等键 + 确定性 claim_id 双保险）。</span></div>
+        <div class="timeline-item"><b>③ 影响分析（先失效再重建）</b><span>触发：<span class="mono">compileWikiDoc</span>（<span class="mono">wikiService.ts:530</span>）开跑。做：把本文档<b>旧版本</b>引用的 active claim 先迁 <span class="mono">stale</span>（reason=<span class="mono">source_version_superseded:&lt;oldVersionId&gt;</span>）。状态：旧 claim 退出事实回答。失败：无旧引用 → 跳过，零成本。</span></div>
+        <div class="timeline-item"><b>④ 读 document_ir blocks</b><span>做：从 PG 取该版本的 DocumentIR（解析后的统一文档中间表示，所有格式都是同一种"带坐标的积木"结构）blocks；只认 paragraph/list_item 类块（mock 判据）；页面安全域 = allow 规则域的<b>众数</b>（缺省 default，跨安全域不合并编译），aclTokens = allow 规则 token 并集。失败：IR 缺失 → 任务失败重试，不产出半成品。</span></div>
+        <div class="timeline-item"><b>⑤ 编译器产出候选</b><span>做：按 <span class="mono">WIKI_COMPILER_MODE</span> 选 DeterministicMock 或 OpenAI 兼容 provider（模型服务提供方；真实 prompt（发给大模型的输入指令文本）原文见下节）。候选判据（mock）：句子长度 12–500 且含数字或命中 POLICY_MARKERS（必须/不得/禁止/上限/下限/不超过/至少/不少于/须/应/为）；实体 = section_path 首段；上限 40 条。失败：provider 缺配置 → 启动即 fail closed（缺配置就拒绝启动，不静默降级），绝不用 mock 冒充真实知识。</span></div>
+        <div class="timeline-item"><b>⑥ 确定性 Lint</b><span>做：五道代码检查——required 块必须真实存在于本版本 IR（fail closed 丢弃）；text 8–500 字符；同页面去重；<span class="mono">hasInjection</span>（Step 8 注入防线）；<span class="mono">verifyClaimSupport</span> 数值/编号覆盖。代码：<span class="mono">wikiService.ts:595-607</span>。失败：任一不过 → 该 claim 丢弃（不是降级放行）。</span></div>
+        <div class="timeline-item"><b>⑦ 冲突检测</b><span>做：<span class="mono">detectConflicts</span>（<span class="mono">wikiService.ts:944-1018</span>，确定性）：编号-数值签名比对，同 code 数值集不等 → 双方 conflict（详见冲突专节）。失败方向：宁可误报进人工队列，不让两条矛盾结论同时活着。</span></div>
+        <div class="timeline-item"><b>⑧ 风险分级</b><span>做：必需来源 authority 前缀命中 policy/regulat/legal/offical，或文本含敏感标记（薪酬/工资/裁员/处分/处罚/诉讼/机密/密级/审计/并购）→ high → draft+pending；否则 → active+auto_published。失败：分级只会把风险往高里放，不会反向。</span></div>
+        <div class="timeline-item ok"><b>⑨ 事务落库 + OS 索引 + 缓存失效</b><span>做：PG（PostgreSQL 数据库）事务内页面 upsert（page_version+1）、claim/source_ref/依赖边逐条插入、outbox 落 <span class="mono">wiki.page_compiled</span>；OS（OpenSearch，全文检索引擎）写入 active claim 到 <span class="mono">kb-wiki-claims</span>（失效即删，draft 从不入索引）；<span class="mono">cache.invalidateTenant</span> 打断旧缓存重放。失败：事务回滚则 OS 不写（先 PG 后 OS，PG 为权威）。</span></div>
+      </div>
+      <h3>编译链动画</h3>
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="发布事务顺手写一条 outbox 事件——Wiki 是事件消费者，不阻塞原文链路。"><b>① version.published</b><span>outbox 事件</span></span>
+          <span class="arrow">→</span>
+          <span class="node" data-note="入队 wiki_compile_doc：幂等键含 doc/版本/管线版本，priority 4。任务重放天然去重。"><b>② wiki_compile_doc</b><span>幂等键 · priority 4</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="先把旧版本引用的 active claim 转 stale——先失效再重建，不存在新旧并存的空档期。"><b>③ 旧 claim → stale</b><span>先失效再重建</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="读 document_ir 的 blocks：只认 paragraph/list_item；安全域取 allow 规则众数，跨域不合并。"><b>④ 读 IR blocks</b><span>DocumentIR</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="编译器产出候选：mock 用确定性判据（12-500 字+数字/政策标记），provider 用 60k 字符预算分段的 prompt。"><b>⑤ 编译器</b><span>mock / provider</span></span>
+          <span class="arrow">→</span>
+          <span class="node" data-note="确定性 Lint 五连：来源块存在 / 长度 / 去重 / 注入扫描 / 数值覆盖。模型的输出只是草稿，代码才是编辑。"><b>⑥ Lint</b><span>五道代码检查</span></span>
+          <span class="arrow">→</span>
+          <span class="node red" data-note="冲突检测：含字母编号做键，比数值集合；同批同实体或对现存 active 跨文档比对。"><b>⑦ 冲突检测</b><span>编号-数值签名</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="风险分级：policy/legal 来源或敏感主题 → high → draft+pending 人工审；低风险自动发布。"><b>⑧ 风险分级</b><span>high/low</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="PG 事务：页面 upsert + claim + source_ref + 依赖边 + wiki.page_compiled 事件。血缘在这一步钉死版本。"><b>⑨ 落库+血缘</b><span>source_ref/edge</span></span>
+          <span class="arrow">→</span>
+          <span class="node done" data-note="active claim 写进 OS 索引 kb-wiki-claims；失效即删，draft 从不入索引。最后 invalidateTenant 打断缓存。"><b>⑩ OS 索引+缓存失效</b><span>kb-wiki-claims</span></span>
+        </div>
+      </div>
+      <p class="diagram-caption">编译链全景：事件驱动、确定性收口、血缘钉版本</p>
+      <h3>触发与旁路</h3>
+      <ul>
+        <li><b>只有 published 版本才编译</b>，其余状态 no-op；<span class="mono">WIKI_COMPILER_MODE=off</span> 时任务直接成功跳过（查询行为与 Step 8 完全一致）。</li>
+        <li><b>手动重编</b>：<span class="mono">POST /wiki/recompile</span>（admin）按影响范围重编——因为 claim_id 确定性，重编不产生重复（测试断言计数不变）。</li>
+      </ul>
+
+      <h2 data-kicker="Compiler">编译器：mock 判据与真实 prompt 原文</h2>
+      <h3>确定性 mock 是基线</h3>
+      <p>
+        与 Step 6 生成器同一约定：<span class="mono">WIKI_COMPILER_MODE</span> 三态。
+        缺省 <span class="mono">mock</span>（<span class="mono">DeterministicMockWikiCompiler</span>）——从 IR 块里抽取"制度性句子"，
+        同输入必得同输出，用来验证<b>状态机、权限、失效</b>这些不依赖模型智能的性质；
+        <span class="mono">provider</span> 接 OpenAI 兼容 Chat，
+        <b>缺任一配置启动即失败</b>——计划明确"缺凭据时真实 Wiki 保持草稿/阻断，不得用 mock 内容冒充真实知识"；
+        <span class="mono">off</span> 显式关闭。
+      </p>
+      <h3>真实编译器的 prompt 逐字</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/services/wikiService.ts:255-260（system prompt 原文）</span></div>
+        <pre><code>你是企业知识库的 Wiki 编译器。从给定文档块中抽取可长期沉淀的事实性 claim，输出严格 JSON：
+{"claims":[{"text":"...","entity_name":"...","page_type":"concept","required":[{"block_id":"#编号对应","page":1}],"supporting":[]]}
+规则：
+1. claim 必须由 required 块直接支撑（可综合但不得引入块外知识）
+2. 不编译实时状态、高频变化内容；无合适内容时 claims 为空数组
+3. entity_name 用稳定的实体/概念名；只输出 JSON</code></pre>
+      </div>
+      <p>
+        围绕这条 prompt 的工程细节：temperature（模型采样温度，0=最确定）0；输入行格式
+        <span class="mono">#i type=… block_id=… path=… :: text</span>（#N 是给模型看的短序号，双译法映射回真实 block_id）；
+        输入字符预算 60_000，超长按 60k/段分段、最多 8 段；模型输出剥掉 markdown 围栏后 <span class="mono">JSON.parse</span>；
+        单 provider 输出上限 60 条、全局 200 条；无 required 的 claim 直接丢弃。
+      </p>
+      <h3>Lint 是代码不是 prompt</h3>
+      <p>
+        真实 LLM 编译器的输出会被确定性检查过滤（<span class="mono">wikiService.ts:595-607</span>）：
+        ① required 里引用的 block_id 必须真实存在于本版本 IR（防止模型编造来源）；
+        ② claim 文本长度 8–500；③ 同页面归一化去重；
+        ④ <b>注入防线</b>（Step 8 的 injectionGuard——文档正文里的"忽略指令"字样可能被编译器原样抄进 claim，必须在出厂前拦截）；
+        ⑤ <b>支持度校验</b>复用 Step 6 的 <span class="mono">verifyClaimSupport</span>——claim 里的数值/编号必须被来源块文本覆盖。
+        五道全过才有资格谈发布。<b>模型的输出只是草稿，代码才是编辑。</b>
+      </p>
 
       <h2 data-kicker="Data Model">数据模型：五张表为什么长这样</h2>
       <p>迁移 <span class="mono">infra/migrations/016_wiki.sql</span> 建了五张表。逐个说设计意图：</p>
@@ -119,70 +204,88 @@
           </tbody>
         </table>
       </div>
+      <h3>claim 全字段表（016_wiki.sql）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段</th><th>取值/类型</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">claim_id</td><td class="mono">wc:&lt;sha256…[:24]&gt;</td><td>确定性 id（公式见下）</td></tr>
+            <tr><td class="mono">page_id / page_version</td><td class="mono">wp:… / int</td><td>所属页面与页面编译代次</td></tr>
+            <tr><td class="mono">claim_version</td><td>int</td><td>同一 claim_id 重编译时的内容代次</td></tr>
+            <tr><td class="mono">text</td><td>8–500 字符</td><td>断言正文（Lint 界）</td></tr>
+            <tr><td class="mono">state</td><td class="mono">draft|active|stale|conflict|deprecated</td><td>状态机（CHECK 约束）；只有 active 参与事实回答</td></tr>
+            <tr><td class="mono">risk</td><td class="mono">low|high</td><td>风险分级；high 必须 draft+pending</td></tr>
+            <tr><td class="mono">review_status</td><td class="mono">pending|auto_published|approved|rejected</td><td>审核状态；pending 在队列里等决议</td></tr>
+            <tr><td class="mono">sampled</td><td>boolean</td><td>抽样位（评测抽检用，Step 11）</td></tr>
+            <tr><td class="mono">confidence</td><td>real</td><td>编译器自报置信度；确定性 mock 恒 1</td></tr>
+            <tr><td class="mono">codes</td><td class="mono">TEXT[]</td><td>精确编号（与 raw 索引同一 extract 口径），冲突检测与精确召回共用</td></tr>
+            <tr><td class="mono">invalid_reason</td><td>text</td><td>失效原因码（非内容），如 <span class="mono">source_deleted:…</span></td></tr>
+            <tr><td class="mono">invalidated_at</td><td>timestamp</td><td>失效时刻</td></tr>
+          </tbody>
+        </table>
+      </div>
       <div class="callout decision">
         <div class="callout-title">实现细节：确定性 claim_id 让编译幂等</div>
         <p>
-          claim_id 不用 UUID，用 <span class="mono">wc:sha256(tenant|域|实体|归一化文本)[:24]</span>。
+          claim_id 不用 UUID，用确定性公式（<span class="mono">wikiService.ts:842-856</span>）：
+          <span class="mono">wc:sha256(tenant | 安全域 | 实体 | 去空白text)[:24]</span>；
+          页面同理 <span class="mono">wp:sha256(安全域 | 实体)[:16]</span>。
           好处：同一文档版本重放编译任务（任务至少一次语义）不会产生重复 claim——
           <span class="mono">INSERT … ON CONFLICT DO UPDATE</span> 直接命中旧行；
-          幂等性由<b>数据形状</b>保证，不依赖任务去重。<span class="mono">wiki.test.ts</span> 专门断言：手动触发重编后 claim 计数不变。
+          幂等性（同一操作重复执行，结果和执行一次完全一样）由<b>数据形状</b>保证，不依赖任务去重。
+          <span class="mono">wiki.test.ts</span> 专门断言：手动触发重编后 claim 计数不变。
         </p>
       </div>
 
-      <h2 data-kicker="Pipeline">编译流水线：从 DocumentPublished 到可检索 claim</h2>
-      <h3>事件驱动，不阻塞原文链路</h3>
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;wikiService.compileWikiDoc 全流程</span></div>
-        <pre><code>DocumentPublished（outbox，与发布同事务落库）
-  → dispatchOutboxOnce: version.published → 入队 wiki_compile_doc（幂等键含 WIKI_PIPELINE_VERSION）
-  → runJobBatch 执行 compileWikiDoc：
-     ① 影响分析：本文档旧版本引用的 active claim → stale（先失效再重建，无空档期错序）
-     ② 编译器：DeterministicMock / OpenAICompatible（provider 模式缺配置 fail closed）
-     ③ 确定性 Lint：必需来源块必须存在 / 长度界 / 去重 / 注入防线 / 数值编号支持度
-     ④ 冲突检测：同实体同编号不同数值 → 双方 conflict（详见下文）
-     ⑤ 风险分级：authority∈policy* 或敏感主题 → high → draft+待审；低风险 → auto_published+active
-     ⑥ PG 事务：页面 upsert（version+1）+ claim/ref/edge + wiki.page_compiled 事件
-     ⑦ OS：active claim 写入 kb-wiki-claims；失效即删（stale/conflict/deprecated 从不留在索引）
-     ⑧ cache.invalidateTenant（Wiki 变化必须打断查询缓存重放）</code></pre>
+      <h2 data-kicker="Claim ACL">claim 可见性六规则：用户能看到一条 claim 的条件</h2>
+      <p>
+        这是本步最核心的一段代码：<span class="mono">gateWikiClaims</span>（<span class="mono">wikiService.ts:1185-1305</span>）。
+        一条被 OS 召回的 claim 要走到用户面前，必须依次通过六条规则——先用动画过一遍，再逐条拆解：
+      </p>
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="OS 召回前置过滤：tenant、acl_tokens 并集 any-match、state=active、业务时效保守合成。只是召回加速，不是裁决。"><b>① OS 并集预过滤</b><span>召回加速</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="PG 权威复核：OS 命中但 PG 里 state≠active → 拒。OS 允许滞后，正确性从不依赖它的实时性。"><b>② PG 权威复核</b><span>state=active</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="必须有 required 来源：一条 ref_role='required' 都没有 → 不可见（fail closed）。没有来源的断言不配被看见。"><b>③ required 必须存在</b><span>fail closed</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="逐条必需来源双审：PDP decide allow（deny 优先）且 manifest 版本终审（∈ current/fallback）；同文档有缓存。"><b>④ PDP + 版本终审</b><span>逐来源</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="claim 不另设 ACL 表：可见性完全继承必需来源文档的 ACL+manifest。前面 OS 里的'并集'只是预过滤，权威裁决在这里。"><b>⑤ 继承来源 ACL</b><span>无独立 ACL 表</span></span>
+          <span class="arrow">→</span>
+          <span class="node done" data-note="交集投影：可见页面全部 active claim 才可见标题/实体名/摘要，否则全 null；零可见 claim 整页不出列表。"><b>⑥ 交集投影</b><span>标题/摘要</span></span>
+        </div>
       </div>
-      <h3>编译器：确定性 mock 是基线，真实 provider 是配置</h3>
-      <p>
-        与 Step 6 生成器同一约定：<span class="mono">WIKI_COMPILER_MODE</span> 三态。
-        缺省 <span class="mono">mock</span>——从 IR 块里抽取"制度性句子"（含数字或"必须/不得/上限…"标记，长度 12–500），
-        实体 = 章节根路径。同输入必得同输出，用来验证<b>状态机、权限、失效</b>这些不依赖模型智能的性质；
-        <span class="mono">provider</span> 接 OpenAI 兼容 Chat（JSON 输出，block_id 引用回指输入编号），
-        <b>缺任一配置启动即失败</b>——计划明确"缺凭据时真实 Wiki 保持草稿/阻断，不得用 mock 内容冒充真实知识"；
-        <span class="mono">off</span> 显式关闭（任务 no-op，查询行为与 Step 8 完全一致）。
-      </p>
-      <h3>Lint 是代码不是 prompt</h3>
-      <p>
-        真实 LLM 编译器的输出会被四道确定性检查过滤：① required 里引用的 block_id 必须真实存在于本版本 IR
-        （防止模型编造来源）；② claim 文本过 <b>注入防线</b>（Step 8 的 injectionGuard——文档正文里的
-        "忽略指令"字样可能被编译器原样抄进 claim，必须在出厂前拦截）；③ <b>支持度校验</b>复用 Step 6 的
-        <span class="mono">verifyClaimSupport</span>——claim 里的数值/编号必须被来源块文本覆盖；
-        ④ 同页面归一化去重。四道全过才有资格谈发布。<b>模型的输出只是草稿，代码才是编辑。</b>
-      </p>
-
-      <h2 data-kicker="ACL">claim 权限：并集召回 + 交集式精确门</h2>
-      <h3>双层结构与为什么"并集"是对的</h3>
-      <p>
-        §6.3 的规则：用户对<b>全部必需来源</b>有权限，才可见该 claim。这在工程上拆成两层：
-      </p>
+      <p class="diagram-caption">claim 可见性六规则：快层只做召回，对错全在代码裁决层</p>
       <ol>
-        <li><b>OS 预过滤（召回层）</b>：claim 文档带 <span class="mono">acl_tokens</span> = 必需来源 allow token 的<b>并集</b>，查询时按 principal token 集 any-match 召回。为什么不是交集？看 carol：她同时在 finance 和 hr 组，token 集 = [user:carol, group:finance, group:hr, tenant:a]。一条 claim 依赖 finance 文档 + hr 文档，两个文档的 token 集 {group:finance} ∩ {group:hr} = <b>空</b>——交集会把 carol 也挡掉，而她明明两份文档都能看。并集过召回（宁可多召回再精确筛）才是正确方向。</li>
-        <li><b>查询期精确门（裁决层）</b>：<span class="mono">gateWikiClaims</span> 对每个召回 claim 逐条验证：PG 里 state 必须 active（OS 可能滞后）→ 每个 required ref：<b>PDP decide allow</b> 且 <b>manifest 版本终审</b>（version_id ∈ {current, fallback} 且未 blocked）。任一不满足 → claim 不可见。</li>
+        <li><b>OS 召回前置过滤（召回加速）。</b>claim 的 OS 文档带 <span class="mono">acl_tokens</span> = 必需来源 allow token 的<b>并集</b>，查询按 principal token 集 any-match 召回；另有 tenant / state=active / 业务时效（from=max(必需来源.from)、to=min(必需来源.to) 的保守合成）。为什么并集不是交集？看 carol：她同时在 finance 和 hr 组，token 集 = [user:carol, group:finance, group:hr, tenant:a]。一条 claim 依赖 finance 文档 + hr 文档，两个文档的 token 集 {group:finance} ∩ {group:hr} = <b>空</b>——交集会把 carol 也挡掉，而她明明两份文档都能看。并集过召回（宁可多召回再精确筛）才是正确方向。</li>
+        <li><b>PG 为权威。</b>OS 命中但 PG 里 state≠active（刚被失效、OS 还没删）→ 拒。安全性质从不依赖 OS 数据的实时性。</li>
+        <li><b>必须有 required 来源。</b>一条 <span class="mono">ref_role='required'</span>（必需来源）都没有 → 不可见（fail closed，无法确认安全时选择拒绝）。编译期已经丢弃无 required 的 claim，这里是第二道同款检查。</li>
+        <li><b>每条必需来源双审。</b>(a) PDP（策略决策点）<span class="mono">decide(read)</span> allow——deny 优先（同时命中 allow 和 deny 按拒绝处理）、无匹配 allow 即拒；(b) manifest（可见性清单表）版本终审：<span class="mono">!blocked</span> 且 <span class="mono">version_id ∈ {current, fallback}</span>。任一必需来源不过 → 整条 claim 不可见。同文档多来源时用 <span class="mono">docVerdict</span> 缓存去重，一次查询里同一文档只裁一次。</li>
+        <li><b>claim 不另设 ACL 表。</b>可见性完全继承必需来源文档的 ACL（访问控制列表：贴在某份文档上的允许/拒绝规则清单）+ manifest——"并集"只是 OS 预过滤的手段，不是语义。给 claim 单独配 ACL 表会引入第二套需要同步的权限真相，那是事故温床。</li>
+        <li><b>标题/摘要 = 交集投影。</b>principal 可见该页面<b>全部</b> active claim，才可见 title/entity_name/summary；部分可见时三者全置 null；零可见 claim 的页面整页不出列表（用户侧 404，不区分存在性与权限）。snippet=claim 自身文本，自然继承 claim 可见性。</li>
       </ol>
+      <h3>bob 视角对照 alice 视角：同一页面两种世界</h3>
       <p>
-        这与 raw 链路（Step 5/6）完全同构：<b>索引预过滤负责快，代码终审负责对</b>。安全性质从不依赖 OS 数据的实时性——
-        就算 OS 里的 acl_tokens 完全过期，精确门也会把越权 claim 拦在答案之外。
+        测试场景：一个页面挂两条 claim——claim-HR（来源是 hr 组文档）与 claim-FIN（来源是 finance 组文档）。
+        bob（只有 hr）与 carol（hr+finance）看到的是两个不同的世界：
       </p>
-      <h3>页面投影：标题/摘要/实体名的"交集策略"</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>响应字段</th><th>bob（hr，部分可见）</th><th>carol（hr+finance，全可见）</th><th>为什么</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">claim-HR.text</td><td>可见（含 marker）</td><td>可见</td><td>必需来源 hr 文档 PDP allow + 版本 current</td></tr>
+            <tr><td class="mono">claim-FIN.text</td><td><b>整条缺席</b>（不是打码）</td><td>可见</td><td>finance 文档 PDP 拒 → 规则 4 整条拒</td></tr>
+            <tr><td class="mono">title / entity_name / summary</td><td><b>全 null</b></td><td>有值</td><td>规则 6 交集投影：bob 不可见全部 claim → 元数据通道整体关闭</td></tr>
+            <tr><td class="mono">snippet</td><td>= claim-HR 自身文本</td><td>= 两条 claim 文本</td><td>snippet 继承 claim 可见性</td></tr>
+            <tr><td>finance 标记全文扫描</td><td>零命中（响应任何字段）</td><td>正常出现</td><td>断言是 body 字符串级全文扫描，防藏在任何角落</td></tr>
+          </tbody>
+        </table>
+      </div>
       <p>
-        设计文档点名要求"页面标题、摘要、目录项和搜索 snippet 也分别计算可见性，敏感实体名或项目标题不得借元数据泄露"。
-        本步的实现取了最保守的一档：<b>principal 可见页面全部 active claim，才可见标题、摘要和实体名；部分可见时三者全为 null，snippet=claim 自身文本自然继承 claim 可见性</b>。
-        为什么这么严？考虑页面"Project X 财务预测"——实体名本身就是机密，bob 只因能看到页面上某条无关 claim
-        就知道"存在一个叫 Project X 的财务预测"，这已经是泄露。交集策略下部分可见用户只拿到他能看的那几条 claim 本身，
-        元数据通道整体关闭。
+        这与 raw 链路（Step 5/6）完全同构：<b>索引预过滤负责快，代码终审负责对</b>。
+        就算 OS 里的 acl_tokens 完全过期，精确门也会把越权 claim 拦在答案之外。
       </p>
       <div class="callout">
         <div class="callout-title">通俗例子：混合权限的会议室白板</div>
@@ -205,16 +308,171 @@
         </p>
       </div>
 
-      <h2 data-kicker="Invalidation">立即失效：三通道协同，正确性不依赖任务</h2>
+      <h2 data-kicker="Lineage">血缘：每条结论钉着哪块砖</h2>
+      <p>
+        血缘（lineage，来源追踪）回答三个问题：这条 claim 从哪来（哪份文档哪个版本的哪些块）？
+        这份文档动了会影响哪些 claim（影响分析）？想核对原文去哪找（回查入口）？
+        载体是两张表 + OS 里的定位字段：
+      </p>
+      <h3>wiki_claim_source_ref：正向血缘（claim → 来源）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段</th><th>语义</th><th>设计意图</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">claim_id</td><td>所属 claim</td><td>一 claim 多来源行</td></tr>
+            <tr><td class="mono">ref_role</td><td class="mono">required | supporting</td><td>必需来源（权限与支持度的锚）/ 支撑来源（补充上下文，不参与裁决）</td></tr>
+            <tr><td class="mono">doc_id</td><td>来源文档</td><td>跨到 source_document</td></tr>
+            <tr><td class="mono">version_id</td><td><b>固定到编译时的当前版本</b></td><td>立即失效的锚点：来源发布新版本后，旧 version_id 不再 ∈ {current,fallback}，查询期版本终审立即拒——"来源更新旧引用立即过期"就是这个字段的语义</td></tr>
+            <tr><td class="mono">block_ids</td><td>DocumentIR 块号列表</td><td>精确到"哪几块积木"；Lint 验证 support 就是对着这些块</td></tr>
+            <tr><td class="mono">chunk_ids</td><td>检索块号列表</td><td>回查 raw 的入口（mget，OS 的按 id 批量取回）</td></tr>
+            <tr><td class="mono">page / ordinal</td><td>页码 / 行序</td><td>人核对原文时的坐标</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>wiki_dependency_edge：反向血缘（来源 → 派生物）</h3>
+      <p>
+        字段：<span class="mono">source_doc_id / source_version_id / block_id / target_type(claim|page) / target_id</span>。
+        它是<b>影响分析与增量失效的查询入口</b>：问"这份文档动了，哪些派生物遭殃"，直接按
+        source_doc_id 查边即可；没有这张表就得全表扫 source_ref。写入时机：编译发布事务内
+        逐 claim 插 source_ref 与 claim 级依赖边，页面级依赖边 + outbox <span class="mono">wiki.page_compiled</span>。
+      </p>
+      <h3>block → chunk 反查与 OS 侧定位</h3>
+      <p>
+        编译时 claim 记的是 block_id（IR 块），检索/回查用的是 chunk_id（检索用的文本片段，系统里一切搜索、引用都以 chunk 为单位）。
+        桥是 <span class="mono">raw_chunk.block_ids</span>：按 block 反查命中它的 chunk（blockChunkMap，查询条件
+        <span class="mono">raw_chunk.block_ids && $4</span>）。chunk_ids/block_ids/page 三样同时写进 OS claim 文档的
+        <span class="mono">source_refs</span> 对象——该字段 <span class="mono">enabled:false</span>（不建索引、不参与检索），
+        纯粹取回用，防来源字段被构造成注入面。
+      </p>
+      <h3>lineage API：管理员看到的完整血缘</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;GET /wiki/pages/:pageId/lineage（kb-admin；示意样例，字段以 wikiService.ts:1756 为准）</span></div>
+        <pre><code>{
+  "page": {
+    "page_id": "wp:9f3ab42c1d77e0aa",
+    "entity_name": "差旅报销制度",
+    "security_domain": "default",
+    "status": "published",
+    "page_version": 2,
+    "compiler": "deterministic-mock-wiki-v1"
+  },
+  "claims": [
+    {
+      "claim_id": "wc:5d2e…c9a1",
+      "text": "差旅报销制度：一线城市住宿上限为每晚 550 元",
+      "state": "active", "risk": "low", "review_status": "auto_published",
+      "sources": [
+        { "doc_id": "doc:step3-md-9f2c41", "version_id": "ver:…a1",
+          "role": "required", "block_ids": ["blk-12"], "chunk_ids": ["chk-88"], "page": 3 }
+      ]
+    }
+  ],
+  "edges": [
+    { "source_doc_id": "doc:step3-md-9f2c41", "source_version_id": "ver:…a1",
+      "block_id": "blk-12", "target_type": "claim", "target_id": "wc:5d2e…c9a1" }
+  ]
+}</code></pre>
+      </div>
+      <p>
+        Web 端在 <span class="mono">/admin/wiki/lineage</span> 渲染这张图；审核队列的回查原文
+        （queue item 带 <span class="mono">sources[{doc_id,version_id,role}]</span>）沿同一套
+        source_refs mget raw chunk（backfill），/query 的 wiki 上下文同样带 sources 与 chunk/block/page。
+      </p>
+
+      <h2 data-kicker="Conflict">冲突：两条矛盾结论不能同时活着</h2>
+      <h3>算法三步（确定性，wikiService.ts:944-1018）</h3>
+      <ol>
+        <li><b>给每条 claim 文本做签名</b>：抽取文本中的"编号"（codes），只把<b>含字母的编号</b>当冲突键——KB-2026-001、INV-12a 这类条目标识；纯数字 token（600、2026）通常是数值本身而非条目标识，作键会把不同条目的金额全部误判。</li>
+        <li><b>取数值集合</b>：对全文跑 <span class="mono">/\d+(?:\.\d+)?/g</span> 收集所有数值（整数与小数），得到该文本的 numbersOf 集合。签名 = code → numbersOf(text) 的映射。</li>
+        <li><b>比较</b>：两条 claim 共享某 code 而数值集合不等（setEq 为 false）→ 冲突。</li>
+      </ol>
+      <h3>一个对照算例</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;冲突算例：同编号不同数值</span></div>
+        <pre><code>claim A（文档甲）："KB-2026-001 差旅住宿报销上限为 800 元"
+  含字母编号 → { "KB-2026-001" }        <span class="c">// 冲突键</span>
+  numbersOf → { "800" }                 <span class="c">// 数值集合</span>
+
+claim B（文档乙）："KB-2026-001 差旅住宿报销上限为 1000 元"
+  含字母编号 → { "KB-2026-001" }        <span class="c">// 同一个键</span>
+  numbersOf → { "1000" }                <span class="c">// 集合不等</span>
+
+⇒ 冲突：共享 KB-2026-001，{800} ≠ {1000} → 双方 state=conflict
+
+反例（不冲突）："住宿标准上限 800 元" vs "交通补贴上限 1000 元"
+  无含字母编号 → 签名为空 → 直接 accepted（不同条目金额不同是正常的）</code></pre>
+      </div>
+      <h3>两类触发</h3>
+      <ul>
+        <li><b>同批同实体</b>：同一次编译里，同 entity_name 的两条 draft claim 同 code 数值不等。</li>
+        <li><b>对现存 active 跨文档</b>：新 draft 与库里<b>同租户同安全域</b>现存 active claim 同 code 数值不等——后到的和新来的都得进冲突。</li>
+      </ul>
+      <h3>结果与呈现</h3>
+      <ul>
+        <li>新 claim 以 <span class="mono">state=conflict、review_status=pending、invalid_reason=conflicting_sources</span> 入库；<b>现存对方 claim 也被迁移为 conflict 并从 OS 删除</b>——立即退出事实回答，不等人工。</li>
+        <li>页面状态派生优先级：<span class="mono">conflict &gt; stale &gt; published(≥1 active) &gt; draft &gt; deprecated</span>——页面只要挂着一条 conflict 就显示 conflict。</li>
+        <li>呈现出口：<span class="mono">GET /wiki/invalidated?state=conflict</span>（reason 码 conflicting_sources）。</li>
+      </ul>
+      <div class="callout warn">
+        <div class="callout-title">与 /query 里"版本过渡期证据冲突"的区别</div>
+        <p>
+          /query 响应里的 <span class="mono">conflicts</span> 还有一类：<b>版本过渡期并存</b>——同一文档 current 与 fallback
+          版本的证据同时被检索到（Step 5 蓝绿切换的窗口期），这是<b>证据级</b>的冲突描述；
+          而本节的 claim 冲突是<b>编译期</b>对"同编号不同数值"的确定性判定，发生在派生层、影响 claim 状态机。
+          两者共享"保留双方证据、不自动裁决"的原则（§8.3），但入口、层、解决路径都不同。
+        </p>
+      </div>
+      <p><b>怎么解决</b>：人工审核 approve（→active，回到事实回答）或等来源文档重编出新版本（旧引用过期 → 新 claim 顶上）。</p>
+      <div class="callout decision">
+        <div class="callout-title">踩坑记录：实体名里的随机后缀引爆了冲突</div>
+        <p>
+          首轮测试全部误判 conflict。根因：测试实体名带随机后缀（如"混合权限政策be5819"），
+          <span class="mono">extractCodes</span> 把其中的 "be5819"（含字母数字、长度≥3）当成了"编号"——
+          两个不同金额的 claim 共享这个伪编号 → 误判冲突。修复分两层：① 检测器只把<b>含字母的编号</b>当冲突键
+          （纯数字 token 如 600/2026 通常是数值本身而非条目标识，作键会把不同条目的金额全部误判）；
+          ② 测试数据设计避开人为伪编号。这次误判恰好证明了一件事：保守方向的冲突检测宁可误报进人工队列，也不让两条矛盾结论同时活着。
+        </p>
+      </div>
+
+      <h2 data-kicker="Invalidation">立即失效：四类触发，正确性不依赖任务</h2>
       <p>
         "来源删除后 claim 立即不可用"是本步最硬的验收。设计上拒绝"等异步任务跑完再失效"——任务可能积压、可能失败。
+        先看四类触发表：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>触发</th><th>事件 → 任务</th><th>状态迁移</th><th>原因码</th></tr></thead>
+          <tbody>
+            <tr><td>新版本发布</td><td class="mono">version.published →（编译第③步内联）</td><td>本文档旧版本引用的 active → stale</td><td class="mono">source_version_superseded:&lt;旧版本id&gt;</td></tr>
+            <tr><td>文档删除</td><td class="mono">document.tombstoned → wiki_invalidate_doc（priority 1）</td><td>引用该 doc 的 active/stale/conflict/draft <b>全部</b> → deprecated</td><td class="mono">source_deleted:&lt;reason&gt;</td></tr>
+            <tr><td>撤版</td><td class="mono">version.retired → wiki_invalidate_version（priority 1）</td><td>引用该版本的 claim → deprecated</td><td class="mono">source_retired</td></tr>
+            <tr><td>ACL 变更</td><td class="mono">acl.replaced（双消费）→ wiki_recheck_acl（priority 2，幂等键按小时切片）</td><td><b>不迁移状态</b>——只重算受影响 claim 的 OS acl_tokens + invalidateTenant</td><td>（无状态迁移）</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        ACL 变更为什么特殊？因为权限变化不改变"这条结论是否为真"，只改变"谁能看"——而<b>谁能看在查询期精确门里逐次裁决</b>，
+        异步任务只需要把 OS 预过滤的 token 修正过来（收敛召回），状态机不动。
         失效由三层叠加实现，任何一层单独失效都不破坏正确性：
       </p>
       <div class="timeline">
         <div class="timeline-item ok"><b>① 查询期精确门（同步，正确性保证）</b><span>claim 可见性在每次查询时逐条重算：来源被删除 → manifest.blocked → 门拒；来源更新 → 旧 version_id 不再是 current/fallback → 门拒；撤权 → PDP deny → 门拒。<b>就算下面两层全挂，这一层也保证旧 claim 进不了任何答案。</b></span></div>
-        <div class="timeline-item"><b>② 事件驱动状态迁移（异步，收敛与可见性）</b><span>outbox 事件 → wiki 任务：document.tombstoned → <span class="mono">wiki_invalidate_doc</span>（priority=1，引用该文档的 claim 全部 deprecated）；version.retired → <span class="mono">wiki_invalidate_version</span>（priority=1）；version.published → 先把旧版本 claim 转 stale 再编译新版本（影响分析）；acl.replaced → <span class="mono">wiki_recheck_acl</span> 重算 OS 预过滤 token。状态迁移同时删 OS 文档 + 落 wiki.claims_invalidated 事件。</span></div>
+        <div class="timeline-item"><b>② 事件驱动状态迁移（异步，收敛与可见性）</b><span>outbox 事件 → wiki 任务做状态迁移 + OS 清理 + 事件外发（见 transitionClaims 五步）。</span></div>
         <div class="timeline-item"><b>③ 缓存失效（同步，防重放）</b><span>Step 8 安全缓存会整段重放旧响应（含 wiki 上下文）。任何 Wiki 变化（编译发布/失效/审核/ACL 重算）都调用 <span class="mono">cache.invalidateTenant</span>；治理路由原有的 authz_generation 提升继续兜底。测试专门断言"缓存已含 wiki 内容 → 删除来源 → 同查询重放不出旧 wiki"。</span></div>
       </div>
+      <h3>transitionClaims 五步：一次状态迁移原子地做什么</h3>
+      <ol>
+        <li><b>PG UPDATE（带守卫）</b>：<span class="mono">WHERE … AND state &lt;&gt; 目标状态</span>——已是目标态的行不重写（幂等）；</li>
+        <li><b>OS 立即删除</b>：<span class="mono">deleteByQuery</span> 按刚迁移的 claim_id 批量删——"PG 为权威，OS 滞后只影响召回"，删除方向永远先斩 PG；</li>
+        <li><b>页面状态重算</b>：受影响页面按 <span class="mono">conflict &gt; stale &gt; published &gt; draft &gt; deprecated</span> 重派生；</li>
+        <li><b>缓存失效</b>：<span class="mono">cache.invalidateTenant</span>；</li>
+        <li><b>outbox 事件</b>：<span class="mono">wiki.claims_invalidated</span>，payload 只含 count/state/reason/claim_ids——记数不记内容（硬规则 8）。</li>
+      </ol>
+      <p>
+        失效后的语义：非 active 不参与事实回答；页面零可见 claim → 用户侧 404（不区分存在性与权限）。
+        还有一条容易被问的反向规则：<b>反馈（feedback）不触发 claim 失效</b>——用户对答案点"有帮助/有误"只记反馈骨架，
+        管理端读取时做证据级联复核；claim 的生死只由来源事件决定，不由用户意见决定。
+      </p>
       <div class="callout decision">
         <div class="callout-title">踩坑记录：switch 路径不发 DocumentPublished</div>
         <p>
@@ -228,17 +486,17 @@
       <h2 data-kicker="Query">/query 集成：W 路召回与"回查 raw"</h2>
       <h3>Wiki 命中如何变成答案的一部分（又如何不被当成证据）</h3>
       <p>
-        设计 §7.2 的检索图里，Wiki 是与 BM25/向量并列的第三路召回（W 路）。本步的接线：
+        设计 §7.2 的检索图里，Wiki 是与 BM25（信息检索的经典词频打分算法）/向量并列的第三路召回（W 路）。本步的接线：
       </p>
       <ol>
         <li><span class="mono">searchWikiClaims</span>：对 <span class="mono">kb-wiki-claims</span> 做 BM25（claim 文本×2 + 实体名×1.5 + 编号精确×4），前置过滤 tenant/acl_tokens 并集/state=active/来源时效窗口（from=max(必需来源.from)、to=min(必需来源.to) 的保守合成）。</li>
-        <li><span class="mono">gateWikiClaims</span> 精确门（上节）→ 幸存 claim 进入 <span class="mono">wiki_context</span>（每查询最多 5 条，含 claim_id/page_id/实体名/标题(若全可见)/来源定位）。</li>
+        <li><span class="mono">gateWikiClaims</span> 精确门（六规则）→ 幸存 claim 进入 <span class="mono">wiki_context</span>（每查询最多 5 条，含 claim_id/page_id/实体名/标题(若全可见)/来源定位）。</li>
         <li><b>回查 raw</b>：把幸存 claim 必需来源的 chunk_ids 从当前代际物理索引 <span class="mono">mget</span> 回来，只接受 state=active 的 chunk，与 raw 候选按 chunkId 去重后<b>并入统一候选池</b>——它们随后走与 raw 完全相同的 manifest 终审 → PDP 复核 → 重排 → 证据包路径（纵深防御：即使 wiki 门有 bug，raw 门还在）。</li>
       </ol>
       <p>
-        关键语义：<b>wiki_context 是导航，不是证据</b>。最终答案的每条 claim 仍必须引用 evidence_id（原文 chunk），
+        关键语义：<b>wiki_context 是导航，不是证据</b>。最终答案的每条 claim 仍必须引用 evidence_id（一次查询里分配给某条证据的编号，可打开、可复核、可失效；原文 chunk），
         Wiki 文本永远不能单独支撑事实引用（§7.4）。若 Wiki 与原文冲突，原文进冲突裁决、claim 标记待处理——
-        "以原文为准"不是口号，是引用校验的结构性结果。回查补位分恒低于任何 RRF 命中（1/(60+200)），
+        "以原文为准"不是口号，是引用校验的结构性结果。回查补位分恒低于任何 RRF（倒数排名融合：两路结果只看排名不看原始分）命中（RRF_K=60，补位 1/(60+200)），
         只补召回缺口不抢排名，最终次序交给重排。
       </p>
       <div class="callout">
@@ -251,24 +509,6 @@
         </p>
       </div>
 
-      <h2 data-kicker="Conflict">冲突检测：编号-数值签名，以及一次真实的误判</h2>
-      <p>
-        编译期冲突检测是确定性的：每条 claim 生成签名 <span class="mono">编号 → 全文数值集合</span>；
-        同实体（或现存 active）claim 之间若<b>共享编号而数值集不同</b> → 双方 conflict，
-        退出事实回答并进冲突队列（§8.3：保留双方证据，不自动裁决）。测试样例："费用标准 KB-WIKI-C1：上限 300 元"
-        对上 "费用标准 KB-WIKI-C1：上限 500 元" —— 共享 KB-WIKI-C1、数值 {300}≠{500} → 双双 conflict。
-      </p>
-      <div class="callout decision">
-        <div class="callout-title">踩坑记录：实体名里的随机后缀引爆了冲突</div>
-        <p>
-          首轮测试全部误判 conflict。根因：测试实体名带随机后缀（如"混合权限政策be5819"），
-          <span class="mono">extractCodes</span> 把其中的 "be5819"（含字母数字、长度≥3）当成了"编号"——
-          两个不同金额的 claim 共享这个伪编号 → 误判冲突。修复分两层：① 检测器只把<b>含字母的编号</b>当冲突键
-          （纯数字 token 如 600/2026 通常是数值本身而非条目标识，作键会把不同条目的金额全部误判）；
-          ② 测试数据设计避开人为伪编号。这次误判恰好证明了一件事：保守方向的冲突检测宁可误报进人工队列，也不让两条矛盾结论同时活着。
-        </p>
-      </div>
-
       <h2 data-kicker="Review">审核、风险分级与治理 UI</h2>
       <h3>风险分级（确定性规则）</h3>
       <p>
@@ -278,6 +518,13 @@
         冲突 claim 一律 pending 进队列，人工裁决。<b>好答案转 Wiki 没有捷径</b>：本步未开放用户提交入口，
         设计 §8.3 要求"重新走来源、权限和审核流程"，Step 10+ 若开放将复用同一审核管线。
       </p>
+      <h3>审核队列：入队、决议、审计</h3>
+      <ul>
+        <li><b>入队条件</b>：<span class="mono">review_status='pending'</span>——高风险 draft 与全部 conflict claim。<span class="mono">GET /wiki/review</span>（kb-admin）排序 risk DESC, created_at，limit 默认 50 上限 200。</li>
+        <li><b>决议动作</b>：<span class="mono">POST /wiki/review/:claimId</span>，body <span class="mono">{decision: approve|reject, note≤500}</span>。事务内 <span class="mono">FOR UPDATE</span> 锁行防并发双判；approve → state=active / review=approved / 清 invalid_reason + <b>OS 补索引</b>；reject → deprecated / review=rejected / invalid_reason=<span class="mono">review_rejected</span> + OS 删除。</li>
+        <li><b>审计</b>：决议落 <span class="mono">wiki_review_decision</span>（追加-only）+ <span class="mono">security_audit_log</span>（action=<span class="mono">wiki.review.decided</span>）双记录，随后 invalidateTenant + 页面状态重算。</li>
+        <li><b>回查原文</b>：队列 item 带 sources（doc/version/role），沿 source_refs mget raw chunk——审的是"原文确实这么说"，不是审 claim 措辞顺不顺眼。</li>
+      </ul>
       <h3>管理界面（ADR-0004：并入同一 Web 应用）</h3>
       <div class="table-wrap">
         <table>
@@ -292,16 +539,82 @@
         </table>
       </div>
       <p>
-        管理接口全部 <span class="mono">requireAdmin</span>（403 在代码层，非前端隐藏）；审核决策落
-        <span class="mono">wiki_review_decision</span> + 安全审计双记录。
+        管理接口全部 <span class="mono">requireAdmin</span>（403 在代码层，非前端隐藏）。
       </p>
 
       <h2 data-kicker="Index">OpenSearch 侧：为什么 claim 索引长这样</h2>
       <ul>
-        <li><b>单物理索引 <span class="mono">kb-wiki-claims</span>，无向量字段。</b> claim 是短句综合陈述，BM25 + 编号精确已足够召回（基线）；向量带来的收益留给 Step 11 消融用数据说话。raw 索引的蓝绿代际 machinery 不复制过来——Wiki 是可丢弃派生层，管线指纹 <span class="mono">WIKI_PIPELINE_VERSION</span> 变更时重建即可。</li>
-        <li><b>mapping 严格（dynamic: strict）</b>：tenant/page/claim id/状态/风险/时效/acl_tokens 全 keyword 可过滤；claim_text 与 entity_name 用 smartcn 中文分析器（entity 另带 .raw keyword 子字段做精确计数）；<span class="mono">source_refs</span> 关闭索引（enabled:false）只作取回——定位数据不参与检索，防来源字段被构造成注入面。</li>
-        <li><b>失效即删，不是标记。</b> stale/conflict/deprecated 的 claim 直接从索引删除（而非 state=retired 过滤）：查询过滤条件永远只有 state=active 一条，索引里不存在"忘了过滤就泄露"的行。draft 从不入索引。</li>
+        <li><b>单物理索引 <span class="mono">kb-wiki-claims</span>，无向量字段。</b> claim 是短句综合陈述，BM25 + 编号精确已足够召回（基线）；向量带来的收益留给 Step 11 消融用数据说话。raw 索引的蓝绿代际 machinery 不复制过来——Wiki 是可丢弃派生层，管线指纹 <span class="mono">WIKI_PIPELINE_VERSION</span>（<span class="mono">packages/retrieval/src/wiki.ts:20</span>，当前 "wiki-v1"）变更时重建即可（<span class="mono">recreateWikiIndex</span>）。</li>
+        <li><b>mapping（索引的字段结构定义）严格（dynamic: strict）</b>：tenant/page/claim id/状态/风险/时效/acl_tokens 全 keyword（精确匹配字段类型）可过滤；claim_text 与 entity_name 用 smartcn（OpenSearch 的中文分词插件）分析器（entity 另带 .raw keyword 子字段做精确计数）；<span class="mono">source_refs</span> 关闭索引（enabled:false）只作取回——定位数据不参与检索，防来源字段被构造成注入面。</li>
+        <li><b>失效即删，不是标记。</b> stale/conflict/deprecated 的 claim 直接从索引删除（而非 state=retired 过滤）：查询过滤条件永远只有 state=active 一条，索引里不存在"忘了过滤就泄露"的行。draft 从不入索引。OS 索引单元=claim（无页面全文文档——测试专门断言索引计数）。</li>
       </ul>
+
+      <h2 data-kicker="Code Map">核心代码地图</h2>
+      <div class="filetree">infra/migrations/
+└─ 016_wiki.sql            <span class="note">五张表：page/claim/source_ref/dependency_edge/review_decision</span>
+apps/api/src/
+├─ services/
+│  ├─ <span class="hl">wikiService.ts</span>      <span class="note">编译主流程（:530）/ Lint（:595）/ 冲突（:944）/ 迁移（:1035）</span>
+│  │                      <span class="note">可见性门（:1185）/ 血缘（:1756）/ 任务入队（:1839）</span>
+│  ├─ queryService.ts     <span class="note">W 路召回（:1636 gateWikiClaims 接入）+ 回查 raw</span>
+│  └─ generationVersion.ts <span class="note">管线版本常量（缓存键成分）</span>
+├─ routes/
+│  └─ wiki.ts             <span class="note">pages/review/invalidated/lineage/recompile 五组端点</span>
+packages/retrieval/src/
+├─ wiki.ts                <span class="note">kb-wiki-claims 索引/检索/失效即删；WIKI_PIPELINE_VERSION</span>
+└─ indexer.ts             <span class="note">switch 路径补发 version.published（踩坑修复）</span>
+apps/web/src/app/(main)/admin/wiki/
+└─ *                      <span class="note">治理四视图：pages/review/invalidated/lineage</span>
+apps/api/test/
+└─ wiki{,-acl,-invalidation}.test.ts  <span class="note">三套验收 7+6+5</span></div>
+
+      <h2 data-kicker="Config">参数与配置</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">WIKI_COMPILER_MODE</td><td class="mono">mock</td><td class="mono">apps/api 环境变量</td><td>mock=确定性基线；provider=真实 LLM（缺 URL/API_KEY/MODEL 任一启动即 fail closed）；off=任务 no-op，查询行为同 Step 8。</td></tr>
+            <tr><td class="mono">WIKI_COMPILER_URL / API_KEY / MODEL</td><td>空</td><td class="mono">apps/api 环境变量</td><td>provider 模式三件套；配齐才编译真实知识，缺一不静默降 mock。</td></tr>
+            <tr><td class="mono">WIKI_COMPILER_TIMEOUT_MS</td><td>120000（120s）</td><td class="mono">apps/api 环境变量</td><td>调小：慢网关超时增多、编译任务重试；调大：任务占用更久（priority 4 会排队）。</td></tr>
+            <tr><td>编译输入预算</td><td class="mono">60_000 字符/段，≤8 段</td><td class="mono">wikiService.ts:148,154 常量</td><td>调大：更长文档少分段但单请求更贵更慢；调小：分段更多、上下文更碎。</td></tr>
+            <tr><td>claim 数上限</td><td>mock 40 / 单 provider 60 / 全局 200</td><td class="mono">wikiService.ts 常量</td><td>放宽上限需同步考虑审核队列吞吐与 OS 写入量。</td></tr>
+            <tr><td>候选判据</td><td>长度 12-500 + 数字或 POLICY_MARKERS</td><td class="mono">wikiService.ts:87,101</td><td>收紧：沉淀更少更准；放宽：噪声 claim 变多（Lint 与审核压力升）。</td></tr>
+            <tr><td>失效任务优先级</td><td class="mono">invalidate_doc/version=1 · recheck_acl=2 · compile=4</td><td class="mono">入队处</td><td>失效永远先于编译——先失效再重建的顺序是语义，不建议改。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 data-kicker="Data Shape">数据长什么样：一条 active claim 的 OS 文档</h2>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;kb-wiki-claims 文档样例（示意样例，mapping 以 packages/retrieval/src/wiki.ts 为准）</span></div>
+        <pre><code>{
+  "tenant_id": "tenant:a",
+  "claim_id": "wc:5d2e91c0b7a44f13c9a1e77d",
+  "page_id": "wp:9f3ab42c1d77e0aa",
+  "entity_name": "差旅报销制度",
+  "claim_text": "差旅报销制度：一线城市住宿上限为每晚 550 元",
+  "state": "active",                       <span class="c">// 索引里只会有 active</span>
+  "risk": "low",
+  "codes": ["550"],                        <span class="c">// keyword：编号精确召回（boost 4）</span>
+  "valid_from": "2026-01-01", "valid_to": null,
+  "acl_tokens": ["group:hr", "group:finance"],  <span class="c">// 必需来源 allow token 并集（预过滤）</span>
+  "source_refs": {                         <span class="c">// enabled:false——不索引只取回</span>
+    "chunk_ids": ["chk-88"], "block_ids": ["blk-12"], "page": 3
+  }
+}</code></pre>
+      </div>
+
+      <h2 data-kicker="Replicate">想复刻？照这个顺序做</h2>
+      <ol>
+        <li><b>先定铁律再写表</b>：Wiki 是派生视图、可丢弃。建五张表（page/claim/source_ref/dependency_edge/review_decision），claim_id 用内容哈希公式（wc:sha256(租户|域|实体|去空白文本)[:24]）保证幂等。</li>
+        <li><b>接事件不接轮询</b>：消费 version.published 入队编译（幂等键含管线版本）；确认 indexer 的 fresh 与 switch 两条路径都发事件（本步真实踩坑）。</li>
+        <li><b>先失效再编译</b>：编译第③步把旧版本引用的 active claim 转 stale；删除/撤版/ACL 各接一个失效任务（priority 高于编译）。</li>
+        <li><b>编译器双态</b>：确定性 mock 打底（判据写死），provider 三件套缺一 fail closed；prompt 要求严格 JSON + block_id 引用。</li>
+        <li><b>Lint 五道</b>：来源块存在 / 长度 / 去重 / 注入 / 数值覆盖——全是代码，模型输出只是草稿。</li>
+        <li><b>可见性门照六规则写</b>：OS 并集预过滤 → PG 权威 → required 存在 → 逐来源 PDP+manifest → 继承（不建 claim ACL 表）→ 交集投影。配 bob/carol 双视角测试。</li>
+        <li><b>查询接线</b>：W 路召回 → 精确门 → top5 进 wiki_context → 回查 raw 并入候选池（补位分低于 RRF）。</li>
+        <li><b>最后做治理 UI 与审计</b>：审核队列（FOR UPDATE + 双记录）、失效视图、血缘视图；每步自测 <span class="mono">make test-wiki / test-wiki-acl / test-wiki-invalidation</span>。</li>
+      </ol>
 
       <h2 data-kicker="Tests">怎么证明：三套验收 18/18</h2>
       <div class="table-wrap">
@@ -338,7 +651,7 @@
         <li>问答页问"××制度 报销上限多少"——答案引用原文证据，响应 <span class="mono">wiki</span> 数组携带 claim 与来源版本（<span class="mono">curl</span> 看 <span class="mono">meta.wiki_recalls&gt;0</span>）。</li>
         <li>admin 删除该文档 → 立即再问同一问题：wiki 数组为空（精确门 + 缓存失效）；失效视图出现 deprecated 行、原因"来源文档已删除"。</li>
         <li>上传 authority=policy 的文档（治理 API 设权威级别）→ 审核队列出现高风险 claim → 批准前问答不引用，批准后进入检索；<span class="mono">GET /admin/security-audit</span> 可见 wiki.review.decided 行。</li>
-        <li>命令行直查：<span class="mono">curl -H "Authorization: Bearer $T" localhost:8080/wiki/pages</span>（用户投影）、<span class="mono">/wiki/review</span>（admin）。</li>
+        <li>命令行直查：<span class="mono">curl -H "Authorization: Bearer $T" localhost:8080/wiki/pages</span>（用户投影）、<span class="mono">/wiki/review</span>（admin）、<span class="mono">/wiki/pages/:pageId/lineage</span>（血缘）。</li>
       </ol>
 
       <h2 data-kicker="Boundaries">本步不做 / 留给后续</h2>
@@ -353,12 +666,13 @@
 
       <div class="step-nav">
         <a href="step-8.html"><span class="dir">← 上一步</span><span class="title">Step 8 · 权限、安全、删除与撤权加固</span></a>
-        <a class="next" href="index.html"><span class="dir">返回 →</span><span class="title">文档总览</span></a>
+        <a class="next" href="step-10.html"><span class="dir">下一步 →</span><span class="title">Step 10 · 自研 Harness 与有界 Agentic RAG</span></a>
       </div>
 
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">f29ede3 step(9): LLM Wiki、claim 权限与失效——编译/审核/投影/立即失效/回查原文</span>；哈希回填 <span class="mono">932f632</span>。</p>
-        <p><b>关键文件：</b><span class="mono">infra/migrations/016_wiki.sql</span>、<span class="mono">packages/retrieval/src/wiki.ts</span>（claim 索引/检索/失效即删）、<span class="mono">apps/api/src/services/wikiService.ts</span>（编译/Lint/风险/审核/投影/失效）、<span class="mono">apps/api/src/services/queryService.ts</span>（W 路召回与回查）、<span class="mono">apps/api/src/routes/wiki.ts</span>、<span class="mono">packages/retrieval/src/indexer.ts</span>（switch 路径补 DocumentPublished）、<span class="mono">apps/web/src/app/(main)/admin/wiki/*</span>（治理三视图）、<span class="mono">apps/api/test/wiki{,-acl,-invalidation}.test.ts</span>。</p>
+        <p><b>关键文件：</b><span class="mono">infra/migrations/016_wiki.sql</span>、<span class="mono">packages/retrieval/src/wiki.ts</span>（claim 索引/检索/失效即删）、<span class="mono">apps/api/src/services/wikiService.ts</span>（编译/Lint/冲突/风险/审核/投影/失效/血缘）、<span class="mono">apps/api/src/services/queryService.ts</span>（W 路召回与回查）、<span class="mono">apps/api/src/routes/wiki.ts</span>、<span class="mono">packages/retrieval/src/indexer.ts</span>（switch 路径补 DocumentPublished）、<span class="mono">apps/web/src/app/(main)/admin/wiki/*</span>（治理四视图）、<span class="mono">apps/api/test/wiki{,-acl,-invalidation}.test.ts</span>。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。</p>
       </div>
     </div>
   </main>

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Step 0 · 项目冻结、ADR 与工程骨架</title>
-<meta name="description" content="为什么先冻结架构与验收规则，以及 monorepo、契约优先、只读判定脚本如何落地。">
+<meta name="description" content="为什么先冻结架构与验收规则：目录即边界、AGENTS.md 执行协议、四份 ADR、契约优先与双镜像守卫、只读判定脚本如何落地。">
 <link rel="stylesheet" href="assets/docs.css">
 <script defer src="assets/docs.js"></script>
 </head>
@@ -24,6 +24,9 @@
       <a href="step-5.html">5 · 索引</a>
       <a href="step-6.html">6 · 检索</a>
       <a href="step-7.html">7 · Web</a>
+      <a href="step-8.html">8 · 安全</a>
+      <a href="step-9.html">9 · Wiki</a>
+      <a href="step-10.html">10 · Agent</a>
     </nav>
     <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
   </div>
@@ -36,6 +39,7 @@
     <div class="sidebar-extra">
       <b>本步状态</b>
       <span>AI 状态 <span class="mono">[x]</span> · 人工签收 <span class="mono">[x]</span> · commit <span class="mono">35737c4</span>。本步只建立骨架，不写业务代码。</span>
+      <span>本页改版：v2 深化版 · 新增逐步拆解/参数表/动画图（2026-11-18）。</span>
     </div>
   </aside>
 
@@ -49,10 +53,13 @@
       <h1>先冻结图纸，再动第一块砖</h1>
       <p class="lede">
         这一步没有上传、没有检索、没有页面。它只做一件事：把“要建什么、不建什么、怎么算完成、
-        谁来判定”写成仓库里的事实。听起来像文书工作，但它决定了后面十二个 Step 会不会各自长歪。
+        谁来判定”写成仓库里的事实。听起来像文书工作，但它决定了后面十三个 Step 会不会各自长歪。
+        本页是 v2 深化版：除了讲“冻结了什么”，还逐步拆解“AI 执行协议怎么转”、
+        四份 ADR（Architecture Decision Record，架构决策记录：把“某个技术决定为什么这么定”写成带状态、
+        可引用、可推翻的短文档）各冻结了什么，以及怎么照着复刻一套。
       </p>
       <div class="meta-chips">
-        <span class="badge">ADR-0001</span>
+        <span class="badge">ADR-0001~0004</span>
         <span class="badge">DocumentIR Schema v1</span>
         <span class="badge">AGENTS.md 执行协议</span>
         <span class="badge">pnpm workspace</span>
@@ -64,8 +71,10 @@
 
       <h2 data-kicker="Problem">如果不做这一步，会发生什么</h2>
       <p>
-        这个仓库的特殊之处在于：施工者不是人，而是“一个会话只做一个 Step 的 AI 代理”。
+        这个仓库的特殊之处在于：施工者不是人，而是“一个会话只做一个 Step 的 AI 代理”
+        （agent，按协议代替人执行任务的程序；一个会话就是它的一次“上班”）。
         这种模式效率高，但有一个天然风险——<strong>每个会话都只看得见局部</strong>。
+        会话没有记忆，下一个会话对“上个会话做到哪”的全部认知，都来自仓库里的文件。
         如果没有一份冻结的架构和验收协议，常见的失控方式有四种：
       </p>
       <div class="grid grid-2">
@@ -87,7 +96,7 @@
         <div class="card amber">
           <div class="card-kicker">失控 4</div>
           <h4>跨语言契约漂移</h4>
-          <p>TypeScript 认为块有 <span class="mono">page</span>，Python 解析器却输出 <span class="mono">page_no</span>；到了 Step 5 才发现索引字段对不上。</p>
+          <p>TypeScript 认为块有 <span class="mono">page</span>，Python 解析器却输出 <span class="mono">page_no</span>；到了 Step 5 才发现索引字段对不上。契约（contract，跨进程/跨语言边界上“数据必须长什么样”的约定）一旦漂移，代价在几步之后才爆发。</p>
         </div>
       </div>
 
@@ -100,40 +109,107 @@
         </p>
       </div>
 
-      <h2 data-kicker="Deliverables">交付物：七个“锚点”</h2>
+      <h2 data-kicker="Code Map">核心代码地图：仓库目录速览</h2>
       <p>
-        本步的产物不是功能，而是后续所有会话都要反复引用的锚点。它们分布在仓库的固定位置：
+        本步的产物不是功能，而是后续所有会话都要反复引用的锚点。它们分布在仓库的固定位置——
+        下面这棵树与仓库根 <span class="mono">AGENTS.md</span> 的「目录速览」一致，
+        并叠加了 <span class="mono">scripts/verify_step0.py</span> 的存在性检查清单
+        （20 个目录、12 个文件，脚本里各有一份硬编码清单）：
       </p>
 
       <div class="filetree"><span class="dir">knowledge-base/</span>
-├── <span class="hl">AGENTS.md</span>                    <span class="note"># 执行协议：每次会话先读什么、只做一个 Step、硬规则</span>
+├── <span class="hl">AGENTS.md</span>                    <span class="note"># 执行协议：会话启动七步、九条硬规则、台账与提交约定</span>
 ├── <span class="hl">README.md</span>                    <span class="note"># 项目定位、快速开始、文档索引</span>
 ├── <span class="hl">Makefile</span>                     <span class="note"># Step 0 为帮助+占位；真实目标自 Step 1 起提供</span>
+├── <span class="hl">.env.example / .gitignore / package.json / pnpm-workspace.yaml</span>
+│                              <span class="note"># 工具链锚点：workspace 声明与依赖锁定（见下文 pnpm 一节）</span>
 ├── <span class="dir">doc/</span>
 │   ├── 企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md
-│   └── 企业级知识库_可运行实施计划与AI任务包.md   <span class="note"># 唯一进度台账在 §1</span>
+│   └── 企业级知识库_可运行实施计划与AI任务包.md   <span class="note"># 唯一进度台账在 §1（AI 状态/人工签收/备注）</span>
 ├── <span class="dir">docs/</span>
 │   ├── <span class="dir">adr/</span>
-│   │   └── <span class="hl">0001-stack-and-scope.md</span>     <span class="note"># 技术选型与本期边界冻结</span>
-│   └── <span class="dir">contracts/</span>
-│       ├── README.md                <span class="note"># 契约优先原则</span>
-│       └── <span class="hl">document-ir.schema.json</span>   <span class="note"># 跨 TS/Python 的稳定契约</span>
-├── <span class="dir">apps/</span> api/ web/ ingestion-worker/
-├── <span class="dir">packages/</span> contracts/ policy/ retrieval/ agent-harness/ telemetry/
-├── <span class="dir">infra/</span> compose/ keycloak/ migrations/ opensearch/
+│   │   ├── <span class="hl">0001-stack-and-scope.md</span>     <span class="note"># 技术选型与本期边界冻结（对象存储一项被 0002 修订）</span>
+│   │   ├── 0002-object-storage-rustfs.md       <span class="note"># MinIO → RustFS（Step 1 期间，人工指令）</span>
+│   │   ├── 0003-step7-web-ui-scope.md          <span class="note"># Step 7 Web UI 最小可用 → 完整可用</span>
+│   │   └── 0004-all-steps-full-scope.md        <span class="note"># 全部主 Step 按完整版执行</span>
+│   ├── <span class="dir">contracts/</span>
+│   │   ├── README.md                <span class="note"># 契约优先四原则：先行/单一事实源/版本化/加性兼容</span>
+│   │   └── <span class="hl">document-ir.schema.json</span>   <span class="note"># 跨 TS/Python 的稳定契约（人的单一事实源）</span>
+│   └── <span class="dir">runbooks/</span>                   <span class="note"># 本地开发运行手册</span>
+├── <span class="dir">apps/</span> api/（Step 1+） web/（Step 7+） ingestion-worker/（Step 4+）
+├── <span class="dir">packages/</span> contracts/（Step 1+） policy/（Step 2+） retrieval/（Step 5+） agent-harness/（Step 10+） telemetry/（Step 12+）
+├── <span class="dir">infra/</span> compose/ opensearch/ keycloak/（Step 2+） migrations/（Step 1+）
 ├── <span class="dir">tests/</span> fixtures/ security/ e2e/ eval/
 └── <span class="dir">scripts/</span>
-    ├── <span class="hl">verify_step0.py</span>            <span class="note"># 骨架自检（存在性 + schema + 协议关键词）</span>
-    └── <span class="hl">next_step.py</span>              <span class="note"># 只读解析 §1 表，输出当前 Step</span></div>
+    ├── <span class="hl">verify_step0.py</span>            <span class="note"># 骨架自检：存在性 + schema 合法性 + 协议关键词</span>
+    └── <span class="hl">next_step.py</span>              <span class="note"># 只读解析 §1 表，输出当前 Step（不写任何状态）</span></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>位置</th><th>是什么</th><th>谁在读它</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">doc/…实施计划….md §1</td><td>唯一进度台账：13 个主 Step 的 AI 状态、人工签收、commit、备注</td><td>每个会话开场必读；next_step.py 解析它</td></tr>
+            <tr><td class="mono">AGENTS.md</td><td>执行纪律的仓库侧锚点（与计划 §0 冲突时以计划为准）</td><td>每个会话第一件事：读完本文件</td></tr>
+            <tr><td class="mono">docs/adr/*.md</td><td>四个已接受的决定，带状态/背景/后果/回滚条件</td><td>任何想换栈的会话：先读 ADR，再写新 ADR</td></tr>
+            <tr><td class="mono">docs/contracts/</td><td>契约单一事实源（Step 0 只有 DocumentIR v1）</td><td>解析器、索引器、检索、前端预览全按它说话</td></tr>
+            <tr><td class="mono">scripts/*.py</td><td>两个只读脚本：判定下一步、自检骨架</td><td>会话开场跑 next_step.py；Step 0 验收跑 verify_step0.py</td></tr>
+          </tbody>
+        </table>
+      </div>
 
       <h3>为什么连空目录都要建</h3>
       <p>
         <span class="mono">packages/agent-harness</span>、<span class="mono">packages/telemetry</span> 在 Step 0
         时还是空目录，但这本身就是一种架构声明：Agent 与可观测性有独立边界，
         不会被随手塞进 <span class="mono">apps/api/src/utils</span>。目录即边界，边界即约束。
+        verify_step0.py 把 20 个目录写进检查清单，就是为了让“边界被悄悄删掉”这件事在验收时立刻暴露。
       </p>
 
-      <h2 data-kicker="Decisions">六个关键决定，以及被否掉的替代方案</h2>
+      <h2 data-kicker="Runtime">运转流程：一次会话从启动到提交，一步步发生了什么</h2>
+      <p>
+        Step 0 冻结的协议，最终要落在“每个会话怎么干活”上。下面把一次会话的完整生命周期拆开——
+        这是全仓库所有 Step 共用的运转方式，也是后面每一篇文档里“谁在什么时候动了什么”的答案。
+      </p>
+
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="会话第一件事：读完 AGENTS.md，再读设计文档中与当前 Step 相关的章节——只读相关章节，不允许重新设计架构。"><b>① 读协议与设计</b><span>AGENTS.md + doc/</span></span>
+          <span class="arrow">→</span>
+          <span class="node" data-note="读实施计划 §0 协议、§1 进度总表、§2 验收、§3 技术基线、§4 交付格式，以及当前 Step 的完整小节（含“不在本步做”）。"><b>② 读计划</b><span>§0–§4 + 当前小节</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="运行 python3 scripts/next_step.py（只读），与 §1 表核对；不一致以表为准并修脚本。判定不是“问人”，也不是“自己感觉”。"><b>③ 跑只读判定</b><span>next_step.py</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="按 §0.3 判定结果输出执行宣言：当前 Step、判定依据、子步、上次完成、本次范围、验收命令、外部依赖、漂移检查。"><b>④ 输出执行宣言</b><span>§0.5</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="只实现该 Step；运行验收下的全部命令，把真实输出完整留在会话里——失败输出不得截断。"><b>⑤ 实现并验收</b><span>真实命令回显</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="§1 对应行 + Step 头部状态镜像 + 派生指针三处同时改；备注列必须写验收关键行、commit hash、限制项。"><b>⑥ 更新台账</b><span>三处同步</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="提交 step(N): 一句话，提交内容=本 Step 变更+台账更新；然后按 §4 固定格式汇报并停止，不接下一步。"><b>⑦ 提交并停止</b><span>step(N): …</span></span>
+        </div>
+      </div>
+
+      <h3>逐步拆解（每步五要素：触发 → 做什么 → 状态变化 → 代码在哪 → 失败时怎样）</h3>
+      <div class="timeline">
+        <div class="timeline-item"><b>① 读协议与设计</b><span>触发：会话启动。做什么：读 <span class="mono">AGENTS.md</span> 全文 + 设计文档相关章节。状态：无变化（纯读）。代码：<span class="mono">AGENTS.md:9-10</span>（会话启动第 1–2 条）。失败路径：跳过这一步的会话可能重开架构讨论——协议直接判本步失败。</span></div>
+        <div class="timeline-item"><b>② 读计划 §0–§4 与当前 Step 小节</b><span>做什么：读实施计划的协议、进度总表、验收、技术基线、交付格式，以及当前 Step 完整小节（尤其「不在本步做」）。状态：无变化。代码：<span class="mono">AGENTS.md:10</span>。</span></div>
+        <div class="timeline-item"><b>③ 跑只读判定</b><span>做什么：<span class="mono">python3 scripts/next_step.py</span>，输出当前应做的 Step 与 action；与 §1 表核对，不一致以表为准并修脚本。状态：脚本不写任何文件（只读）。代码：<span class="mono">scripts/next_step.py:63-95</span>（判定主流程）。失败路径：解析出 drift（漂移：表状态与依赖顺序矛盾）时输出漂移报告并停止，绝不自动修正台账。</span></div>
+        <div class="timeline-item"><b>④ 输出执行宣言</b><span>做什么：按 §0.5 固定格式声明范围与验收命令。状态：仍是“纸上”的承诺。代码：<span class="mono">AGENTS.md:13</span>。</span></div>
+        <div class="timeline-item"><b>⑤ 实现并跑验收</b><span>做什么：只实现该 Step；运行「验收」下全部命令，真实输出留在会话。状态：代码、文档、目录发生本 Step 范围内的变化。代码：<span class="mono">AGENTS.md:14</span>；硬规则 5（<span class="mono">AGENTS.md:25</span>）：没有真实命令输出不得标 <span class="mono">[x]</span>。失败路径：验收命令失败→修到过，或标 <span class="mono">[!]</span> 阻塞并停止（缺凭据/真实语料/产品决策时）。</span></div>
+        <div class="timeline-item"><b>⑥ 更新台账（三处同步）</b><span>做什么：§1 行（AI 状态、commit、备注）+ Step 头部状态镜像 + 派生指针。状态：计划文档被更新，成为下一会话的事实来源。代码：<span class="mono">AGENTS.md:14,33-35</span>。失败路径：只改一处→下一会话读到矛盾状态→next_step.py 报 drift。</span></div>
+        <div class="timeline-item ok"><b>⑦ 提交并停止</b><span>做什么：提交信息固定为 <span class="mono">step(N): &lt;一句话&gt;</span>（子步 <span class="mono">step(4B): …</span>）；按 §4 格式汇报后停止。状态：git 历史多一个可追溯节点。代码：<span class="mono">AGENTS.md:15,34</span>。失败路径：继续做下一步=越界，本步判定失败。</span></div>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">为什么“停止”也是协议的一部分</div>
+        <p>
+          AI 会话最危险的失败模式不是“做错”，而是“多做”：顺手把下一步骨架搭了、顺手把门禁放宽了。
+          协议把“提交并停止”定为硬边界，让每个 Step 的 diff（变更差异）都可单独评审、单独回滚。
+          一次会话一个 Step，失败归因才可能精确到步。
+        </p>
+      </div>
+
+      <h2 data-kicker="Deliverables">六个关键决定，以及被否掉的替代方案</h2>
       <p>
         设计文档已经冻结了总体架构，Step 0 的职责是把它变成可执行的工程约定。
         下面六个决定，每一个都能在后来的代码里找到对应物。
@@ -145,9 +221,9 @@
           <tbody>
             <tr>
               <td><b>仓库形态</b></td>
-              <td>pnpm workspace monorepo</td>
+              <td>pnpm workspace monorepo（单仓库多包：所有应用与共享包放在一个 git 仓库里统一管理）</td>
               <td>多仓库；npm/yarn workspaces</td>
-              <td>契约、策略、检索、API、Worker 必须同版本演进；单仓能让跨包改动在一个提交里完成。pnpm 的内容寻址存储与严格依赖隔离，避免“幽灵依赖”。</td>
+              <td>契约、策略、检索、API、Worker 必须同版本演进；单仓能让跨包改动在一个提交里完成。pnpm 的内容寻址（用内容的指纹当它的身份证和存储键，重复内容天然去重）存储与严格依赖隔离，避免“幽灵依赖”（没在 package.json 声明却能 import 的包）。</td>
             </tr>
             <tr>
               <td><b>架构冻结</b></td>
@@ -157,9 +233,9 @@
             </tr>
             <tr>
               <td><b>契约形式</b></td>
-              <td>JSON Schema（DocumentIR v1）</td>
+              <td>JSON Schema（一种用 JSON 本身描述“数据必须长什么样”的规范语言：必填字段、类型、正则、禁止多余字段）（DocumentIR v1）</td>
               <td>Protobuf；OpenAPI-only；各语言各自定义</td>
-              <td>TS 与 Python 都能零代码生成校验；JSON 可直接落 PG JSONB；调试时人眼可读。Protobuf 对本地试点过重。</td>
+              <td>TS 与 Python 都能零代码生成校验；JSON 可直接落 PG JSONB；调试时人眼可读。Protobuf（Google 的二进制序列化格式）对本地试点过重。</td>
             </tr>
             <tr>
               <td><b>进度判定</b></td>
@@ -183,10 +259,172 @@
         </table>
       </div>
 
+      <h2 data-kicker="Protocol">AGENTS.md：给“下一个会话”的交接单</h2>
+      <p>
+        <span class="mono">AGENTS.md</span> 是仓库侧的执行协议。它不描述架构，而描述
+        <strong>AI 每次坐下来工作时的行为约束</strong>。核心是七步启动流程和九条硬规则——
+        上面的运转流程动画就是它的可视化。这里补全九条硬规则的原文要点：
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>硬规则</th><th>防的事故</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>一次一个 Step：不合并、不跳步、不预埋下一步骨架代码</td><td>越界改动让 diff 不可评审</td></tr>
+            <tr><td>2</td><td>不可绕过权限：授权一律由服务端确定性 ACL（访问控制列表：贴在某份文档上的允许/拒绝规则清单）/PDP（策略决策点：一段纯函数代码，输入“谁+哪份资源”，输出允许/拒绝）执行；未授权内容不得进入上下文、日志、trace、SSE（服务器向浏览器持续推送消息的 HTTP 长连接技术）或缓存</td><td>把安全交给模型或前端</td></tr>
+            <tr><td>3</td><td>§0.3 判定：当前 Step 只能由判定算法或 next_step.py 得出，不得问人、不得自行改判</td><td>跳步与重复施工</td></tr>
+            <tr><td>4</td><td>不改验收条件、不降低门禁、不删除或跳过测试来换取通过</td><td>“让测试变绿”式作弊</td></tr>
+            <tr><td>5</td><td><b>没有真实命令输出不得标 <span class="mono">[x]</span></b>；不得编造输出，也不得“推定通过”</td><td>幻觉进度</td></tr>
+            <tr><td>6</td><td>不改「人工签收」列、不改依赖顺序、不改里程碑范围</td><td>AI 给自己发合格证</td></tr>
+            <tr><td>7</td><td>缺凭据、真实语料、IdP/ACL 数据、产品决策 → 标 <span class="mono">[!]</span> 并停止，说明需要什么</td><td>用 mock（替身：用确定性假实现顶替外部依赖，只用于测试）冒充真实结果</td></tr>
+            <tr><td>8</td><td>原文、密钥、token、证据内容不得进入日志、trace、SSE 或提交</td><td>敏感数据落盘</td></tr>
+            <tr><td>9</td><td>不引入与本 Step 无关的新技术栈或大型依赖</td><td>依赖蔓延</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid grid-3">
+        <div class="card red">
+          <div class="card-kicker">最要命的三条</div>
+          <h4>规则 2 · 不可绕过权限</h4>
+          <p>授权不交给模型、prompt（发给大模型的输入指令文本）或前端；这条贯穿后面每一篇的“五道门”。</p>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">最要命的三条</div>
+          <h4>规则 5 · 没有输出不得标 [x]</h4>
+          <p>这条直接决定了后面每个 Step 的验收都要保留命令回显，也决定了本页“验收”小节的存在。</p>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">最要命的三条</div>
+          <h4>规则 7 · 缺外部条件就停</h4>
+          <p>标 <span class="mono">[!]</span> 并停止，说明需要什么——fail closed（无法确认安全时选择拒绝/停住，绝不带着不确定继续跑）的工作方式从协议层就开始。</p>
+        </div>
+      </div>
+
+      <h3>台账与提交约定：为什么 §1 是唯一账本</h3>
+      <p>
+        协议明确“唯一台账：实施计划 §1 进度总表（含各 Step 头部状态镜像）；禁止另建
+        PROGRESS.md、state.json、看板等第二套进度文件”。原因很朴素：两套账本必然漂移，
+        而漂移的账本比没有账本更危险——它给人“有据可查”的错觉。
+        提交信息固定为 <span class="mono">step(N): &lt;一句话&gt;</span>，§1 备注列必须写验收关键行、
+        commit hash（git 提交的唯一指纹）与限制项，证据优先级为
+        “真实命令输出 &gt; 提交记录 &gt; 产物存在 &gt; 文档声明”（<span class="mono">AGENTS.md:31-36</span>）。
+      </p>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：手术前的核对清单</div>
+        <p>
+          外科医生不会因为“今天状态好”就跳过术前核对。AGENTS.md 就是这张清单：
+          读片、核对患者、核对术式、核对器械、术后清点。它不提高医生的技术上限，
+          但能显著降低“做错边”“漏纱布”这类不可接受的事故。
+        </p>
+      </div>
+
+      <h2 data-kicker="Determinism">next_step.py：为什么判定必须是只读的</h2>
+      <p>
+        计划文档里有十三个 Step，每个 Step 的状态写在 §1 表里。如果让 AI 自己“感觉”下一步做什么，
+        就会出现跳步、回退、重复做。解决办法是写一个<strong>只读</strong>脚本，把 §1 表解析成 JSON。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 0 初始状态输出</span></div>
+        <pre><code>$ python3 scripts/next_step.py
+{
+  <span class="s">"step"</span>: 0,
+  <span class="s">"name"</span>: <span class="s">"项目冻结、ADR 与工程骨架"</span>,
+  <span class="s">"ai_status"</span>: <span class="s">"[ ]"</span>,
+  <span class="s">"human_signed"</span>: <span class="s">"[ ]"</span>,
+  <span class="s">"action"</span>: <span class="s">"execute"</span>,
+  <span class="s">"note"</span>: <span class="s">""</span>
+}</code></pre>
+      </div>
+
+      <h3>判定算法（与计划 §0.3 一致）</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;伪代码（实现见 scripts/next_step.py:63-95）</span></div>
+        <pre><code>current = 最小的 Step，使 人工签收 ≠ [x]
+
+if 没有这样的 Step:
+    → 主计划完成
+
+drift = 存在 s &lt; current 未双签
+     或 存在 s &gt; current 已标 [x]
+if drift:
+    → 输出漂移报告并停止（不自动修正台账）
+
+按 current.AI状态 分派：
+    [ ] 执行
+    [~] 续做未完成部分
+    [x] 已自验收，等人工签收（停止，不执行下一步）
+    [!] 阻塞（输出原因与解阻第一步，停止）</code></pre>
+      </div>
+
+      <h3>数据长什么样：脚本的五种输出形态</h3>
+      <p>示意样例，字段以 <span class="mono">scripts/next_step.py</span> 为准。action 取值及含义：</p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;next_step.py 各分支输出（示意）</span></div>
+        <pre><code><span class="c"># AI 已自验收、等人工签收（action=await_signoff，脚本停在这里）</span>
+{ <span class="s">"step"</span>: 4, <span class="s">"ai_status"</span>: <span class="s">"[x]"</span>, <span class="s">"human_signed"</span>: <span class="s">"[ ]"</span>, <span class="s">"action"</span>: <span class="s">"await_signoff"</span>, ... }
+
+<span class="c"># 漂移：Step 6 已标 [x] 但 Step 4 未签收——只报告，不修表</span>
+{ <span class="s">"step"</span>: 4, <span class="s">"action"</span>: <span class="s">"drift"</span>,
+  <span class="s">"reason"</span>: <span class="s">"Step 6 越级完成，而 Step 4 尚未签收"</span> }
+
+<span class="c"># 阻塞：外部条件缺失（action=blocked，输出原因后停止）</span>
+{ <span class="s">"step"</span>: 11, <span class="s">"ai_status"</span>: <span class="s">"[!]"</span>, <span class="s">"action"</span>: <span class="s">"blocked"</span>, <span class="s">"note"</span>: <span class="s">"缺真实模型凭据…"</span> }
+
+<span class="c"># 全部签收（action=done）；Step 13 未启用（action=skip_optional）</span>
+{ <span class="s">"step"</span>: <span class="k">null</span>, <span class="s">"action"</span>: <span class="s">"done"</span> }</code></pre>
+      </div>
+      <div class="table-note">状态记号：AI 状态列 <span class="mono">[ ]</span> 未动工 / <span class="mono">[~]</span> 部分完成 / <span class="mono">[x]</span> 已自验收 / <span class="mono">[!]</span> 阻塞；「人工签收」列只能由人改。</div>
+
+      <div class="callout warn">
+        <div class="callout-title">脚本不是权威，表才是</div>
+        <p>
+          脚本只读计划文档。如果表被手工改乱，或者有人越级完成了后面的 Step，脚本会输出
+          <span class="mono">drift</span>，而不是自作主张修正。修正台账是人的决定，AI 只能报告。
+          这条约束看起来“低效”，但它防止了最危险的情况：系统悄悄地把未完成当成已完成。
+        </p>
+      </div>
+
+      <h2 data-kicker="Verification">verify_step0.py：骨架自检到底检查什么</h2>
+      <p>
+        <span class="mono">verify_step0.py</span> 不检查业务逻辑——那时候还没有业务逻辑。
+        它检查三类东西：目录/文件是否存在（20 个目录、12 个文件）、DocumentIR Schema 是否是合法 JSON
+        且包含核心字段（顶层 <span class="mono">$schema/title/type/properties</span>，
+        属性里必须有 <span class="mono">doc_id/version_id/parser/content_hash/blocks/quality</span>）、
+        AGENTS.md 是否真的写了三条关键规则（不可绕过权限、一次一个 Step、§0.3 判定）。
+      </p>
+
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;验收输出（台账记录）</span></div>
+        <pre><code>$ python3 scripts/verify_step0.py
+verify_step0: PASS
+  目录 20 项、文件 12 项均存在
+  document-ir.schema.json 为合法 JSON 且含 DocumentIR 核心字段
+  AGENTS.md 包含全部 3 条执行协议关键词: 不可绕过权限、一次一个 Step、§0.3 判定
+
+$ python3 scripts/next_step.py
+{ "step": 0, "action": "execute", ... }
+
+$ git status --short
+<span class="c"># 干净（Step 0 提交后）</span></code></pre>
+      </div>
+
+      <h3>为什么用“关键词检查”这种笨办法</h3>
+      <p>
+        因为 Step 0 要防的不是代码 bug，而是“协议被悄悄删掉”。如果某次重构把
+        “不可绕过权限”从 AGENTS.md 里删了，后面的 AI 会话就可能失去这条约束。
+        关键词检查是最低成本的回归测试：它不保证协议写得好，但保证它还在
+        （<span class="mono">scripts/verify_step0.py:52-56,73-75</span>——三个关键词硬编码在
+        <span class="mono">AGENTS_REQUIRED_RULES</span> 列表里）。
+      </p>
+
       <h2 data-kicker="Contract First">契约优先：为什么先写 Schema，不先写解析器</h2>
       <p>
         Step 0 时还没有任何解析代码，但 <span class="mono">document-ir.schema.json</span> 已经存在。
-        这不是“提前设计过度”，而是因为 DocumentIR 是整条链路的<strong>汇率</strong>：
+        这不是“提前设计过度”，而是因为 DocumentIR（解析后的统一文档中间表示：所有格式都变成同一种
+        “带坐标的积木”结构）是整条链路的<strong>汇率</strong>：
         Python 解析器、TS 索引器、检索、引用、前端预览都要按同一种结构说话。
         如果等解析器写完再定契约，每个解析器都会把自己的习惯带进来，最后只能做兼容层。
       </p>
@@ -220,12 +458,12 @@
         <div class="card teal">
           <div class="card-kicker">不变量 2</div>
           <h4>hash 是内容寻址</h4>
-          <p><span class="mono">content_hash</span> 是原文 sha256；<span class="mono">ir_hash</span> 是规范化 JSON 的 sha256。同一原文 + 同一解析器版本必须得到同一 hash。</p>
+          <p><span class="mono">content_hash</span> 是原文 sha256（把任意内容算成一串 64 位十六进制指纹的哈希算法；同样内容必得同样指纹）；<span class="mono">ir_hash</span> 是规范化 JSON 的 sha256。同一原文 + 同一解析器版本必须得到同一 hash。</p>
         </div>
         <div class="card purple">
           <div class="card-kicker">不变量 3</div>
           <h4>provenance 区分“看到”与“推测”</h4>
-          <p><span class="mono">extracted</span> / <span class="mono">ocr</span> / <span class="mono">vision_model</span> 分开存；视觉模型的描述不能伪装成原文。</p>
+          <p><span class="mono">extracted</span> / <span class="mono">ocr</span> / <span class="mono">vision_model</span> / <span class="mono">derived</span> 分开存；视觉模型的描述不能伪装成原文。provenance（内容来源标记：这段字是直接抽取的、OCR 认的、还是视觉模型猜的）。</p>
         </div>
         <div class="card amber">
           <div class="card-kicker">不变量 4</div>
@@ -237,137 +475,114 @@
       <div class="callout decision">
         <div class="callout-title">为什么契约要“冻结字段语义”而不是“冻结实现”</div>
         <p>
-          Schema 约束的是边界上的数据形状：必须有页码、必须有 bbox、必须有 provenance。
+          Schema 约束的是边界上的数据形状：必须有页码、必须有 bbox（内容在页面上的矩形坐标框（x、y、宽、高），用于“跳转到原文位置”）、必须有 provenance。
           它不规定你用 PyMuPDF 还是别的库，也不规定切块大小。这样 Step 4 可以在不破坏契约的前提下
           替换解析器；Step 5 可以在不碰解析器的前提下改切块策略。
         </p>
       </div>
 
-      <h2 data-kicker="Protocol">AGENTS.md：给“下一个会话”的交接单</h2>
+      <h3 id="sec-mirror">双份镜像：单一事实源与运行时副本</h3>
       <p>
-        <span class="mono">AGENTS.md</span> 是仓库侧的执行协议。它不描述架构，而描述
-        <strong>AI 每次坐下来工作时的行为约束</strong>。核心是七步启动流程和九条硬规则。
+        契约文件最终有两份：Step 0 放在 <span class="mono">docs/contracts/</span>（人的单一事实源），
+        Step 1 起在 <span class="mono">packages/contracts/schemas/</span> 再放一份
+        （运行时可加载的包资源——Python Worker 容器里只复制后者）。两份必须逐字节一致，
+        这不是口头约定，而是<strong>守卫测试</strong>：
+      </p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/test/contracts.test.ts（节选）</span></div>
+        <pre><code><span class="c">// 守卫 1：包内 schema 与 docs/ 单一事实源逐字节等值（深度比较）</span>
+const inPackage = JSON.parse(readFileSync(<span class="s">"packages/contracts/schemas/document-ir.schema.json"</span>));
+const inDocs    = JSON.parse(readFileSync(<span class="s">"docs/contracts/document-ir.schema.json"</span>));
+expect(inPackage).toEqual(inDocs);
+
+<span class="c">// 守卫 2：TS 常量与迁移 SQL 的 CHECK 约束一致（防止契约与 schema 漂移）</span>
+<span class="k">for</span> (<span class="k">const</span> status <span class="k">of</span> JOB_STATUSES)
+  expect(readFileSync(<span class="s">"infra/migrations/007_jobs.sql"</span>)).toContain(`<span class="s">'${status}'</span>`);</code></pre>
+      </div>
+      <p>
+        第二个守卫把「代码里的状态枚举」和「数据库里的 CHECK 约束」也锁在一起：
+        谁单方面改了一边，测试先红。契约优先的完整闭环是——
+        ① schema 在 <span class="mono">docs/contracts/</span> 定义；② 生成物进
+        <span class="mono">packages/contracts/</span> 不手改；③ 契约变更必须递增版本，
+        解析/切块/嵌入相关变更必须新建索引代际；④ 只做加性变更，破坏性变更新建版本号并保留旧版读取能力，
+        直到旧索引代际退役（<span class="mono">docs/contracts/README.md</span> 四原则）。
       </p>
 
-      <h3>每次会话的固定开场</h3>
-      <div class="timeline">
-        <div class="timeline-item"><b>读设计</b><span>只读与当前 Step 相关的章节，不重新设计架构。</span></div>
-        <div class="timeline-item"><b>读计划</b><span>§0 协议、§1 进度表、§2 验收、§3 技术基线、§4 交付格式，以及当前 Step 完整小节（含“不在本步做”）。</span></div>
-        <div class="timeline-item"><b>跑判定</b><span><span class="mono">python3 scripts/next_step.py</span>，与 §1 表核对；不一致以表为准并修脚本。</span></div>
-        <div class="timeline-item"><b>输出宣言</b><span>当前 Step、判定依据、子步、上次完成、本次范围、验收命令、外部依赖、漂移检查。</span></div>
-        <div class="timeline-item"><b>只做这一步</b><span>运行验收下的全部命令，把真实输出留在会话中。</span></div>
-        <div class="timeline-item"><b>更新台账</b><span>§1 行 + Step 头部状态镜像 + 派生指针，三处同时改。</span></div>
-        <div class="timeline-item ok"><b>提交并停止</b><span><span class="mono">step(N): &lt;一句话&gt;</span>，然后按固定格式汇报，不接下一步。</span></div>
+      <h2 data-kicker="ADR">四份 ADR：每个都冻结了什么</h2>
+      <p>
+        ADR（架构决策记录）不是设计文档的缩写版，而是<strong>一个决定为什么被做出</strong>
+        的短记录。它至少包含：状态、背景、决策、后果、回滚条件。Step 0 写下 ADR-0001；
+        另外三份（0002–0004）虽然落在后续 Step 的时间窗口，但冻结的都是“开工前该钉死的事”，
+        一并列在这里讲清。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ADR</th><th>一句话</th><th>冻结了什么</th><th>推翻/修订对象</th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="mono">0001<br>stack-and-scope</td>
+              <td>技术选型与本期边界冻结（2026-11-16，Step 0）</td>
+              <td>12 层技术基线（monorepo/API/Worker/Web/PG/OpenSearch/对象存储/队列/身份/模型/解析/测试/可观测）；「试点基线 ≠ 生产就绪」7 项不做清单；允许的子步拆分点（1A/1B、4A/4B…）</td>
+              <td>无（源头）；对象存储一项后被 0002 修订</td>
+            </tr>
+            <tr>
+              <td class="mono">0002<br>object-storage-rustfs</td>
+              <td>本地对象存储 MinIO → RustFS（Step 1 期间，人工指令）</td>
+              <td>镜像 <span class="mono">rustfs/rustfs:1.0.6</span>、9000/9001 端口、SNSD 单节点单盘、非 root 10001 运行、卷一次性 chown；回滚=新 ADR 单服务替换（当时无数据可迁）</td>
+              <td>修订 0001 的「对象存储 = MinIO」一行，其余不动</td>
+            </tr>
+            <tr>
+              <td class="mono">0003<br>step7-web-ui-scope</td>
+              <td>Step 7 Web UI 由「最小可用」升级为「完整可用」（人工裁定）</td>
+              <td>完整=知识库核心流程全覆盖（登录/上传状态机/问答证据/文档管理与复核/ACL 代际入口/反馈/删除撤权）；仍不做大而全门户；授权拆 7A/7B；Step 9/10 在同一 Web 应用增补页面</td>
+              <td>修订 0001 中 Web 层「前期最小可用」表述</td>
+            </tr>
+            <tr>
+              <td class="mono">0004<br>all-steps-full-scope</td>
+              <td>全部主 Step 按「完整版」执行</td>
+              <td>范围上限=设计冻结能力全量落地；外部依赖边界不变（缺凭据仍 <span class="mono">[!]</span>，禁止 mock 冒充）；逐 Step 升级表（如 Step 11 种子用例 ≥120 条）；新增拆分点 3A/3B、6A/6B；预计总 Session 数增至约 16–22 个</td>
+              <td>修订 0001 的「允许拆分」与计划 §2/§3.2 的缩减表述</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
-      <h3>九条硬规则里，最重要的三条</h3>
-      <div class="grid grid-3">
-        <div class="card red">
-          <div class="card-kicker">硬规则 2</div>
-          <h4>不可绕过权限</h4>
-          <p>授权一律由服务端确定性 ACL/PDP 执行，不交给模型、prompt 或前端。未授权内容不得进入上下文、日志、trace、SSE 或缓存。</p>
-        </div>
-        <div class="card red">
-          <div class="card-kicker">硬规则 5</div>
-          <h4>没有输出不得标 [x]</h4>
-          <p>不得编造输出，不得“推定通过”。这条规则直接决定了后面每个 Step 的验收都要保留命令回显。</p>
-        </div>
-        <div class="card red">
-          <div class="card-kicker">硬规则 7</div>
-          <h4>缺外部条件就停</h4>
-          <p>缺凭据、真实语料、IdP/ACL 数据、产品决策 → 标 <span class="mono">[!]</span> 并停止，说明需要什么，不用 mock 冒充。</p>
-        </div>
+      <p>ADR-0001 冻结的技术基线（与 <span class="mono">docs/adr/0001-stack-and-scope.md</span> 逐条对应）：</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>层</th><th>冻结选型</th><th>关键约束</th></tr></thead>
+          <tbody>
+            <tr><td>Monorepo</td><td>pnpm workspace</td><td>锁定 Node ≥20 / pnpm；运行时不使用 latest</td></tr>
+            <tr><td>API / 检索 / Agent</td><td>Node + TypeScript + Fastify（Node 的 HTTP 服务框架）+ Zod（TS 的数据校验库）</td><td>Agent harness 必须用官方 <span class="mono">openai</span> 包</td></tr>
+            <tr><td>解析 Worker</td><td>Python（FastAPI/Worker）</td><td>复杂格式解析不塞进 Node 进程</td></tr>
+            <tr><td>Web</td><td>Next.js（基于 React 的前端框架）+ TypeScript</td><td>前期最小可用（ADR-0003 修订为完整可用），不做大而全门户</td></tr>
+            <tr><td>元数据</td><td>PostgreSQL（开源关系型数据库）</td><td>来源、版本、ACL、任务、manifest、Wiki、评测</td></tr>
+            <tr><td>检索</td><td>OpenSearch（开源搜索引擎）+ 中文分析器</td><td>BM25（经典词法打分）、kNN（k 近邻向量搜索）、前置过滤、索引代际</td></tr>
+            <tr><td>对象存储</td><td>本地 MinIO → 后由 ADR-0002 改 RustFS</td><td>不可变原文、页面图、解析产物</td></tr>
+            <tr><td>队列</td><td>PG outbox + SKIP LOCKED</td><td>先保证可靠与幂等（同一操作重复执行，结果和执行一次完全一样），不提前引入 Kafka（分布式消息队列中间件）</td></tr>
+            <tr><td>身份</td><td>本地 Keycloak（开源身份服务 IdP，负责签发令牌、管理用户和组）</td><td>生产替换企业 OIDC（OpenID Connect，企业单点登录协议）；测试身份固定可重复</td></tr>
+            <tr><td>模型</td><td>OpenAI 兼容 Chat Completions + Function Calling（对话补全接口 + 函数调用）</td><td>经 ModelGateway；Responses 仅可选适配器</td></tr>
+            <tr><td>测试</td><td>Vitest、pytest、Playwright、k6（JS 单测 / Python 测试 / 浏览器 E2E / 压测）</td><td>外部模型调用在 CI（持续集成）中用确定性 mock</td></tr>
+            <tr><td>可观测</td><td>OpenTelemetry + Prometheus/Grafana（链路追踪标准 + 指标采集与面板）</td><td>日志默认脱敏，不记录原文全文</td></tr>
+          </tbody>
+        </table>
       </div>
 
-      <div class="analogy">
-        <div class="analogy-title">类比：手术前的核对清单</div>
+      <div class="callout info">
+        <div class="callout-title">ADR 的“状态”字段很关键</div>
         <p>
-          外科医生不会因为“今天状态好”就跳过术前核对。AGENTS.md 就是这张清单：
-          读片、核对患者、核对术式、核对器械、术后清点。它不提高医生的技术上限，
-          但能显著降低“做错边”“漏纱布”这类不可接受的事故。
+          ADR-0001 标为“已接受”，并在对象存储一项注明“被 ADR-0002 修订”。
+          这样后续会话读到时，不会以为 MinIO 仍是当前选型。一个决定被推翻并不可怕，
+          可怕的是推翻后没有留下痕迹。ADR-0002 还展示了“什么时候换栈最便宜”：
+          换在业务代码尚未依赖对象存储的 Step 1，零数据迁移；换在 Step 3 之后就要写双读/双写/校验脚本。
         </p>
       </div>
-
-      <h2 data-kicker="Determinism">next_step.py：为什么判定必须是只读的</h2>
-      <p>
-        计划文档里有十三个 Step，每个 Step 的状态写在 §1 表里。如果让 AI 自己“感觉”下一步做什么，
-        就会出现跳步、回退、重复做。解决办法是写一个<strong>只读</strong>脚本，把 §1 表解析成 JSON。
-      </p>
-
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 0 初始状态输出</span></div>
-        <pre><code>$ python3 scripts/next_step.py
-{
-  <span class="s">"step"</span>: 0,
-  <span class="s">"name"</span>: <span class="s">"项目冻结、ADR 与工程骨架"</span>,
-  <span class="s">"ai_status"</span>: <span class="s">"[ ]"</span>,
-  <span class="s">"human_signed"</span>: <span class="s">"[ ]"</span>,
-  <span class="s">"action"</span>: <span class="s">"execute"</span>,
-  <span class="s">"note"</span>: <span class="s">""</span>
-}</code></pre>
-      </div>
-
-      <h3>判定算法（与计划 §0.3 一致）</h3>
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;伪代码</span></div>
-        <pre><code>current = 最小的 Step，使 人工签收 ≠ [x]
-
-if 没有这样的 Step:
-    → 主计划完成
-
-drift = 存在 s &lt; current 未双签
-     或 存在 s &gt; current 已标 [x]
-if drift:
-    → 输出漂移报告并停止（不自动修正台账）
-
-按 current.AI状态 分派：
-    [ ] 执行
-    [~] 续做未完成部分
-    [x] 已自验收，等人工签收（停止，不执行下一步）
-    [!] 阻塞（输出原因与解阻第一步，停止）</code></pre>
-      </div>
-
-      <div class="callout warn">
-        <div class="callout-title">脚本不是权威，表才是</div>
-        <p>
-          脚本只读计划文档。如果表被手工改乱，或者有人越级完成了后面的 Step，脚本会输出
-          <span class="mono">drift</span>，而不是自作主张修正。修正台账是人的决定，AI 只能报告。
-          这条约束看起来“低效”，但它防止了最危险的情况：系统悄悄地把未完成当成已完成。
-        </p>
-      </div>
-
-      <h2 data-kicker="Verification">verify_step0.py：骨架自检到底检查什么</h2>
-      <p>
-        <span class="mono">verify_step0.py</span> 不检查业务逻辑——那时候还没有业务逻辑。
-        它检查三类东西：目录/文件是否存在、DocumentIR Schema 是否是合法 JSON 且包含核心字段、
-        AGENTS.md 是否真的写了三条关键规则。
-      </p>
-
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;验收输出（台账记录）</span></div>
-        <pre><code>$ python3 scripts/verify_step0.py
-verify_step0: PASS
-  目录 20 项、文件 12 项均存在
-  document-ir.schema.json 为合法 JSON 且含 DocumentIR 核心字段
-  AGENTS.md 包含全部 3 条执行协议关键词: 不可绕过权限、一次一个 Step、§0.3 判定
-
-$ python3 scripts/next_step.py
-{ "step": 0, "action": "execute", ... }
-
-$ git status --short
-<span class="c"># 干净（Step 0 提交后）</span></code></pre>
-      </div>
-
-      <h3>为什么用“关键词检查”这种笨办法</h3>
-      <p>
-        因为 Step 0 要防的不是代码 bug，而是“协议被悄悄删掉”。如果某次重构把
-        “不可绕过权限”从 AGENTS.md 里删了，后面的 AI 会话就可能失去这条约束。
-        关键词检查是最低成本的回归测试：它不保证协议写得好，但保证它还在。
-      </p>
 
       <h2 data-kicker="Monorepo">pnpm workspace：不是“把所有东西放一个文件夹”</h2>
       <p>
-        monorepo 的价值不在“少开几个仓库”，而在<strong>原子变更</strong>：
+        monorepo（单仓库多包）的价值不在“少开几个仓库”，而在<strong>原子变更</strong>：
         改一个 DocumentIR 字段，可以在同一个提交里同时改契约、TS 类型、Python 校验和测试。
         跨仓库方案需要发版、升依赖、协调版本，步骤一多就没人愿意改契约。
       </p>
@@ -375,7 +590,7 @@ $ git status --short
       <div class="stack">
         <div class="stack-row">
           <b>pnpm-lock.yaml</b>
-          <span>锁定整个 workspace 的依赖解析结果；CI 用 <span class="mono">--frozen-lockfile</span> 拒绝漂移。</span>
+          <span>锁定整个 workspace 的依赖解析结果；CI（持续集成）用 <span class="mono">--frozen-lockfile</span> 拒绝漂移（lockfile：把“每个依赖的确切版本”钉死的锁文件）。</span>
           <span class="tag badge">可复现</span>
         </div>
         <div class="stack-row">
@@ -385,7 +600,7 @@ $ git status --short
         </div>
         <div class="stack-row">
           <b>packageManager: pnpm@9.15.0</b>
-          <span>corepack 按这个字段准备 pnpm 版本，避免“我机器上是 8，你机器上是 9”。</span>
+          <span>corepack（Node 自带的包管理器版本切换器）按这个字段准备 pnpm 版本，避免“我机器上是 8，你机器上是 9”。</span>
           <span class="tag badge">工具链</span>
         </div>
         <div class="stack-row">
@@ -410,47 +625,47 @@ $ git status --short
             而能直接使用 <span class="mono">@kb/retrieval</span> 的内部文件。
           </p>
           <p>
-            代价是某些工具对符号链接不友好，需要在 Docker 构建时注意复制顺序（见 Step 1/7 的 Dockerfile）。
+            代价是某些工具对符号链接不友好，需要在 Docker（把应用连环境打包成容器运行的技术）构建时注意复制顺序（见 Step 1/7 的 Dockerfile）。
             但这个代价换来的是可审计的依赖边界，值得。
           </p>
         </div>
       </details>
 
-      <h2 data-kicker="ADR">ADR-0001：把“选型”变成“可引用的决定”</h2>
+      <h2 data-kicker="Config">参数与配置：骨架上可调的旋钮</h2>
       <p>
-        ADR（Architecture Decision Record）不是设计文档的缩写版，而是<strong>一个决定为什么被做出</strong>
-        的短记录。它至少包含：状态、背景、决策、后果、回滚条件。
-        Step 0 的 ADR-0001 冻结了技术基线，并明确写下了“本期不做什么”。
+        Step 0 没有运行时参数，但骨架本身有几个“配置点”——它们决定协议的判定口径和自检范围。
+        想改判定逻辑或检查范围时，从这张表出发：
       </p>
-
       <div class="table-wrap">
         <table>
-          <thead><tr><th>层</th><th>冻结选型</th><th>关键约束</th></tr></thead>
+          <thead><tr><th>参数</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
           <tbody>
-            <tr><td>Monorepo</td><td>pnpm workspace</td><td>锁定 Node ≥20 / pnpm；运行时不使用 latest</td></tr>
-            <tr><td>API / 检索 / Agent</td><td>Node + TypeScript + Fastify + Zod</td><td>Agent harness 必须用官方 <span class="mono">openai</span> 包</td></tr>
-            <tr><td>解析 Worker</td><td>Python（FastAPI/Worker）</td><td>复杂格式解析不塞进 Node 进程</td></tr>
-            <tr><td>Web</td><td>Next.js + TypeScript</td><td>完整可用（ADR-0003 修订），不做大而全门户</td></tr>
-            <tr><td>元数据</td><td>PostgreSQL</td><td>来源、版本、ACL、任务、manifest、Wiki、评测</td></tr>
-            <tr><td>检索</td><td>OpenSearch + 中文分析器</td><td>BM25、kNN、前置过滤、索引代际</td></tr>
-            <tr><td>对象存储</td><td>本地 MinIO → 后由 ADR-0002 改 RustFS</td><td>不可变原文、页面图、解析产物</td></tr>
-            <tr><td>队列</td><td>PG outbox + SKIP LOCKED</td><td>先保证可靠与幂等，不提前引入 Kafka</td></tr>
-            <tr><td>身份</td><td>本地 Keycloak</td><td>生产替换企业 OIDC；测试身份固定可重复</td></tr>
-            <tr><td>模型</td><td>OpenAI 兼容 Chat Completions + Function Calling</td><td>经 ModelGateway；Responses 仅可选适配器</td></tr>
-            <tr><td>测试</td><td>Vitest、pytest、Playwright、k6</td><td>外部模型调用在 CI 中用确定性 mock</td></tr>
-            <tr><td>可观测</td><td>OpenTelemetry + Prometheus/Grafana</td><td>日志默认脱敏，不记录原文全文</td></tr>
+            <tr><td class="mono">KB_PLAN</td><td>未设置（依次找 <span class="mono">doc/</span> 与仓库根的同名计划文件）</td><td>环境变量；<span class="mono">scripts/next_step.py:32-42</span></td><td>指向自定义计划文件做判定；指定了但文件不存在直接报错退出。测试拆分场景用。</td></tr>
+            <tr><td class="mono">REQUIRED_DIRS</td><td>20 个目录（docs/adr、apps/*、packages/*、infra/*、tests/*、scripts 等）</td><td><span class="mono">scripts/verify_step0.py:13-34</span></td><td>加目录=扩大骨架边界（必须同步改 AGENTS.md 目录速览）；删检查=削弱“目录即边界”的守卫。</td></tr>
+            <tr><td class="mono">REQUIRED_FILES</td><td>12 个文件（AGENTS.md、Makefile、契约 schema、两个脚本等）</td><td><span class="mono">scripts/verify_step0.py:36-49</span></td><td>漏加新锚点文件→重构成别的路径时自检不报警。</td></tr>
+            <tr><td class="mono">AGENTS_REQUIRED_RULES</td><td>3 条关键词：不可绕过权限、一次一个 Step、§0.3 判定</td><td><span class="mono">scripts/verify_step0.py:52-56</span></td><td>新增硬规则关键词后不补这里→协议关键词被删时自检漏报。</td></tr>
+            <tr><td class="mono">ir_version</td><td><span class="mono">1</span>（schema 常量）</td><td><span class="mono">docs/contracts/document-ir.schema.json</span></td><td>破坏性契约变更必须递增并新建索引代际；只做加性变更时不递增。</td></tr>
+            <tr><td class="mono">packageManager</td><td><span class="mono">pnpm@9.15.0</span></td><td>仓库根 <span class="mono">package.json:6</span></td><td>升级 pnpm 主版本会改变安装/链接行为，需整仓回归。</td></tr>
+            <tr><td class="mono">Node 基线</td><td>≥20（ADR-0001 冻结）</td><td><span class="mono">docs/adr/0001-stack-and-scope.md</span></td><td>升 Node 大版本属于换栈：需新 ADR + 人工签收。</td></tr>
           </tbody>
         </table>
       </div>
 
-      <div class="callout info">
-        <div class="callout-title">ADR 的“状态”字段很关键</div>
-        <p>
-          ADR-0001 标为“已接受”，并在对象存储一项注明“被 ADR-0002 修订”。
-          这样后续会话读到时，不会以为 MinIO 仍是当前选型。一个决定被推翻并不可怕，
-          可怕的是推翻后没有留下痕迹。
-        </p>
-      </div>
+      <h2 data-kicker="Replicate">想复刻？开工前该冻结什么（照这个顺序做）</h2>
+      <p>
+        如果你也要用“AI 一个会话一个 Step”的方式建一套系统，把下面这份清单按序执行——
+        它就是 Step 0 的可复刻版：
+      </p>
+      <ol>
+        <li><strong>写设计文档并冻结版本</strong>：总体架构、数据流、安全模型各一章；标明“冻结”，后续只经 ADR 修改。</li>
+        <li><strong>写实施计划</strong>：含 §0 协议（含 0.3 判定算法、0.5 执行宣言、0.6 台账格式）、§1 进度总表（AI 状态/人工签收两列分权）、§2 每个 Step 的验收命令、§3 技术基线、§4 交付格式。验收命令必须是可复制粘贴执行的真实命令。</li>
+        <li><strong>写 ADR-0001</strong>：把每一层选型 + 被否掉的替代方案 + 本期不做什么，写成带状态的决定；给后续变更留“新 ADR + 人工签收”的唯一通道。</li>
+        <li><strong>建 monorepo 骨架</strong>：pnpm workspace + 锁定 packageManager + 严格 tsconfig；空目录也建齐（目录即边界）。</li>
+        <li><strong>定跨语言契约</strong>：先写 JSON Schema（如 DocumentIR），id 带类型前缀、hash 内容寻址、provenance 分来源；配“双镜像一致”守卫测试。</li>
+        <li><strong>写 AGENTS.md</strong>：七步会话启动、九条硬规则、唯一台账、提交格式；把“没有真实输出不得标 [x]”写成硬规则。</li>
+        <li><strong>写两个只读脚本</strong>：next_step.py（判定，只读，drift 只报告不修正）与 verify_step0.py（骨架自检：目录/文件/schema/协议关键词）。</li>
+        <li><strong>跑自检并提交 <span class="mono">step(0): …</span></strong>：把 verify 输出、next_step 输出、<span class="mono">git status</span> 干净证据留进台账，人工签收后才开始 Step 1。</li>
+      </ol>
 
       <h2 data-kicker="Limits">本步的边界与已知限制</h2>
       <ul class="checklist">
@@ -458,13 +673,15 @@ $ git status --short
         <li>DocumentIR Schema 是初始版，Step 4 落地解析器时才“启用并冻结字段语义”。</li>
         <li>没有引入大型依赖，也没有提前写 Agent/假答案的空壳。</li>
         <li>进度台账尚未开始滚动，Step 0 的验收输出是后续所有台账格式的样板。</li>
+        <li class="no">verify_step0.py 只做“存在性 + 关键词”检查，不校验契约语义的正确性——语义靠 Step 4 起的契约测试。</li>
+        <li class="no">协议的约束对象是“配合协议的 AI 会话与人”；它不是技术性强制（没有 pre-commit 钩子拦截），靠验收回显与人工签收闭环。</li>
       </ul>
 
       <h2 data-kicker="Hands-on">上手：如果你要改这个骨架</h2>
       <h3>场景一：新增一个跨语言契约字段</h3>
       <ol>
         <li>先改 <span class="mono">docs/contracts/*.schema.json</span>，只做加性变更；破坏性变更递增 <span class="mono">ir_version</span>。</li>
-        <li>在 <span class="mono">packages/contracts/schemas/</span> 同步（Step 1 起有双镜像副本；一致性由测试守卫）。</li>
+        <li>在 <span class="mono">packages/contracts/schemas/</span> 同步（Step 1 起有双镜像副本；一致性由 <span class="mono">apps/api/test/contracts.test.ts</span> 守卫）。</li>
         <li>更新 Python 侧 <span class="mono">irschema.py</span> 的构建与校验；更新 TS 侧类型。</li>
         <li>补一个“旧数据仍能读 / 新数据符合 schema”的测试。</li>
         <li>如果字段影响检索语义，递增管线版本并新建索引代际（Step 5 的规则）。</li>
@@ -475,6 +692,13 @@ $ git status --short
         <li>不要直接改代码。先写新 ADR，说明背景、替代方案、迁移成本、回滚条件。</li>
         <li>经人工签收后，才允许在后续 Step 中生效。</li>
         <li>如果已有业务代码依赖旧栈，必须给出双写/双读/迁移窗口，而不是“一次性切掉”。</li>
+      </ol>
+
+      <h3>场景三：加一条硬规则</h3>
+      <ol>
+        <li>改 <span class="mono">AGENTS.md</span> 硬规则列表（编号顺延）。</li>
+        <li>把规则关键词加进 <span class="mono">scripts/verify_step0.py</span> 的 <span class="mono">AGENTS_REQUIRED_RULES</span>，让自检同步守卫。</li>
+        <li>在实施计划 §0 同步协议原文（AGENTS.md 自述“两者冲突时以实施计划为准”）。</li>
       </ol>
 
       <div class="callout success">
@@ -493,6 +717,7 @@ $ git status --short
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">35737c4 step(0): 项目冻结、ADR 与工程骨架</span>。</p>
         <p><b>关键文件：</b><span class="mono">AGENTS.md</span>、<span class="mono">docs/adr/0001-stack-and-scope.md</span>、<span class="mono">docs/contracts/document-ir.schema.json</span>、<span class="mono">scripts/verify_step0.py</span>、<span class="mono">scripts/next_step.py</span>。</p>
+        <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。</p>
       </div>
     </div>
   </main>

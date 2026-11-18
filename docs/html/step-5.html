@@ -24,6 +24,9 @@
       <a href="step-5.html" aria-current="page">5 · 索引</a>
       <a href="step-6.html">6 · 检索</a>
       <a href="step-7.html">7 · Web</a>
+      <a href="step-8.html">8 · 安全</a>
+      <a href="step-9.html">9 · Wiki</a>
+      <a href="step-10.html">10 · Agent</a>
     </nav>
     <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
   </div>
@@ -36,6 +39,7 @@
     <div class="sidebar-extra">
       <b>本步状态</b>
       <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span> · commit <span class="mono">4abaa02</span>。OS 2.17.1 的 kNN 用 L2，向量统一归一化。</span>
+      <span><b>本页改版：v2 深化版</b> · 新增切块对照样例 / mapping 逐字段 / 五阶段逐步动画 / 参数表。</span>
     </div>
   </aside>
 
@@ -50,6 +54,7 @@
       <p class="lede">
         这是全系统最“深”的一步：既要决定“怎么切”，也要决定“怎么换”。前者影响召回质量，
         后者影响正确性——新版本上线不能有空窗，删除/撤权不能复活旧内容，模型升级不能和旧向量混查。
+        本页把“索引背后都做了什么”拆到每一个字段、每一个事务、每一个失败分支。
       </p>
       <div class="meta-chips">
         <span class="badge">结构感知切块</span>
@@ -85,37 +90,78 @@
       <div class="callout decision">
         <div class="callout-title">核心思路：PG 管“谁可见”，OpenSearch 管“怎么找”</div>
         <p>
-          PostgreSQL 里的 <span class="mono">query_visibility_manifest</span> 是唯一裁决：
-          当前版本、fallback 版本、fencing token、是否阻断。OpenSearch 只负责把内容变得可检索；
+          PostgreSQL 里的 <span class="mono">query_visibility_manifest</span>（可见性清单表：此刻哪个版本可见、fallback 是谁、是否被阻断）是唯一裁决：
+          当前版本、fallback 版本、fencing token（栅栏令牌，单调递增计数器，旧任务拿着过期令牌写入会被直接拒绝）、是否阻断。
+          OpenSearch（一个基于 Apache Lucene 的开源搜索引擎）只负责把内容变得可检索；
           它里面的 <span class="mono">state</span> 字段与 manifest 配合，但<strong>不能单独决定可见性</strong>。
           这样即使两个存储之间没有事务，也能通过“先栅栏、后清理”保证正确性。
         </p>
       </div>
 
+      <h2 data-kicker="Code Map">核心代码地图：本步都在哪些文件里</h2>
+      <div class="filetree"><span class="dir">Step 5 关键文件（拿它能直接定位源码）</span>
+packages/retrieval/src/
+├── chunker.ts            <span class="note"># 结构感知切块：语义单元分组 → 父子块 → chunkHash（72-76 参数 / 457-475 句读切分）</span>
+├── contextualizer.ts     <span class="note"># 确定性上下文前缀：标题 › 章节（业务域，生效窗）（31-48）</span>
+├── embedding.ts          <span class="note"># 向量：mock 确定性哈希桶 + openai 适配器 + L2 归一化 + 分词（21-29/57-83/99-169）</span>
+├── mapping.ts            <span class="note"># OS mapping（索引的字段结构定义，相当于建表语句）+ 编号抽取 extractCodes（15-92）</span>
+├── opensearch.ts         <span class="note"># 原生 fetch 客户端：bulk/别名/update_by_query/30s 超时（170-189）</span>
+├── pipelineVersion.ts    <span class="note"># 管线版本常量 + 代际指纹 sha256 前 16 位（8-14/32-35）</span>
+├── generations.ts        <span class="note"># 代际生命周期：创建/激活/别名双挂/防空窗守卫（110-301）</span>
+├── indexer.ts            <span class="hl"># 单文档发布五阶段（267-607）+ tombstone/ACL 重索引/蓝绿重建（643-885）</span>
+├── visibility.ts         <span class="note"># manifest 存取 + 栅栏裁决 assertActivatable + blockDocument（86-114/181-227）</span>
+├── reconcile.ts          <span class="note"># 11 项对账：PG ↔ OS ↔ manifest 三方核对（32-275）</span>
+└── acl.ts                <span class="note"># allowTokens / principalTokens：ACL 规则 → 可检索 token</span>
+apps/api/src/services/indexService.ts   <span class="note"># outbox 事件 → 索引任务触发（143-193）：version.parsed / quality_review_decided / acl.replaced</span>
+apps/api/src/routes/governance.ts       <span class="note"># 治理入口：POST /admin/index/rebuild（608）等</span>
+apps/api/src/scripts/reindex.ts · reconcile.ts   <span class="note"># 运维脚本：--mock 强制切指纹；对账 ok=false 退出码 1</span>
+infra/migrations/012_index_generation.sql <span class="note"># index_generation / manifest / raw_chunk / index_tombstone 建表</span>
+      </div>
+
       <h2 data-kicker="Chunking">结构感知切块：为什么不是“每 500 字一刀”</h2>
       <p>
-        <span class="mono">chunkDocument()</span> 先按语义边界把 DocumentIR 分成“章节单元”和“表格单元”，
-        再在每个单元内生成父子块。默认参数：子块上限 600 字符、父块上限 1600 字符、
-        表格行组 6 行。字符数只是约束，语义边界优先。
+        <span class="mono">chunkDocument()</span>（<span class="mono">packages/retrieval/src/chunker.ts:79</span>）先按语义边界把
+        DocumentIR（解析后的统一文档中间表示，所有格式都变成同一种“带坐标的积木”结构）分成“章节单元”和“表格单元”，
+        再在每个单元内生成父子块。设计原则写在 <span class="mono">chunker.ts:1-10</span>：
+        <strong>标题/段落/列表/表格边界优先，字符长度只作约束</strong>；参数以“字符”为单位（不是 token），
+        且<strong>没有 overlap（相邻块重叠）参数</strong>——因为切点永远落在语义边界上，不需要用重叠来弥补硬切的截断。
       </p>
 
-      <h3>small-to-big：小块召回，大块供语义</h3>
-      <div class="diagram">
+      <h3>切块参数：三个数字管全部</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数</th><th>默认值</th><th>定义处</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">childMaxChars</td><td>600</td><td class="mono">chunker.ts:73</td><td>子块（小块，负责被搜到）文本上限，超长再按句读切</td></tr>
+            <tr><td class="mono">parentMaxChars</td><td>1600</td><td class="mono">chunker.ts:74</td><td>父块（大块，负责给模型完整上下文）聚合上限，超限顺序切成 parent-p2/p3…</td></tr>
+            <tr><td class="mono">tableRowGroup</td><td>6</td><td class="mono">chunker.ts:75</td><td>表格行组：每 6 个数据行组成一个 child</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn">
+        <div class="callout-title">改这三个数字的代价</div>
+        <p>
+          它们是代码常量（不是环境变量），改动即改变切块语义 → 必须递增 <span class="mono">CHUNKER_VERSION</span> →
+          代际指纹变化 → 必须蓝绿重建。直接改数字不升版本，新旧 chunk 的 hash 序列不一致，增量发布会把两种切块混进同一索引。
+        </p>
+      </div>
+
+      <h3>small-to-big 全过程动画：小块召回，大块供语义</h3>
+      <div class="diagram" data-anim>
         <div class="flow wrap">
-          <span class="node accent"><b>父块</b><span>整节 1600 字以内</span></span>
+          <span class="node" data-note="输入是 DocumentIR 的块序列：标题、段落、表格行……每个块带 block_id、页码、bbox（页面坐标框）。"><b>① 块序列进门</b><span>DocumentIR blocks</span></span>
           <span class="arrow">→</span>
-          <span class="node teal"><b>子块 1</b><span>一个段落 / 列表项</span></span>
-          <span class="node teal"><b>子块 2</b><span>一个段落</span></span>
-          <span class="node teal"><b>子块 3</b><span>一个表格行组</span></span>
-        </div>
-        <div class="flow wrap" style="margin-top:12px">
-          <span class="node"><b>检索</b><span>用子块做向量/BM25 匹配</span></span>
+          <span class="node accent" data-note="groupUnits（chunker.ts:141-231）按类型分组：heading 开新章节；table/table_row 建 table 单元；header/footer 已在 90 行被剔除。"><b>② 语义单元分组</b><span>groupUnits</span></span>
           <span class="arrow">→</span>
-          <span class="node purple"><b>命中</b><span>找到最相关的子块</span></span>
+          <span class="node teal" data-note="同一 table_id 的行即使跨页也归并进同一个表格单元（169-179），续表不会断成两张表。"><b>③ 表格按 id 归并</b><span>跨页续表</span></span>
           <span class="arrow">→</span>
-          <span class="node accent"><b>扩父块</b><span>用 parent_chunk_id 取回完整语义</span></span>
+          <span class="node purple" data-note="chunkSection（237-317）：child 文本按序聚合成 parent，超 1600 字符就顺序切开，形成链式 parent。"><b>④ 生成父块</b><span>≤1600 字符/块</span></span>
           <span class="arrow">→</span>
-          <span class="node teal"><b>证据</b><span>既准又全</span></span>
+          <span class="node" data-note="每个段落/标题/行组成为一个 child（≤600），按“覆盖其首个 block 的 parent”挂接父子关系（296-314）。"><b>⑤ 生成子块</b><span>≤600 字符/块</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="查询时向量/BM25 匹配的是子块——粒度小、向量不被稀释，命中更准。"><b>⑥ 检索命中子块</b><span>child 被搜到</span></span>
+          <span class="arrow">→</span>
+          <span class="node dark" data-note="证据包阶段用 parent_chunk_id 一次 mget（按 id 批量取回）父块正文——这就是 small-to-big：搜小的、给大的。"><b>⑦ 扩父块作证据</b><span>parent 完整语义</span></span>
         </div>
       </div>
 
@@ -125,45 +171,107 @@
         父子结构让“匹配精度”和“语义完整”各司其职。
       </p>
 
-      <h3>表格：表头必须跟着每一行</h3>
-      <p>
-        表格行组 child 的文本是“表头行 + 若干数据行”。这样单独召回“一线城市 | 500 元/晚”时，
-        模型能看到列名“城市 / 上限”，不会把 500 理解成房间数或人数。
-        父块则是表头 + 表题 + 行数摘要。跨页续表按 <span class="mono">table_id</span> 归并。
-      </p>
+      <h3>语义单元怎么分：groupUnits 的判定规则</h3>
+      <ul>
+        <li><strong>heading（标题块）</strong>：立即收束当前章节，开启新章节；章节路径以 IR 的 <span class="mono">section_path</span> 为准，标题文本兜底（<span class="mono">chunker.ts:156-165</span>）。</li>
+        <li><strong>table / table_row（表格块）</strong>：建成 table 单元；后续 <span class="mono">table_row</span> 若 <span class="mono">table_id</span> 与上一单元相同则并入——跨页续表保持一张表（166-196）。</li>
+        <li><strong>figure_caption（图注/表题）</strong>：紧跟在表格单元后面时挂为该表的 caption（197-203）。</li>
+        <li><strong>文本类 child</strong>：<span class="mono">TEXT_CHILD_TYPES = {paragraph, list_item, code_block, footnote, annotation, figure_caption, image}</span>（127-135）进当前章节。</li>
+        <li><strong>header / footer</strong>：预处理直接剔除（90）——它们是页眉页脚模板噪音，保留在 IR 里但不进检索 chunk，否则每一页都重复“某某公司内部资料”，污染 BM25（信息检索的经典打分算法：根据词出现的频率和稀有度给文档打相关分）词频和向量。</li>
+        <li><strong>未知块类型</strong>：按文本处理（对块类型 fail open、对空文本 fail closed，215-225）。</li>
+      </ul>
 
+      <h3>上下文前缀：怎么拼、进不进索引</h3>
+      <p>
+        每个 chunk 额外存一个确定性的 <span class="mono">context_prefix</span>，
+        由 <span class="mono">DeterministicContextualizer</span>（<span class="mono">contextualizer.ts:31-48</span>）拼接：
+      </p>
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;packages/retrieval/src/chunker.ts（表格切块）</span></div>
-        <pre><code><span class="k">const</span> headerLine = unit.columns.length
-  ? unit.columns.join(<span class="s">" | "</span>)
-  : (unit.header?.text.trim() ?? <span class="s">""</span>);
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;contextualizer.ts:34-47（前缀拼接规则）</span></div>
+        <pre><code>parts = [文档标题]
+       + [章节路径.join(<span class="s">" › "</span>)]          <span class="c">// 一级 › 二级</span>
+       + （业务域:${domain}，生效:${from ?? <span class="s">"始"</span>}~${to ?? <span class="s">"今"</span>}）
 
-<span class="k">for</span> (<span class="k">let</span> i = 0; i &lt; unit.rows.length; i += cfg.tableRowGroup) {
-  <span class="k">const</span> group = unit.rows.slice(i, i + cfg.tableRowGroup);
-  <span class="k">const</span> text = [headerLine, ...group.map((r) =&gt; r.text.trim())]
-    .filter(Boolean).join(<span class="s">"\n"</span>);
-  <span class="c">// child 复述表头，单行也能独立召回</span>
-}</code></pre>
+<span class="c">// 例：「差旅费管理制度 › 住宿标准 （业务域:finance，生效:2026-01-01~今）」</span>
+<span class="c">// 日期取 ISO 前 10 位；缺省渲染“始”/“今”——不猜日期，宁可少写</span></code></pre>
       </div>
-
-      <h3>上下文前缀：给“他/该制度”补上主语</h3>
       <p>
-        每个 chunk 额外存一个确定性的 <span class="mono">context_prefix</span>：
-        “文档标题 › 章节路径（业务域，生效窗）”。它参与 BM25 与向量输入，
-        但<strong>不替代原文证据</strong>——原文在 <span class="mono">text</span> 字段，两者分栏存储。
-      </p>
-      <p>
-        这样“上述标准适用于一线城市”在索引里会变成“差旅制度 › 住宿标准 上述标准适用于一线城市”，
-        减少代词失联。前缀由 <span class="mono">DeterministicContextualizer</span> 生成，
-        同输入同输出，不依赖 LLM；LLM 生成前缀是可选增强，接口在位但未启用。
+        前缀<strong>进 BM25 与向量输入但不替代原文</strong>：实际送进 embedding 的是
+        <span class="mono">indexText = contextPrefix + "\n" + text</span>（<span class="mono">chunker.ts:423</span>），
+        原文仍在 <span class="mono">text</span>/<span class="mono">body</span> 字段，两者分栏存储。
+        这样“上述标准适用于一线城市”在索引里会带上主语，减少代词失联。前缀由确定性代码生成（同输入必同输出，不依赖 LLM）；
+        LLM 生成前缀是可选增强，接口在位但未启用。
       </p>
 
-      <h3>哪些内容不进 chunk</h3>
+      <h3>表格切块：parent 与 child 的文本各长什么样</h3>
       <p>
-        <span class="mono">header</span> / <span class="mono">footer</span> 视为模板噪音，
-        保留在 DocumentIR 里但不进入检索 chunk——否则每一页都重复“某某公司内部资料”，
-        会污染 BM25 词频和向量。脚注、批注、图注则保留，因为它们可能承载关键信息。
+        <span class="mono">chunkTable</span>（<span class="mono">chunker.ts:323-388</span>）对每个表格单元产出一个 parent 和若干行组 child：
       </p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;表格 parent / child 文本（示意样例，以 chunker.ts:330-386 为准）</span></div>
+        <pre><code><span class="c"># parent（kind=table）——摘要式，不是全文：</span>
+表头: 城市 | 每晚上限 | 备注
+表题: 表 1 各城市住宿报销上限
+数据行数: 6
+
+<span class="c"># child（kind=table_row_group）——表头复述 + 每 6 行一组：</span>
+城市 | 每晚上限 | 备注
+北京 | 500 | 一线城市
+上海 | 500 | 一线城市
+成都 | 400 | 二线城市
+…
+<span class="c">// tableRef 携带 row_start/row_end（376-382）：证据面板能跳到表格的具体行区间</span></code></pre>
+      </div>
+      <p>
+        行组 child 复述表头，这样单独召回“北京 | 500 | 一线城市”时，模型能看到列名，
+        不会把 500 理解成房间数或人数。跨页续表按 <span class="mono">table_id</span> 归并成同一单元后统一切行组。
+      </p>
+
+      <h3>splitLongText：超长块的句读切点</h3>
+      <p>
+        段落超过 600 字符时用 <span class="mono">splitLongText</span>（<span class="mono">chunker.ts:457-475</span>）确定性切分：
+        在 600 字符窗口内按 <span class="mono">["\n","。","！","？","；",". ","! ","? ","; "]</span>
+        逐个 <span class="mono">lastIndexOf</span> 找<strong>最后一个</strong>句读位置；切点必须
+        <span class="mono">&gt; maxChars*0.4</span>（切太碎不如不切），找不到合法切点就硬截断；<strong>无重叠</strong>。
+      </p>
+
+      <h3>chunkId 与 chunkHash 公式</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;chunker.ts:394-405 / 445-454</span></div>
+        <pre><code><span class="c">// chunkId：版本内递增序号；stem = versionId 去掉 "ver:" 前缀取前 24 字符</span>
+chunkId = `chk:${stem}-${String(n).padStart(4, <span class="s">"0"</span>)}`   <span class="c">// chk:7f3a…-0001</span>
+
+<span class="c">// chunkHash：对「索引文本 + 块 id 序列」做指纹——同 IR + 同 meta 必得同序列同 hash</span>
+chunkHash = <span class="s">"sha256:"</span> + sha256(indexText + <span class="s">"\x00"</span> + blockIds.join(<span class="s">","</span>))</code></pre>
+      </div>
+      <p>
+        这个确定性是后面一切幂等的基础：同一段内容重复发布，hash 不变，PG 落库先 DELETE 后 INSERT（同 doc/version/generation）不会产生重复行，
+        OpenSearch 以 <span class="mono">_id = tenant|doc|version|chunkId</span> 覆盖写，也不会产生重复文档。
+      </p>
+
+      <h3>前后对照：一段原文变成哪些 chunk</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;原文 → 切块结果（示意样例，字段以 chunker.ts 为准）</span></div>
+        <pre><code><span class="c">── DocumentIR 块序列（解析产物）──</span>
+b1 heading   <span class="s">"差旅费管理制度"</span>
+b2 heading   <span class="s">"住宿标准"</span>
+b3 paragraph <span class="s">"一线城市住宿上限为每人每晚 500 元。"</span>
+b4 paragraph <span class="s">"二线城市为 400 元，超出部分不予报销。"</span>
+b5 table     columns=[城市, 每晚上限, 备注]
+b6..b11 table_row  北京|500|一线城市 … （6 行）
+b12 figure_caption <span class="s">"表 1 各城市住宿报销上限"</span>
+b13 footer   <span class="s">"XX公司内部资料 第3页"</span>   <span class="c">// ← 剔除，不进 chunk</span>
+
+<span class="c">── chunkDocument 输出（前缀均为「差旅费管理制度 › 住宿标准 （业务域:finance，生效:2026-01-01~今）」）──</span>
+chk:xxx-0001 parent section  text=<span class="s">"住宿标准\n一线城市住宿上限为每人每晚 500 元。\n二线城市为 400 元…"</span>  blocks=[b2,b3,b4]
+chk:xxx-0002 child  heading  text=<span class="s">"住宿标准"</span>                          blocks=[b2]  parent=0001
+chk:xxx-0003 child  paragraph text=<span class="s">"一线城市住宿上限为每人每晚 500 元。"</span>   blocks=[b3]  parent=0001
+chk:xxx-0004 child  paragraph text=<span class="s">"二线城市为 400 元，超出部分不予报销。"</span> blocks=[b4]  parent=0001
+chk:xxx-0005 parent table    text=<span class="s">"表头: 城市 | 每晚上限 | 备注\n表题: 表 1 …\n数据行数: 6"</span> blocks=[b5,b12]
+chk:xxx-0006 child  table_row_group text=<span class="s">"城市 | 每晚上限 | 备注\n北京 | 500 | 一线城市\n…"</span>
+                              blocks=[b6..b11] parent=0005 tableRef={row_start:1,row_end:6}
+<span class="c">// heading 也成为 child（chunker.ts:247-249）：短标题单独可被命中</span></code></pre>
+      </div>
 
       <div class="analogy">
         <div class="analogy-title">类比：把一本书做成索引卡片</div>
@@ -176,24 +284,33 @@
 
       <h2 data-kicker="Embedding">向量：为什么一定要归一化</h2>
       <p>
-        系统支持两种 embedding：本地确定性 mock（256 维）和 OpenAI 兼容 provider。
-        无论哪种，输出都会做 L2 归一化。原因与 OpenSearch 的向量空间选择有关。
+        系统支持两种 embedding（把文本变成一串数字（向量），语义相近的文本向量距离也近）：本地确定性
+        mock（假实现，用于无外部依赖的测试）和 OpenAI 兼容 provider（提供某类能力的后端实现，这里是模型服务）。
+        无论哪种，输出都会做 L2 归一化（把向量长度缩放成 1；这样“向量距离排序”和“余弦相似度排序”等价）。
       </p>
 
       <div class="grid grid-2">
         <div class="card accent">
-          <div class="card-kicker">mock</div>
-          <h4>确定性向量</h4>
-          <p>把 token 哈希到维度桶，符号由哈希位决定，再加权归一化。同一文本必得同一向量，
-          不依赖网络，CI 可重复。它<strong>不表示语义相似</strong>，只用于验证链路。</p>
+          <div class="card-kicker">mock · deterministic-mock-v1</div>
+          <h4>确定性向量（256 维）</h4>
+          <p>先分词（<span class="mono">embedding.ts:39-55</span>）：NFKC（Unicode 规范化形式：全角/半角等写法差异被统一）归一 + 小写后，拉丁/数字取
+          <span class="mono">[a-z0-9][a-z0-9._-]{1,}</span>，中文取单字 + 二元组（bigram，相邻两字组成的词对）。
+          每个 token 哈希后落桶：<span class="mono">idx=((h[0]&lt;&lt;8)|h[1])%dim</span>、符号 <span class="mono">h[2]%2</span>、
+          权重 <span class="mono">1+(h[3]%8)/8</span>（57-83），再整体归一化。同一文本必得同一向量，不依赖网络，CI（持续集成，自动化测试流水线）可重复。</p>
         </div>
         <div class="card teal">
           <div class="card-kicker">openai</div>
           <h4>真实 embedding</h4>
-          <p>POST <span class="mono">/v1/embeddings</span>，批大小 64，校验返回数量与维度；
-          失败 fail closed（抛错重试），不静默降级。</p>
+          <p>POST <span class="mono">{base}/v1/embeddings</span>，Bearer 鉴权；批大小 64、超时 30s；
+          校验返回数量与维度（99-169）；返回后统一 L2 归一化兜底。配置缺失（<span class="mono">EMBEDDING_BASE_URL/API_KEY</span>）
+          启动即抛错 fail closed（无法确认安全时选择拒绝/停住），不静默换 mock。</p>
         </div>
       </div>
+
+      <p>
+        零向量被映射为“首位置 1”的单位向量（<span class="mono">embedding.ts:21-29</span>）——不是丢弃而是保形，
+        为了让“空文本也有确定向量”这个性质成立，测试才可复现。
+      </p>
 
       <div class="callout warn">
         <div class="callout-title">mock 向量不是“便宜的语义模型”</div>
@@ -204,17 +321,164 @@
         </p>
       </div>
 
-      <h2 data-kicker="OpenSearch" id="sec-opensearch">OpenSearch 内部：一个进程如何同时做词法与向量</h2>
+      <h2 data-kicker="OpenSearch" id="sec-opensearch">OpenSearch mapping 逐字段：索引背后到底建了什么</h2>
       <p>
-        这是本套系统最值得花时间理解的中间件。OpenSearch 基于 Apache Lucene：
-        一个 Java 进程（JVM）管理索引，每个索引由若干<strong>分片</strong>组成，
-        每个分片是一个 Lucene 实例。Lucene 的核心数据结构是<strong>不可变的段（segment）</strong>。
+        这是本套系统最值得花时间理解的中间件。OpenSearch 基于 Apache Lucene（Java 全文检索引擎库）：
+        一个 Java 进程（JVM）管理索引，每个索引由若干<strong>分片</strong>组成，每个分片是一个 Lucene 实例，
+        Lucene 的核心数据结构是<strong>不可变的段（segment）</strong>。本系统建索引时
+        <span class="mono">number_of_shards:1 / number_of_replicas:0</span>（单节点本地形态），并打开 <span class="mono">knn:true</span>。
+      </p>
+
+      <h3>完整 mapping（示意样例，以 mapping.ts:15-82 为准）</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;buildChunkMapping() 产出的索引定义</span></div>
+        <pre><code>{
+  <span class="s">"settings"</span>: { <span class="s">"index"</span>: { <span class="s">"knn"</span>: true, <span class="s">"number_of_shards"</span>: 1, <span class="s">"number_of_replicas"</span>: 0 } },
+  <span class="s">"mappings"</span>: {
+    <span class="s">"dynamic"</span>: <span class="s">"strict"</span>,
+    <span class="s">"properties"</span>: {
+      <span class="s">"tenant_id"</span>:   { <span class="s">"type"</span>: <span class="s">"keyword"</span> },   <span class="s">"doc_id"</span>:       { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"version_id"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },   <span class="s">"chunk_id"</span>:     { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"parent_chunk_id"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"role"</span>:   { <span class="s">"type"</span>: <span class="s">"keyword"</span> },   <span class="s">"kind"</span>:  { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"state"</span>:  { <span class="s">"type"</span>: <span class="s">"keyword"</span> },   <span class="s">"generation_id"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"acl_tokens"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },  <span class="s">"security_domain"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"authority_level"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"language"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> }, <span class="s">"provenance"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"block_ids"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> }, <span class="s">"chunk_hash"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"ir_hash"</span>:  { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"effective_from"</span>: { <span class="s">"type"</span>: <span class="s">"date"</span>, <span class="s">"format"</span>: <span class="s">"strict_date_optional_time||epoch_millis"</span> },
+      <span class="s">"effective_to"</span>:   { <span class="s">"type"</span>: <span class="s">"date"</span>,   <span class="s">"format"</span>: <span class="s">"strict_date_optional_time||epoch_millis"</span> },
+      <span class="s">"page"</span>: { <span class="s">"type"</span>: <span class="s">"integer"</span> },
+      <span class="s">"doc_title"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"section_path"</span>: { <span class="s">"type"</span>: <span class="s">"text"</span>, <span class="s">"analyzer"</span>: <span class="s">"smartcn"</span>,
+                      <span class="s">"fields"</span>: { <span class="s">"raw"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> } } },
+      <span class="s">"body"</span>:           { <span class="s">"type"</span>: <span class="s">"text"</span>, <span class="s">"analyzer"</span>: <span class="s">"smartcn"</span> },
+      <span class="s">"context_prefix"</span>: { <span class="s">"type"</span>: <span class="s">"text"</span>, <span class="s">"analyzer"</span>: <span class="s">"smartcn"</span> },
+      <span class="s">"codes"</span>: { <span class="s">"type"</span>: <span class="s">"keyword"</span> },
+      <span class="s">"embedding"</span>: { <span class="s">"type"</span>: <span class="s">"knn_vector"</span>, <span class="s">"dimension"</span>: <span class="n">256</span>,
+        <span class="s">"method"</span>: { <span class="s">"name"</span>: <span class="s">"hnsw"</span>, <span class="s">"space_type"</span>: <span class="s">"l2"</span>, <span class="s">"engine"</span>: <span class="s">"lucene"</span>,
+                  <span class="s">"parameters"</span>: { <span class="s">"ef_construction"</span>: <span class="n">128</span>, <span class="s">"m"</span>: <span class="n">16</span> } } },
+      <span class="s">"bbox"</span>:      { <span class="s">"type"</span>: <span class="s">"object"</span>, <span class="s">"enabled"</span>: false },
+      <span class="s">"table_ref"</span>: { <span class="s">"type"</span>: <span class="s">"object"</span>, <span class="s">"enabled"</span>: false }
+    }
+  }
+}</code></pre>
+      </div>
+
+      <h3>keyword 族：为什么这些字段不做分词</h3>
+      <p>
+        keyword（精确匹配类型：整串原样入索引，不做分词）与 text（分词类型）的区别是检索语义的分水岭。
+        下面这些字段全部用 keyword，因为它们<strong>只参与精确匹配/过滤/聚合，绝不该被分词</strong>：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段组</th><th>为什么必须是 keyword</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">tenant_id / doc_id / version_id / chunk_id / parent_chunk_id</td><td>身份标识：term 精确等值匹配与 _id 定位；分词后 "ver:abc-1" 会被拆碎，等值匹配失效</td></tr>
+            <tr><td class="mono">state / role / kind / generation_id</td><td>枚举与代际过滤：查询只认 state=active；分词只会制造无意义的词项</td></tr>
+            <tr><td class="mono">acl_tokens</td><td>安全边界：terms 匹配 "user:alice" 必须整串命中；分词等于把权限拆成散件</td></tr>
+            <tr><td class="mono">security_domain / authority_level / language / provenance</td><td>过滤维度：全部是精确值</td></tr>
+            <tr><td class="mono">block_ids / chunk_hash / ir_hash</td><td>定位与去重：chunk_hash 是指纹，必须整串比对</td></tr>
+            <tr><td class="mono">codes</td><td>精确编号：KB-2024-001 这类串一旦分词就不再“精确”</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>三个 smartcn 文本字段与 boost 来源</h3>
+      <p>
+        analyzer（分词器，把一句话切成一个个词）里，<span class="mono">smartcn</span>（OpenSearch 的中文分词插件）
+        只用在三个 text 字段：<span class="mono">body</span>、<span class="mono">context_prefix</span>、<span class="mono">section_path</span>。
+        查询期的字段加权（boost，字段命中加分倍率）来自 <span class="mono">search.ts:240</span> 的 BM25 检索：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段</th><th>权重</th><th>为什么</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">doc_title^3</td><td>×3</td><td>标题命中是最强相关信号（注意 doc_title 本身是 keyword，multi_match 会作用在其分词文本上；标题精确等值另走 codes/term 路径）</td></tr>
+            <tr><td class="mono">section_path^2</td><td>×2</td><td>章节路径命中次强；它另有 <span class="mono">.raw</span> keyword 子字段供精确取回</td></tr>
+            <tr><td class="mono">context_prefix^1.5</td><td>×1.5</td><td>前缀带主语与业务域，命中说明“问对了文档区域”</td></tr>
+            <tr><td class="mono">body</td><td>×1</td><td>正文本体，基线信号</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small">
+        说明：doc_title 在 mapping 中是 keyword 类型，BM25 的 multi_match 对 keyword 字段按整串文本参与匹配；
+        实际加权命中主要发生在 section_path / context_prefix / body 三个 smartcn 字段（<span class="mono">search.ts:236-244</span>）。
+      </p>
+      <p>
+        smartcn 插件在容器启动时安装：<span class="mono">infra/compose/docker-compose.yml:31-35</span>
+        检查 <span class="mono">opensearch-plugin list</span>，缺失则 <span class="mono">install -b analysis-smartcn</span>。
+        分词发生在<strong>写入时</strong>——查询时用相同分析器处理查询词才能对上；中途换分词器，已有索引里的 term（词项，分词后的最小检索单元）不会变，
+        所以必须新建代际重建，这正是 <span class="mono">MAPPING_VERSION</span> 存在的原因。
+      </p>
+
+      <h3>codes 抽取规则：精确编号怎么来的</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;mapping.ts:85-92（extractCodes）</span></div>
+        <pre><code>正则：/[A-Za-z0-9][A-Za-z0-9-]*\d[A-Za-z0-9-]*/g   <span class="c">// 必须含数字</span>
+再过滤：长度 3-64；去首尾连字符；<span class="k">大写</span>入库
+<span class="c">// "KB-2024-001" → KB-2024-001；"A-1024" → A-1024；"报销" 无数字 → 不进 codes</span>
+<span class="c">// 同一规则同时用于：索引写入（osDoc.codes）、查询抽取（normalizeQuery）、claim 校验（verify.ts）</span></code></pre>
+      </div>
+
+      <h3>向量字段：hnsw / l2 / lucene / ef_construction 128 / m 16</h3>
+      <p>
+        <span class="mono">embedding</span> 用 <span class="mono">knn_vector</span> 类型，
+        method 固定为 <span class="mono">hnsw</span>（一种分层图索引，让“找最近向量”不必和所有向量逐个比较）+
+        <span class="mono">space_type:"l2"</span> + <span class="mono">engine:"lucene"</span>，
+        参数 <span class="mono">ef_construction:128</span>（建图时搜索深度：越大越准、构建越慢）、
+        <span class="mono">m:16</span>（每个节点的邻居数：图越密越准、内存越大）。
+        <strong>dimension 来自索引代际的 embedding 配置</strong>——换模型换维度，就必须换代际，mapping 在建索引时才知道维度。
+      </p>
+
+      <h3>为什么一律 L2 归一化</h3>
+      <p>
+        OpenSearch 2.17 的 Lucene kNN 引擎支持 <span class="mono">l2</span> 与 <span class="mono">innerproduct</span>，
+        <strong>不支持 <span class="mono">cosine</span></strong>。本系统把所有向量做 L2 归一化（长度为 1），此时：
+      </p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;单位向量上的等价关系</span></div>
+        <pre><code>||a - b||² = ||a||² + ||b||² - 2·a·b
+           = 1 + 1 - 2·cos(a,b)
+           = 2 - 2·cos(a,b)
+
+<span class="c"># 所以 L2 距离越小 ⇔ cosine 相似度越大，排序完全等价</span></code></pre>
+      </div>
+      <p>
+        这也是 openai 适配器在返回后统一归一化的原因（<span class="mono">embedding.ts:165-167</span>）：不假设 provider 已经归一化，
+        在边界上兜底，保证索引空间与查询空间一致——索引里的向量和查询向量如果只有一边归一化，距离就不可比。
+      </p>
+
+      <h3>dynamic strict：多写一个字段就报错</h3>
+      <div class="callout decision">
+        <div class="callout-title">为什么不让 OpenSearch 自动猜类型</div>
+        <p>
+          默认的 <span class="mono">dynamic:true</span> 会给未知字段自动建 mapping——代码多写一个字段、或者字段拼错名字，
+          会“悄悄”以错误类型进索引，查询时才发现对不上。本系统 <span class="mono">dynamic:"strict"</span>：
+          写入未声明字段直接报错。这个决定把“schema 漂移”从运行期查询问题提前到写入期失败，fail closed。
+          <span class="mono">bbox</span> / <span class="mono">table_ref</span> 则显式 <span class="mono">enabled:false</span>（存而不索引）：
+          它们只用于证据定位回显，不需要被检索。
+        </p>
+      </div>
+
+      <h3>物理索引名与读写别名</h3>
+      <p>
+        物理索引名 <span class="mono">kb-chunks-${generationId.replace(/:/g,"-")}</span>
+        （<span class="mono">opensearch.ts:267-270</span>，冒号在 OS 索引名中非法），形如
+        <span class="mono">kb-chunks-gen-&lt;指纹&gt;-&lt;序号&gt;</span>。别名（给物理索引起的稳定外号，切换索引时改别名指向即可，读写方无感）
+        <span class="mono">kb-chunks-read</span> / <span class="mono">kb-chunks-write</span> 定义在
+        <span class="mono">generations.ts:23-24</span>。客户端是原生 fetch 封装，每请求 30s 超时（<span class="mono">opensearch.ts:55</span>）；
+        bulk（NDJSON 批量写入格式，每行一个 JSON）任一 item 出错即整体抛错（170-189）；
+        <span class="mono">update_by_query</span> / <span class="mono">delete_by_query</span>（按查询批量改/删）
+        带 <span class="mono">?refresh=true&amp;conflicts=proceed</span>；写入后显式 <span class="mono">os.refresh</span> 再翻转状态
+        （<span class="mono">indexer.ts:509</span>）。
       </p>
 
       <h3>写入路径：buffer → segment → refresh → merge</h3>
       <div class="stack">
-        <div class="stack-row"><b>1. 写入 buffer</b><span>文档先进入内存缓冲与 translog（预写日志），此时还不可搜。</span><span class="tag badge">内存</span></div>
-        <div class="stack-row"><b>2. refresh</b><span>默认每秒把 buffer 生成一个新 segment，打开搜索器，文档变得可搜；这就是“近实时”。</span><span class="tag badge">可见</span></div>
+        <div class="stack-row"><b>1. 写入 buffer</b><span>文档先进入内存缓冲与 translog（预写日志：先记日志再改数据，断电也不丢），此时还不可搜。</span><span class="tag badge">内存</span></div>
+        <div class="stack-row"><b>2. refresh</b><span>默认每秒把 buffer 生成一个新 segment（不可变段），打开搜索器，文档变得可搜；这就是“近实时”。</span><span class="tag badge">可见</span></div>
         <div class="stack-row"><b>3. flush</b><span>把 segment 落盘、清空 translog；更重的操作，不是每次写入都做。</span><span class="tag badge">持久</span></div>
         <div class="stack-row"><b>4. merge</b><span>后台把多个小 segment 合并成大 segment，删除标记的文档在合并时真正消失。</span><span class="tag badge">整理</span></div>
       </div>
@@ -222,13 +486,13 @@
       <p>
         这解释了一个常见现象：<span class="mono">bulk</span> 写入成功后立刻查询可能查不到，因为还没 refresh。
         本仓库在 <span class="mono">bulk</span> 之后显式 <span class="mono">refresh</span>，
-        再执行 <span class="mono">update_by_query</span> 把 staged 改成 active——否则更新脚本看不到刚写入的文档。
+        再执行 <span class="mono">update_by_query</span> 把 staged（发布中间态，暂不可查）改成 active（可查）——否则更新脚本看不到刚写入的文档。
         这是台账里记录的“bulk 后必须 refresh”的坑。
       </p>
 
       <h3>倒排索引：BM25 为什么能工作</h3>
       <p>
-        倒排索引不是“文档 → 词”，而是“词 → 文档列表”。写入时，分析器把文本切成 term，
+        倒排索引不是“文档 → 词”，而是“词 → 文档列表”。写入时，分析器把文本切成 term（词项），
         记录每个 term 出现在哪些文档、出现几次、在哪个位置。查询时，BM25 用三个因素打分：
       </p>
       <div class="grid grid-3">
@@ -245,34 +509,11 @@
 <span class="c"># k1 控制词频饱和，b 控制长度归一强度</span></code></pre>
       </div>
 
-      <h3>中文分词：为什么需要 smartcn</h3>
-      <p>
-        英文按空格切词，中文没有空格。默认 standard 分析器会把连续中文切成单字，
-        “差旅制度”变成“差”“旅”“制”“度”，BM25 的区分度大幅下降。
-        <span class="mono">analysis-smartcn</span> 是 Lucene 的中文分析插件，基于词典 + 统计模型做分词，
-        能把“一线城市住宿标准”切成有意义的词。
-      </p>
-      <p>
-        索引 mapping 里 <span class="mono">body</span>、<span class="mono">context_prefix</span>、
-        <span class="mono">section_path</span> 都用 <span class="mono">smartcn</span>；
-        <span class="mono">doc_title</span>、<span class="mono">codes</span> 等用 <span class="mono">keyword</span>，
-        因为需要精确匹配或聚合。
-      </p>
-
-      <div class="callout info">
-        <div class="callout-title">分词发生在写入时，不是查询时</div>
-        <p>
-          mapping 里声明的 analyzer 主要在<strong>索引时</strong>把文本切成 term；
-          查询时用相同分析器处理查询词，才能对上。如果中途换分词器，已有索引里的 term 不会变，
-          所以必须新建索引代际重建——这就是“mapping 版本”存在的原因。
-        </p>
-      </div>
-
       <h3>kNN：HNSW 图是怎么找“最近邻”的</h3>
       <p>
         向量检索不是把查询向量和所有文档算一遍距离（那样 O(N) 太慢）。HNSW
-        （Hierarchical Navigable Small World）构建一个多层图：上层稀疏、长跳，下层稠密、短跳。
-        查询从上层入口开始，贪心地往“更近的邻居”走，逐层下降，最终在底层找到近似最近邻。
+        构建一个多层图：上层稀疏、长跳，下层稠密、短跳。查询从上层入口开始，贪心地往“更近的邻居”走，
+        逐层下降，最终在底层找到近似最近邻。
       </p>
 
       <div class="diagram">
@@ -290,39 +531,20 @@
       <p>
         <span class="mono">m=16</span> 控制每个节点的邻居数（图越密越准、内存越大）；
         <span class="mono">ef_construction=128</span> 控制构建时的搜索深度（越大越准、构建越慢）。
-        这些参数在 mapping 里固定，改动等于换索引结构，必须重建。
-      </p>
-
-      <h3>为什么用 L2 而不是 cosine</h3>
-      <p>
-        OpenSearch 2.17 的 Lucene kNN 引擎支持 <span class="mono">l2</span> 与
-        <span class="mono">innerproduct</span>，不支持 <span class="mono">cosine</span>。
-        本系统把所有向量做 L2 归一化（长度为 1），此时：
-      </p>
-      <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;单位向量上的等价关系</span></div>
-        <pre><code>||a - b||² = ||a||² + ||b||² - 2·a·b
-           = 1 + 1 - 2·cos(a,b)
-           = 2 - 2·cos(a,b)
-
-<span class="c"># 所以 L2 距离越小 ⇔ cosine 相似度越大，排序完全等价</span></code></pre>
-      </div>
-      <p>
-        这也是 OpenAI 适配器在返回后统一归一化的原因：不假设 provider 已经归一化，
-        在边界上兜底，保证索引空间与查询空间一致。
+        这些参数在 mapping 里固定，改动等于换索引结构，必须重建（递增 MAPPING_VERSION → 新代际）。
       </p>
 
       <h3>filter 与 post_filter：为什么前者是安全边界</h3>
       <p>
-        <span class="mono">post_filter</span> 是“先召回 top-k，再过滤”。如果 top-50 里有 40 条是
-        用户无权看的，过滤后只剩 10 条，召回质量骤降；更严重的是，未授权内容已经进入了打分、
-        排序、甚至日志。本系统要求<strong>前置过滤</strong>：tenant、ACL token、state、时效
-        都作为 <span class="mono">bool.filter</span> 或 kNN 的 <span class="mono">filter</span> 下推，
-        不满足的文档根本不参与打分。
+        <span class="mono">post_filter</span>（先召回 top-k 再过滤）是检索安全的大坑。如果 top-50 里有 40 条是
+        用户无权看的，过滤后只剩 10 条，召回质量骤降；更严重的是，未授权内容已经进入了打分、排序、日志——
+        <strong>泄漏面在过滤之前就形成了</strong>。本系统要求前置过滤（prefilter，打分前就把不满足条件的文档排除）：
+        tenant、ACL token、state、时效都作为 <span class="mono">bool.filter</span> 或 kNN 的 <span class="mono">filter</span> 下推，
+        不满足的文档根本不参与打分。四个子句的逐条拆解在 Step 6（<span class="mono">buildPrefilter</span>），此处先看结构：
       </p>
 
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;两路共用同一套前置过滤</span></div>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;两路共用同一套前置过滤（search.ts:136-151）</span></div>
         <pre><code>{
   <span class="s">"bool"</span>: {
     <span class="s">"filter"</span>: [
@@ -338,115 +560,147 @@
 }</code></pre>
       </div>
 
-      <h3>索引 mapping：每个字段都有明确用途</h3>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>字段</th><th>类型</th><th>用途</th></tr></thead>
-          <tbody>
-            <tr><td class="mono">tenant_id / doc_id / version_id / chunk_id</td><td>keyword</td><td>隔离、定位、去重</td></tr>
-            <tr><td class="mono">acl_tokens</td><td>keyword</td><td>前置过滤；只投影 allow 规则</td></tr>
-            <tr><td class="mono">state</td><td>keyword</td><td>staged / active / retired；查询只认 active</td></tr>
-            <tr><td class="mono">generation_id</td><td>keyword</td><td>代际隔离与对账</td></tr>
-            <tr><td class="mono">body / context_prefix / section_path</td><td>text(smartcn)</td><td>BM25 词法召回</td></tr>
-            <tr><td class="mono">codes</td><td>keyword</td><td>精确编号/型号/错误码，exact 路由加权</td></tr>
-            <tr><td class="mono">embedding</td><td>knn_vector</td><td>HNSW 语义召回</td></tr>
-            <tr><td class="mono">effective_from / effective_to</td><td>date</td><td>业务时效过滤</td></tr>
-            <tr><td class="mono">page / bbox / table_ref / block_ids</td><td>integer / object</td><td>证据定位；bbox 与 table_ref 只存不索引</td></tr>
-          </tbody>
-        </table>
-      </div>
-
       <h2 data-kicker="Generations">索引代际：为什么不能“原地更新”</h2>
       <p>
         索引不是永久稳定的：切块算法变了、embedding 模型换了、分词器升级了、mapping 字段改了。
         如果直接在原索引上写入新向量，新旧向量空间会混在一起，相似度不可比，检索结果不可解释。
-        解决办法是<strong>代际（generation）</strong>：每一套管线配置生成一个新的物理索引，
-        构建完成、校验通过后，再整体切换。
+        解决办法是<strong>代际（generation，用同一套管线配置构建出来的一个物理索引版本）</strong>：
+        每一套管线配置生成一个新的物理索引，构建完成、校验通过后，再整体切换——
+        蓝绿（blue-green，新旧两套并存、验证后平滑切换、随时可回退的发布方式）。
       </p>
 
-      <div class="diagram">
-        <div class="flow wrap">
-          <span class="node accent"><b>gen A</b><span>旧 embedding</span></span>
-          <span class="node done"><b>active</b><span>线上查询</span></span>
-        </div>
-        <div class="flow wrap" style="margin-top:10px">
-          <span class="node purple"><b>gen B</b><span>新 embedding / 新切块</span></span>
-          <span class="arrow">→</span>
-          <span class="node"><b>building</b><span>全量构建</span></span>
-          <span class="arrow">→</span>
-          <span class="node teal"><b>ready</b><span>校验文档数/chunk/ACL 抽样</span></span>
-          <span class="arrow">→</span>
-          <span class="node done"><b>active</b><span>manifest 翻转 + 别名切换</span></span>
-          <span class="arrow">→</span>
-          <span class="node"><b>gen A retired</b><span>只读保留</span></span>
-        </div>
+      <div class="stateflow">
+        <span class="state done">building<div>全量构建中</div></span>
+        <span class="state-arrow">→</span>
+        <span class="state warn">ready<div>校验通过待激活</div></span>
+        <span class="state-arrow">→</span>
+        <span class="state active">active<div>线上唯一查询入口</div></span>
+        <span class="state-arrow">→</span>
+        <span class="state bad">retired<div>只读保留 / 等清理</div></span>
       </div>
+      <p class="small">
+        状态机存于 <span class="mono">index_generation</span> 表；同一时刻只允许一个 active。
+        单文档增量索引永远写进 active 代际（同指纹复用，<span class="mono">generations.ts:110-154</span>）。
+      </p>
 
       <h3>指纹：什么变化会触发新代际</h3>
-      <p>
-        <span class="mono">pipelineFingerprint()</span> 对以下配置做规范化 JSON 的 sha256 前 16 位：
-        <span class="mono">index_pipeline_version</span>、<span class="mono">chunker</span>、
-        <span class="mono">contextualizer</span>、<span class="mono">embedding{provider,model,dimension}</span>、
-        <span class="mono">mapping_version</span>。任何一项变化，指纹就变，旧代际不能承接新写入。
-      </p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;pipelineVersion.ts:32-35 + 8-14</span></div>
+        <pre><code><span class="c">// 管线五成分（任一变化 → 指纹变）：</span>
+pipeline = { index_pipeline_version: <span class="s">"5.0.0"</span>,       <span class="c">// INDEX_PIPELINE_VERSION</span>
+             chunker: <span class="s">"1.0.0"</span>, contextualizer: <span class="s">"1.0.0"</span>,
+             embedding: { provider, model, dimension },
+             mapping_version: <span class="s">"1.0.0"</span> }
+
+<span class="c">// 指纹 = 键排序 JSON 的 sha256 前 16 位（跨进程一致，不依赖对象字段顺序）</span>
+fingerprint = sha256(JSON.stringify(sortKeys(pipeline))).slice(0, 16)</code></pre>
+      </div>
       <p>
         如果当前 active 代际的指纹与新配置不一致，单文档索引会直接抛
-        <span class="mono">PipelineChangedError</span>，要求先做全量蓝绿重建。
-        这是刻意的 fail closed：宁可停下来重建，也不把新向量写进旧空间。
+        <span class="mono">PipelineChangedError</span>（<span class="mono">generations.ts:123-128</span>），
+        要求先做全量蓝绿重建。这是刻意的 fail closed：宁可停下来重建，也不把新向量写进旧空间。
+        另一个方向同样拒绝：库里已有 published 内容但没有 active 代际时，激活空代际会把所有 manifest
+        指到空索引——防空窗守卫直接抛错，要求 rebuild（131-142）。
+      </p>
+      <p>
+        建代际本身也有并发保护：<span class="mono">createGeneration</span>（157-209）在
+        <span class="mono">pg_advisory_xact_lock(727005)</span>（PG 咨询锁：按自定义编号串行化关键段）下取“同指纹序号 MAX+1”（不是 COUNT+1——
+        building 残留清理后 COUNT+1 会撞主键），generationId 形如 <span class="mono">gen:&lt;指纹&gt;:&lt;序号&gt;</span>，
+        INSERT building 行后立刻创建物理索引。
       </p>
 
-      <h3>物理索引与别名：别名不是正确性</h3>
-      <p>
-        物理索引名是 <span class="mono">kb-chunks-gen-&lt;指纹&gt;-&lt;序号&gt;</span>。
-        读别名 <span class="mono">kb-chunks-read</span>、写别名
-        <span class="mono">kb-chunks-write</span> 指向当前 active 代际。
-        别名只用于运维路由，查询的正确性仍由 manifest 的
-        <span class="mono">active_index_generation</span> 决定。
-      </p>
+      <h3>activateGeneration 六步动画：别名双挂 → 事务翻转 → 摘旧</h3>
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="锁住新代际行 FOR UPDATE，状态必须是 building 或 ready，其它状态不可激活（generations.ts:226-236）。"><b>① 校验可激活</b><span>building/ready</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="别名先挂新：read 和 write 都加上新物理索引，此刻新旧双挂——旧 manifest 查旧代际、新 manifest 查新代际，两边都命中（244-246）。"><b>② 别名双挂</b><span>read+write → 新</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="同一个 PG 事务里：旧 active 代际 → retired，新代际 → active（248-260）。"><b>③ 状态翻转</b><span>旧 retired · 新 active</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="同事务继续：全部 manifest 的 active_index_generation 一次性指到新代际，fencing_token 全体 +1——旧任务手里的令牌全部过期（261-265）。"><b>④ manifest 全翻 + token+1</b><span>原子</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="同事务收尾：本代际 raw_chunk staged→active；旧代际 active chunk→retired；写 outbox 事件 index_generation.activated；COMMIT（266-289）。"><b>⑤ chunk 状态 + outbox</b><span>同事务</span></span>
+          <span class="arrow">→</span>
+          <span class="node dark" data-note="COMMIT 成功后才摘旧索引的别名（296-300）。中途任何一步失败：事务 ROLLBACK，别名只是多挂了一个指向，无副作用——这就是“无空窗”的次序秘密。"><b>⑥ 摘旧别名</b><span>commit 后</span></span>
+        </div>
+      </div>
 
       <div class="callout warn">
         <div class="callout-title">为什么不能只靠别名切换</div>
         <p>
           因为别名切换与 PG manifest 不在一个事务里。如果只信别名，切换瞬间可能出现
           “别名已指向新索引，但 manifest 还认为旧版本可见”的窗口。本系统让查询按 active 代际选择物理索引
-          （等价于显式限定代际），manifest 在同一事务里翻转；别名只是让运维和默认查询方便。
+          （等价于显式限定代际），manifest 在同一事务里翻转；别名只用于运维路由，不承担正确性（§4.6.1）。
+          次序是关键：先双挂（新旧都能查）→ 事务翻转（manifest 整体跳变）→ 再摘旧（旧索引退出）。
+          任何时刻都有至少一个索引可查。
         </p>
       </div>
 
-      <h2 data-kicker="Activation">单文档发布：五个阶段，两个“安全窗口”</h2>
+      <h2 data-kicker="Activation" id="sec-activate">单文档发布五阶段：无空窗发布的核心编排</h2>
       <p>
-        <span class="mono">indexVersion()</span> 是全系统最精细的一段编排。它要保证：
+        <span class="mono">indexVersion()</span>（<span class="mono">indexer.ts:267-607</span>）是全系统最精细的一段编排。它要保证：
         新版本构建期间旧版本可查；切换后新版本可查；任何一步失败都不会让文档“消失”。
+        触发条件：outbox（事务型发件箱：先把“要发的事件”和业务数据写进同一个数据库事务，之后再投递，保证不丢不重）收到 <span class="mono">version.parsed</span>（quality=passed）或
+        <span class="mono">quality_review_decided</span>（approve），入队 job（任务队列：数据库里的待办清单表，多进程认领执行）<span class="mono">index_version</span>，
+        幂等键（同一操作重复执行，结果和执行一次完全一样的键）<span class="mono">index:${docId}/${versionId}:${INDEX_PIPELINE_VERSION}</span>，
+        priority 3（<span class="mono">indexService.ts:143-193</span>）；确定性失败（AclMissing/VersionState/PipelineChanged）
+        转 outbox <span class="mono">index_version.rejected</span> 不重试。
       </p>
 
+      <h3>五阶段逐步动画（每步讲清失败时会怎样）</h3>
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="版本行 FOR UPDATE 锁定；manifest 栅栏优先：blocked 一律拒；quality_checked 时 ACL 预检无 allow → AclMissingError；published+current+OS 有 active → 幂等 recovery 直接成功（indexer.ts:280-357）。"><b>① 锁定判定</b><span>fresh/recovery/拒绝</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="不持数据库事务：loadVersion → chunkDocument → embedder.embed(contextPrefix+text)。慢操作放事务外，锁窗口最小（360-397）。失败：任务重试，无任何状态残留。"><b>② 无事务构建</b><span>切块+向量</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="重新锁版本与 manifest，核对 fencing token 未变；switchCurrentVersion（current=新、fallback=旧、token+1）+ raw_chunk 先 DELETE 后 INSERT + fresh：status→published、outbox version.published（399-482）。失败：ROLLBACK，一切如旧。"><b>③ manifest 切换事务</b><span>token+1</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="bulk 写 OS，_id=tenant|doc|version|chunkId，state=staged，codes=extractCodes（484-508）。失败：manifest 已指新但 fallback=旧，旧版本仍可查；恢复任务走 recovery 补齐。"><b>④ OS 写入 staged</b><span>bulk</span></span>
+          <span class="arrow">→</span>
+          <span class="node" data-note="显式 refresh——update_by_query 走搜索，bulk 后必须 refresh 才可见（509）；随后 staged→active（510-523）。"><b>⑤ refresh + 激活</b><span>staged→active</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="count 验证 active&gt;0，为 0 即抛错（fail closed），fallback 保持可查（525-539）。注意：此刻查询会同时看到新旧两版本，证据包打 conflict 标记。"><b>⑥ 可检索验证</b><span>count&gt;0</span></span>
+          <span class="arrow">→</span>
+          <span class="node dark" data-note="再次锁 manifest：assertActivatable(token)——删除/撤权并发时 token 已被提升，此处 fail closed 保留 staged 待清理；token 匹配才 confirmActivation 清 fallback（541-548）。"><b>⑦ 确认清 fallback</b><span>token 复核</span></span>
+          <span class="arrow">→</span>
+          <span class="node red" data-note="raw_chunk staged→active；旧版本 published→superseded(retired_at)；retireVersion 把 OS 里旧版本 chunk 置 retired + PG 同步（549-596）。崩溃在 ⑥⑦ 之间=窗口 B：双版本并存但都可见，恢复后收敛。"><b>⑧ 旧版退休</b><span>superseded</span></span>
+        </div>
+      </div>
+
+      <h3>五阶段的文字版（含代码位置与失败分支）</h3>
       <div class="timeline">
         <div class="timeline-item">
-          <b>阶段 1 · 锁版本与 manifest，判定路径</b>
-          <span>检查版本状态、ACL 预检（至少一条 allow，否则拒绝）、manifest 是否 blocked。
-          <span class="mono">quality_checked</span> → <span class="mono">indexing</span>；
-          <span class="mono">published</span> 且 current 是自己 → 幂等恢复路径。</span>
+          <b>阶段 1 · 锁版本与 manifest，判定路径（indexer.ts:277-357）</b>
+          <span>触发：job index_version 认领执行。做了：版本 <span class="mono">FOR UPDATE</span>；
+          manifest 栅栏优先（blocked 拒，抛 <span class="mono">ManifestBlockedError</span>）；
+          quality_checked 时 ACL 预检无 allow → <span class="mono">AclMissingError</span>；
+          published 且 current 是自己且 OS 有 active → 幂等 recovery 直接返回。
+          状态变化：fresh 路径 status quality_checked→indexing。失败：确定性错误转 rejected 不重试。</span>
         </div>
         <div class="timeline-item">
-          <b>阶段 2 · 无事务构建</b>
-          <span>读取 DocumentIR → 切块 → 批量 embedding。这一步可能耗时，不持有数据库事务。</span>
+          <b>阶段 2 · 无事务构建（360-397）</b>
+          <span>读取 DocumentIR → chunkDocument → <span class="mono">embedder.embed(chunks.map(c =&gt; contextPrefix+"\n"+c.text))</span>。
+          不持有任何数据库事务（耗时操作）。失败：任务按队列策略重试，无状态残留。</span>
         </div>
         <div class="timeline-item">
-          <b>阶段 3 · manifest 切换事务</b>
-          <span>重新锁版本与 manifest，检查 fencing token 未变；写
-          <span class="mono">current=new、fallback=old、token+1</span>；
-          插入 raw_chunk；版本置 <span class="mono">published</span>；写 outbox。
-          <strong>此时数据库认为新版本可见，但 OpenSearch 还没写入。</strong></span>
+          <b>阶段 3 · manifest 切换事务（399-482）</b>
+          <span>重新锁版本与 manifest，检查 fencing token 未变（变了抛 <span class="mono">StaleFencingTokenError</span>）；
+          <span class="mono">switchCurrentVersion</span>（current=new、fallback=旧、token+1）+ insertRawChunks（同 doc/version/generation 先 DELETE 后 INSERT）
+          + fresh：status→published、source_document.current_version_id=new、outbox <span class="mono">version.published</span>（priority 3）。
+          <strong>此时数据库认为新版本可见，但 OpenSearch 还没写入。</strong>失败：ROLLBACK，一切如旧。</span>
         </div>
         <div class="timeline-item">
-          <b>阶段 4 · OpenSearch 写入与激活</b>
-          <span>bulk 写 staged → refresh → update_by_query 改 active → count 验证。
-          若验证为 0，抛错；manifest 里 fallback=old，旧版本仍可查。</span>
+          <b>阶段 4 · OpenSearch 写入与激活（484-539）</b>
+          <span>bulk（state=staged）→ refresh → update_by_query staged→active → count 验证 active&gt;0。
+          验证为 0 抛错；manifest 里 fallback=旧，旧版本仍可查（fail closed，不产生“看不见任何版本”的瞬间）。</span>
         </div>
         <div class="timeline-item ok">
-          <b>阶段 5 · 确认与退休</b>
-          <span>再次锁 manifest，确认 token 未被删除/撤权提升；清 fallback；
-          raw_chunk 置 active；旧版本 <span class="mono">superseded</span>；
-          OpenSearch 旧版本 chunk 置 retired。</span>
+          <b>阶段 5 · 确认与退休（541-607）</b>
+          <span>再次锁 manifest：assertActivatable(token 匹配才继续) + confirmActivation（清 fallback）+
+          raw_chunk staged→active + 旧版本 published→superseded（被新版本取代的终态，retired_at）→
+          retireVersion：OS active→retired + PG 同步。失败：staged 内容保留待清理，fallback 保留，恢复任务重入收敛。</span>
         </div>
       </div>
 
@@ -457,14 +711,13 @@
           <h4>阶段 3 之后、阶段 4 之前崩溃</h4>
           <p>manifest 已指向新版本，但 OpenSearch 里新版本还没 active。查询按 manifest 允许
           current/fallback，旧版本仍在 fallback，所以<strong>旧内容仍可查</strong>。
-          恢复任务重新执行发布，走 recovery 路径补齐新版本。</p>
+          恢复任务重新执行发布，走 recovery 路径补齐新版本（indexer.ts:335）。</p>
         </div>
         <div class="card amber">
           <div class="card-kicker">窗口 B</div>
           <h4>阶段 4 之后、阶段 5 之前崩溃</h4>
           <p>新版本已 active，旧版本仍在 fallback。查询会同时看到两个版本，证据包会打
-          <span class="mono">conflict</span> 标记，进入冲突裁决。恢复后清 fallback，
-          旧版本退休。</p>
+          <span class="mono">conflict</span> 标记，进入冲突裁决。恢复后清 fallback，旧版本退休。</p>
         </div>
       </div>
 
@@ -472,11 +725,36 @@
         <div class="callout-title">为什么先切 manifest，再写 OpenSearch</div>
         <p>
           反过来的话，OpenSearch 先 active、manifest 还没切，查询会按旧 manifest 只允许旧版本，
-          新版本“写了但看不见”，浪费一次构建；更糟的是，如果构建耗时长，期间旧版本仍可查，
-          没问题，但删除/撤权可能已经发生，新版本会被错误地发布。
-          先切 manifest 并携带 token，让后续每个阶段都能用 token 校验“我是否已经过期”。
+          新版本“写了但看不见”，浪费一次构建；更糟的是，如果构建耗时长，期间删除/撤权可能已经发生，
+          新版本会被错误地发布。先切 manifest 并携带 token，让后续每个阶段都能用 token 校验“我是否已经过期”。
         </p>
       </div>
+
+      <h2 data-kicker="Fencing">fencing token：防“迟到的任务复活旧内容”</h2>
+      <p>
+        fencing token（栅栏令牌）是 manifest 行上的一个单调递增计数器。任何“重大可见性事件”——
+        发布切换、代际激活、删除、撤权——都会把它 +1。<strong>每个异步任务在动手前都必须拿着自己观察到的旧 token 复核</strong>，
+        token 变了说明世界已经前进，这个任务必须失败。
+      </p>
+      <div class="timeline">
+        <div class="timeline-item">
+          <b>场景：删除与索引任务赛跑</b>
+          <span>T1 任务开始索引 v2，阶段 1 观察到 token=5；T2 用户删除文档，
+          <span class="mono">blockDocument</span> 同事务把 token 提到 6 并 blocked=true；T1 继续跑完构建，
+          到阶段 5 复核 <span class="mono">assertActivatable(manifest, {fencingToken:5})</span> ——
+          期望 5、实际 6。</span>
+        </div>
+        <div class="timeline-item bad">
+          <b>结局：StaleFencingTokenError（visibility.ts:29-38 / 105-114）</b>
+          <span>错误消息原文：<span class="mono">fencing token 过期（迟到任务不得复活旧内容）: 任务=5 当前=6</span>。
+          新内容停留在 staged，由清理路径收走；已删除的内容<strong>不会</strong>因为这个迟到任务而重新可见。</span>
+        </div>
+      </div>
+      <p>
+        为什么不能用“查一下状态”代替 token？因为“读状态”和“写结果”之间永远有间隙，
+        竞态就藏在这个间隙里。token 把“我出发时世界是什么样”变成一个可携带、可比对的数字，
+        写入前对账一次即可。这也是分布式系统里 fencing 的经典用法（与存储租约防脑裂同构）。
+      </p>
 
       <h2 data-kicker="Visibility">删除与撤权：先竖栅栏，再慢慢清理</h2>
       <p>
@@ -497,12 +775,40 @@
       </div>
 
       <p>
-        <span class="mono">blockDocument()</span> 在同一个事务里做三件事：锁 manifest、
-        置 blocked、token+1、插入 <span class="mono">index_tombstone</span>。
-        即使物理清理还没完成，查询已经看不到内容。迟到的索引任务在执行前会
-        <span class="mono">assertActivatable()</span>，发现 token 不匹配就抛
-        <span class="mono">StaleFencingTokenError</span>，不会把旧内容写回去。
+        <span class="mono">blockDocument()</span>（<span class="mono">visibility.ts:181-227</span>）在同一个事务里做四件事：
+        锁 manifest、置 blocked=true（fallback 同步清 NULL）、token+1、插入
+        <span class="mono">index_tombstone</span>（墓碑：删除/撤权先立碑阻断，物理清理异步慢慢做）。
+        即使物理清理还没完成，查询已经看不到内容。
       </p>
+
+      <h3>applyTombstone：物理清理遍历所有代际</h3>
+      <p>
+        <span class="mono">applyTombstone</span>（<span class="mono">indexer.ts:643-718</span>）先在 PG 事务里
+        置 <span class="mono">applied_at</span> 并把 raw_chunk 置 retired（账本先行，阻断一切再激活路径），
+        然后<strong>遍历 index_generation 表里所有代际的物理索引</strong>（含 retired 未删的旧索引），
+        逐个 <span class="mono">delete_by_query</span> 物理删除。只清当前 active 索引是不够的——
+        旧代际如果还留着，重建/回退时旧内容就会复活。
+      </p>
+
+      <h3>撤权（ACL 收紧）：reindexDocAcl 的两种路径</h3>
+      <p>
+        ACL 变更事件（<span class="mono">acl.replaced</span> → job <span class="mono">reindex_doc_acl</span>）触发
+        <span class="mono">reindexDocAcl</span>（<span class="mono">indexer.ts:724-784</span>）：重算 allowTokens（仅 allow、排序）后分两路：
+      </p>
+      <div class="grid grid-2">
+        <div class="card teal">
+          <div class="card-kicker">还有 allow 规则</div>
+          <h4>update_by_query 重写 token</h4>
+          <p>OS 里该文档全部 chunk 的 <span class="mono">acl_tokens</span> 用 painless 脚本重写为新 token 集；
+          PG raw_chunk 同步更新。用户权限变化立即反映到前置过滤。</p>
+        </div>
+        <div class="card red">
+          <div class="card-kicker">allow 全被撤掉</div>
+          <h4>OS active→retired + acl_tokens='{}'</h4>
+          <p>fail closed：文档整体退出查询索引（state=retired），raw_chunk 的 acl_tokens 清空。
+          PDP（策略决策点：一段纯函数代码，输入“谁+哪份资源”，输出允许/拒绝）终审在查询侧兜底——即使索引残留，第 3 道门也会拒绝。</p>
+        </div>
+      </div>
 
       <h3>撤版：有 fallback 就回退，没有就阻断</h3>
       <div class="grid grid-2">
@@ -510,7 +816,7 @@
           <div class="card-kicker">有 fallback</div>
           <h4>旧版本恢复可见</h4>
           <p>撤掉 current 后，manifest 的 current 回退到 fallback，用户仍能看到上一版；
-          被撤版本的 chunk 由 tombstone 清理。</p>
+          被撤版本的 chunk 由 tombstone 清理（scope=version）。</p>
         </div>
         <div class="card red">
           <div class="card-kicker">无 fallback</div>
@@ -519,42 +825,105 @@
         </div>
       </div>
 
+      <h3>蓝绿重建：rebuildGeneration</h3>
+      <p>
+        治理入口 <span class="mono">POST /admin/index/rebuild</span>（<span class="mono">governance.ts:608</span>，
+        入队 rebuild_index，tenant=system、priority 2、max_attempts 2）触发
+        <span class="mono">rebuildGeneration</span>（<span class="mono">indexer.ts:797-885</span>）：
+        指纹未变且非 force 抛错（防无意义重建）；建新代际全量构建（单文档失败不阻断，记 skipped）→
+        校验（PG chunk 数 == OS 数；ACL 抽样 step=max(1,floor(n/10)) 要求 mismatch=0）→
+        ready + stats → <span class="mono">activateGeneration</span>。另有
+        <span class="mono">apps/api/src/scripts/reindex.ts</span>（<span class="mono">--mock</span> 强制 mock 指纹切换，用于演练蓝绿）
+        与 <span class="mono">scripts/reconcile.ts</span>（对账 ok=false 以退出码 1 结束，可挂 CI）。
+      </p>
+
       <div class="analogy">
         <div class="analogy-title">类比：图书馆换目录柜</div>
         <p>
           换目录柜时，不能先把旧柜子搬走再装新柜子，否则读者有一段时间查不到书。
           正确做法是新柜子先在后台装好、核对无误，再把“请查这里”的牌子换过去，
           旧柜子保留一段时间作为备份。manifest 是那块牌子，别名是临时指路牌，
-          旧版本是备份柜。
+          旧版本是备份柜。fencing token 则是牌子上每次更换都 +1 的编号——
+          拿着旧编号的调拨单（迟到任务）到柜台一律不受理。
         </p>
       </div>
 
-      <h2 data-kicker="Reconcile">对账：当两个存储不一致时，谁说了算</h2>
+      <h2 data-kicker="Reconcile">对账：11 项检查，每项查一种病</h2>
       <p>
         PG 与 OpenSearch 没有跨系统事务，所以必须有对账。运行
-        <span class="mono">make reconcile</span> 会检查七类东西：
+        <span class="mono">make reconcile</span>（<span class="mono">reconcile.ts:32-275</span>）逐项核对：
       </p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>检查</th><th>期望</th><th>不一致说明什么</th></tr></thead>
+          <thead><tr><th>检查项</th><th>期望</th><th>不一致说明什么病</th></tr></thead>
           <tbody>
-            <tr><td>active 代际存在</td><td>有且只有一个</td><td>激活流程异常或手工改库</td></tr>
-            <tr><td>物理索引存在</td><td>active 代际的索引可访问</td><td>索引被误删/未创建</td></tr>
-            <tr><td>读别名</td><td>只指向 active 物理索引</td><td>旧代际未摘除/别名漂移</td></tr>
-            <tr><td>文档数</td><td>PG manifest 文档数 = OS 有 active chunk 的文档数</td><td>发布未完成/清理未完成</td></tr>
-            <tr><td>chunk 数</td><td>PG raw_chunk active = OS active</td><td>写入丢失/重复</td></tr>
-            <tr><td>当前版本状态</td><td>manifest.current 对应版本为 published</td><td>状态机与 manifest 不一致</td></tr>
-            <tr><td>阻断文档残留</td><td>blocked 文档不应有 active chunk</td><td>物理清理未完成（可接受短窗口，但需收敛）</td></tr>
-            <tr><td>ACL 抽样</td><td>OS 的 acl_tokens 与 PG allow 规则一致</td><td>ACL 变更后未重索引</td></tr>
-            <tr><td>卡死 staged</td><td>无长期 staged chunk</td><td>发布流程中断</td></tr>
+            <tr><td class="mono">generation</td><td>存在 active 代际</td><td>无 active：全库不可查（激活流程异常或手工改库）</td></tr>
+            <tr><td class="mono">index_exists</td><td>active 代际物理索引可访问</td><td>索引被误删/未创建</td></tr>
+            <tr><td class="mono">alias</td><td>读别名唯一指向 active 物理索引</td><td>旧代际未摘除（双挂残留）或别名漂移</td></tr>
+            <tr><td class="mono">blocked_residue</td><td>blocked 文档无 active chunk</td><td>物理清理未完成（可接受短窗口，但需收敛）</td></tr>
+            <tr><td class="mono">no_current</td><td>无 current 的文档无 active chunk</td><td>撤版/异常后残留</td></tr>
+            <tr><td class="mono">current_visible</td><td>current/fallback 版本在索引中 active&gt;0</td><td><strong>空窗</strong>：manifest 说可见但索引里查不到</td></tr>
+            <tr><td class="mono">stale_active</td><td>非 current/fallback 版本不处于 active</td><td><strong>旧版本复活风险</strong>（这正是测试断言 superseded 不复发的对面）</td></tr>
+            <tr><td class="mono">current_status</td><td>current 版本状态 = published</td><td>状态机与 manifest 不一致（并发或手工改库）</td></tr>
+            <tr><td class="mono">acl_sample</td><td>OS acl_tokens 与 PG allow 规则一致（每 10 个抽 1，至少 1）</td><td>ACL 变更后未重索引</td></tr>
+            <tr><td class="mono">chunk_total</td><td>PG active chunk 数 == OS active chunk 数</td><td>写入丢失或重复</td></tr>
+            <tr><td class="mono">stuck_staged</td><td>无超过 15 分钟的 staged chunk</td><td>发布流程中断在阶段 4（reconcile.ts:247）</td></tr>
+            <tr><td class="mono">pending_tombstone</td><td>无 applied_at IS NULL 的墓碑</td><td>物理清理任务卡死/未跑</td></tr>
           </tbody>
         </table>
       </div>
 
       <p>
         对账不是“自动修复”，而是“发现漂移并让人决定”。自动修复很容易在错误假设下扩大问题；
-        对账报告给出具体 subject 和 detail，运维据此决定重索引、重建还是回滚。
+        对账报告给出具体 subject 和 detail，<span class="mono">ok=false</span> 时退出码 1（可挂 CI 门禁），
+        运维据此决定重索引、重建还是回滚。
       </p>
+
+      <h2 data-kicker="Parameters">参数与配置：当前是什么、改了会怎样</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>参数 / 常量</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">childMaxChars</td><td>600</td><td class="mono">chunker.ts:73（代码常量）</td><td>调大→子块语义更全但向量稀释、召回变粗；调小→命中更准但 parent 扩展更频繁。改动需递增 CHUNKER_VERSION</td></tr>
+            <tr><td class="mono">parentMaxChars</td><td>1600</td><td class="mono">chunker.ts:74</td><td>调大→证据更完整但吃上下文预算（Step 6 证据包预算 12000 字符）；调小→链式 parent 变多</td></tr>
+            <tr><td class="mono">tableRowGroup</td><td>6</td><td class="mono">chunker.ts:75</td><td>调大→行组 child 更长（仍受 600 约束的语义例外）；调小→单行成块，表头复述占比升高</td></tr>
+            <tr><td class="mono">INDEX_PIPELINE_VERSION</td><td>5.0.0</td><td class="mono">pipelineVersion.ts:8</td><td>索引管线总体语义版本；递增→指纹变→必须蓝绿重建</td></tr>
+            <tr><td class="mono">CHUNKER_VERSION</td><td>1.0.0</td><td class="mono">pipelineVersion.ts:9</td><td>切块语义变更时递增；也是索引 job 幂等键成分（INDEX_PIPELINE_VERSION）</td></tr>
+            <tr><td class="mono">CONTEXTUALIZER_VERSION</td><td>1.0.0</td><td class="mono">pipelineVersion.ts:10</td><td>前缀格式变更时递增（进 fingerprint）</td></tr>
+            <tr><td class="mono">MAPPING_VERSION</td><td>1.0.0</td><td class="mono">pipelineVersion.ts:11</td><td>mapping 字段/分析器变更时递增（进 fingerprint）</td></tr>
+            <tr><td class="mono">EMBEDDING_PROVIDER</td><td>mock</td><td class="mono">generations.ts:37（env）</td><td><strong>切换即改变指纹 → 必须蓝绿重建</strong>（POST /admin/index/rebuild），否则单文档索引抛 PipelineChangedError（fail closed）</td></tr>
+            <tr><td class="mono">EMBEDDING_MODEL / EMBEDDING_DIM</td><td>openai 必填</td><td class="mono">generations.ts:43-44</td><td>dim = OS mapping 向量维度；与模型实际输出不符，写入即抛错；同样进指纹</td></tr>
+            <tr><td class="mono">EMBEDDING_BASE_URL / EMBEDDING_API_KEY</td><td>无默认</td><td class="mono">embedding.ts:176-181</td><td>openai 时缺失启动即抛错（fail closed，不静默换 mock）</td></tr>
+            <tr><td class="mono">OPENSEARCH_NODE</td><td>无默认（compose 注入 http://opensearch:9200）</td><td class="mono">indexService.ts:36（env）</td><td>未配置启动抛错；健康脚本缺省 http://localhost:19200</td></tr>
+            <tr><td class="mono">analysis-smartcn 插件</td><td>启动时确保安装</td><td class="mono">infra/compose/docker-compose.yml:31-35</td><td>缺失则三个文本字段分词回退，中文检索质量崩坏</td></tr>
+            <tr><td>stuck-staged 阈值</td><td>15 分钟</td><td class="mono">reconcile.ts:247</td><td>对账判定发布卡死的窗口；调小更敏感、误报更多</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout decision">
+        <div class="callout-title">联动关系一句话</div>
+        <p>
+          切块参数 / 版本常量 / EMBEDDING_* 全部汇入<strong>同一个指纹</strong>。指纹一变：单文档索引立即 fail closed，
+          只有 <span class="mono">POST /admin/index/rebuild</span> 全量蓝绿重建一条路。这是“参数→指纹→代际”的因果链，
+          改任何一个都要想清楚重建成本。
+        </p>
+      </div>
+
+      <h2 data-kicker="Replicate">想复刻？照这个顺序做</h2>
+      <ol>
+        <li>建表：<span class="mono">index_generation</span>（generation_id/pipeline/fingerprint/status/physical_index）、
+        <span class="mono">query_visibility_manifest</span>（current/fallback/fencing_token/blocked/active_index_generation）、
+        <span class="mono">raw_chunk</span>（PG 账本）、<span class="mono">index_tombstone</span>（参考 <span class="mono">infra/migrations/012_index_generation.sql</span>）。</li>
+        <li>写确定性切块器：先语义单元分组（heading/table/文本），再父子块 + 句读切分 + hash；
+        用固定 fixture（金样测试数据：写死的输入与期望输出）锁“同输入必同输出”。</li>
+        <li>写 embedding 抽象 + mock 实现（同文本同向量），mapping 生成函数带 dynamic strict。</li>
+        <li>写代际管理：指纹计算、createGeneration（advisory lock + MAX+1 序号）、activateGeneration（别名双挂→事务翻转→摘旧）。</li>
+        <li>写单文档发布五阶段：每阶段一个事务边界，阶段 3 写 token、阶段 5 复核 token。</li>
+        <li>写守卫：PipelineChangedError（指纹不一致）、防空窗（有内容无 active 拒激活空代际）、AclMissingError（无 allow 拒索引）。</li>
+        <li>写删除/撤权：blockDocument 同事务四件事；applyTombstone 遍历所有代际；reindexDocAcl 两种路径。</li>
+        <li>写对账脚本：11 项检查 + 退出码；先跑绿再接 CI。</li>
+        <li>自测：<span class="mono">make test-index</span> / <span class="mono">make test-visibility</span> / <span class="mono">make reconcile</span>。</li>
+      </ol>
 
       <h2 data-kicker="Verification">验收：9 条索引 + 6 条可见性</h2>
       <div class="grid grid-2">
@@ -562,14 +931,15 @@
           <div class="card-kicker">test-index · 9/9</div>
           <h4>索引正确性</h4>
           <ul>
-            <li>无 allow ACL 文档拒绝进入查询索引</li>
+            <li>无 allow ACL 文档拒绝进入查询索引（indexing.test.ts:217）</li>
             <li>published + manifest current/fallback/token</li>
             <li>BM25(smartcn) / kNN(query.knn) / 精确编号 / ACL 预过滤 0 命中</li>
             <li>幂等重放无重复 chunk</li>
-            <li>过渡期 fallback 旧版本仍可查</li>
-            <li>管线指纹变更 fail closed</li>
-            <li>蓝绿重建 building→ready→active 无空窗</li>
-            <li>对账项全过、证据定位字段落索引</li>
+            <li>过渡期 fallback 旧版本仍可查（:386 无空窗）</li>
+            <li>管线指纹变更 fail closed（:479）</li>
+            <li>蓝绿重建 building→ready→active 无空窗（:504）</li>
+            <li>superseded 不复活（:469）</li>
+            <li>对账项全过、证据定位字段落索引（:550）</li>
           </ul>
         </div>
         <div class="card red">
@@ -605,11 +975,11 @@ $ make lint / typecheck # exit 0</code></pre>
           <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
           <tbody>
             <tr><td>kNN 报不支持 cosine</td><td>OS 2.17 lucene 引擎只支持 l2/innerproduct</td><td>向量统一 L2 归一化，用 l2；单位向量上排序等价</td></tr>
-            <tr><td>bulk 后 update_by_query 看不到新文档</td><td>还没 refresh</td><td>bulk 后显式 refresh</td></tr>
-            <tr><td>fencing_token 变成字符串拼接</td><td>pg bigint 以字符串返回</td><td>manifest 读取统一 <span class="mono">Number()</span></td></tr>
-            <tr><td>激活空代际导致全部不可见</td><td>库中已有 published 内容但无 active 代际</td><td>防空窗守卫：拒绝激活空代际，要求 rebuild</td></tr>
-            <tr><td>并发建代际重号</td><td>多个任务同时创建</td><td>PG advisory lock 串行化“检查→创建→激活”</td></tr>
-            <tr><td>删除后旧内容复活</td><td>迟到任务携带旧 token</td><td>激活前 <span class="mono">assertActivatable</span>，token 过期即失败</td></tr>
+            <tr><td>bulk 后 update_by_query 看不到新文档</td><td>还没 refresh</td><td>bulk 后显式 refresh（indexer.ts:509）</td></tr>
+            <tr><td>fencing_token 变成字符串拼接</td><td>pg bigint 以字符串返回</td><td>manifest 读取统一 <span class="mono">Number()</span>（visibility.ts:52-54）</td></tr>
+            <tr><td>激活空代际导致全部不可见</td><td>库中已有 published 内容但无 active 代际</td><td>防空窗守卫：拒绝激活空代际，要求 rebuild（generations.ts:131-142）</td></tr>
+            <tr><td>并发建代际重号</td><td>多个任务同时创建；序号空洞时 COUNT+1 撞主键</td><td>advisory lock 串行化 + 序号取 MAX+1（generations.ts:166-175）</td></tr>
+            <tr><td>删除后旧内容复活</td><td>迟到任务携带旧 token</td><td>激活前 <span class="mono">assertActivatable</span>，token 过期即失败；tombstone 清理遍历所有代际</td></tr>
             <tr><td>podman-compose run 误删 OpenSearch</td><td>本地工具怪癖</td><td><span class="mono">make up</span> 恢复；台账记录</td></tr>
           </tbody>
         </table>
@@ -640,6 +1010,7 @@ $ make lint / typecheck # exit 0</code></pre>
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">4abaa02 step(5): 切块、索引代际与可见性发布</span>。</p>
         <p><b>关键文件：</b><span class="mono">packages/retrieval/src/{chunker,embedding,mapping,opensearch,generations,indexer,visibility,reconcile}.ts</span>、<span class="mono">infra/migrations/012_index_generation.sql</span>。</p>
+        <p><b>本页事实来源：</b>真实代码勘误（2026-11）。</p>
       </div>
     </div>
   </main>
