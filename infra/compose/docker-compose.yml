@@ -252,6 +252,9 @@ services:
       dockerfile: apps/web/Dockerfile
     environment:
       WEB_PORT: "3000"
+      # Next standalone 会把 HOSTNAME 当绑定地址；容器内默认是容器 ID，
+      # 导致 127.0.0.1 healthcheck 拒连（unhealthy）。显式绑 0.0.0.0。
+      HOSTNAME: 0.0.0.0
       API_BASE_URL: http://api:8080
       KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/kb-local/protocol/openid-connect/token
       WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:-kb-local-dev-web-session-secret}
