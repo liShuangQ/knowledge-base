@@ -1,10 +1,10 @@
-# 企业级知识库 Makefile —— Step 10：自研 Harness 与有界 Agentic RAG
+# 企业级知识库 Makefile —— Step 11：评测框架、种子集与 CI 门禁
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -151,3 +151,26 @@ test-agent-e2e: ## Step 10：Agent 端到端（多步补证/引用可打开/SSE�
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run test:agent-e2e; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+eval-ci: ## Step 11：CI 评测回归（mock 全链路：泄露=0/注入=0/引用可打开/撤权删除闭环/检索防退化；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run eval -- --mode ci; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+eval-security: ## Step 11：安全评测（越权/跨租户/撤权/删除/注入硬门禁；泄露即非零退出；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run eval -- --mode security; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+eval-baseline: ## Step 11：真实质量基线（.env 真实 provider；消融 baseline/rerank/wiki/agent；写 docs/eval/baseline.md）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	pnpm --filter @kb/api run eval -- --mode baseline; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+ci: ## Step 11：合并门禁（eval-ci + eval-security + lint + typecheck 全绿才允许合并）
+	$(MAKE) eval-ci && $(MAKE) eval-security && $(MAKE) lint && $(MAKE) typecheck

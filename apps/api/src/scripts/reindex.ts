@@ -20,6 +20,7 @@ import {
 import { loadEnvFile } from "../lib/env.js";
 
 loadEnvFile();
+const force = process.argv.includes("--force");
 if (process.argv.includes("--mock")) {
   process.env["EMBEDDING_PROVIDER"] = "mock";
   delete process.env["EMBEDDING_MODEL"];
@@ -34,7 +35,7 @@ console.log(
 const pool = new Pool({ connectionString: process.env["DATABASE_URL"]! });
 try {
   const active = await getActiveGeneration(pool);
-  if (active && active.fingerprint === wantFp) {
+  if (active && active.fingerprint === wantFp && !force) {
     console.log(`reindex: no-op（active=${active.generation_id} 指纹已一致）`);
   } else {
     const t0 = Date.now();
@@ -44,7 +45,7 @@ try {
         os: new OpenSearchClient(process.env["OPENSEARCH_NODE"]!),
         embedder: buildEmbedder(pipeline.embedding),
       },
-      { force: false },
+      { force },
     );
     console.log(
       `reindex: generation=${result.generationId} docs=${result.docs} chunks=${result.chunks} skipped=${result.skipped.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,

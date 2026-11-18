@@ -122,6 +122,8 @@ export interface QueryResponse {
     wiki_recalls: number;
     pruned_candidates: number;
     dropped_claims: number;
+    /** Step 11：生成 usage（真实 provider 才有；mock 为 null；仅计量用） */
+    generation_usage?: { input_tokens: number; output_tokens: number } | null;
     /** Step 8：安全缓存命中重放标记（仅命中响应携带） */
     cache_hit?: boolean;
   };
@@ -304,7 +306,7 @@ async function executeQuery(
     pruned = pack.pruned;
   }
 
-  const baseMeta = {
+  const baseMeta: QueryResponse["meta"] = {
     route: search.route,
     principal_id: principal.principal_id,
     tenant_id: principal.tenant_id,
@@ -318,6 +320,7 @@ async function executeQuery(
     wiki_recalls: wikiRecalls,
     pruned_candidates: pruned,
     dropped_claims: 0,
+    generation_usage: null,
   };
 
   // ---- 无证据：拒答（fail closed，不进入生成）----
@@ -353,6 +356,7 @@ async function executeQuery(
         section_path: e.section_path,
       })),
     });
+    baseMeta.generation_usage = draft.usage ?? null;
   } catch (err) {
     if (!(err instanceof GenerationError)) throw err;
     const resp: QueryResponse = {

@@ -185,5 +185,9 @@ export function buildEmbedder(config: EmbeddingConfig): EmbeddingProvider {
     apiKey,
     model: config.model,
     dimension: config.dimension,
+    // Step 11：慢网关（内网共享推理层高峰期批延迟可达分钟级）需要更大的
+    // 超时与更小的批——超时仍是 fail closed（抛错重试），不静默降级
+    batchSize: Number(process.env["EMBEDDING_BATCH_SIZE"]) || 64,
+    timeoutMs: Number(process.env["EMBEDDING_TIMEOUT_MS"]) || 30_000,
   });
 }

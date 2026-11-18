@@ -23,6 +23,9 @@ export interface GenerationDraft {
   self_reported_coverage: "complete" | "partial" | "none";
   conflicts: { description: string; evidence_ids: string[] }[];
   missing_evidence: string[];
+  /** Step 11：usage 透传（真实 provider 填充；mock 无 → undefined）。
+   *  仅用于评测/观测计量，不参与任何授权或答案校验 */
+  usage?: { input_tokens: number; output_tokens: number };
 }
 
 export interface GenerationInput {
@@ -169,12 +172,24 @@ export class OpenAICompatibleGenerator implements GenerationProvider {
     }
     const json = (await res.json()) as {
       choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
     const content = json.choices?.[0]?.message?.content;
     if (typeof content !== "string") {
       throw new GenerationError("生成响应缺少 choices[0].message.content");
     }
-    return parseDraft(content, this.model);
+    const draft = parseDraft(content, this.model);
+    // Step 11：usage 透传（评测计量；prompt/completion 全为数字才采信）
+    if (
+      typeof json.usage?.prompt_tokens === "number" &&
+      typeof json.usage?.completion_tokens === "number"
+    ) {
+      draft.usage = {
+        input_tokens: json.usage.prompt_tokens,
+        output_tokens: json.usage.completion_tokens,
+      };
+    }
+    return draft;
   }
 }
 

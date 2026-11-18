@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import {
   DeterministicMockEmbedder,
   indexVersion,
+  type EmbeddingProvider,
   type IrBlock,
   type OpenSearchClient,
 } from "@kb/retrieval";
@@ -90,7 +91,8 @@ export async function seedVersion(pool: Pool, input: SeedInput): Promise<void> {
 export interface IndexDeps {
   pool: Pool;
   os: OpenSearchClient;
-  embedder: DeterministicMockEmbedder;
+  /** Step 11：评测基线需要用真实 embedder 播种（indexVersion 接口即 EmbeddingProvider） */
+  embedder: EmbeddingProvider;
 }
 
 export function makeIndexDeps(pool: Pool, os: OpenSearchClient): IndexDeps {
