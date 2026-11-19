@@ -1,10 +1,10 @@
-# 企业级知识库 Makefile —— Step 11：评测框架、种子集与 CI 门禁
+# 企业级知识库 Makefile —— Step 12：可观测性、压测、备份恢复与发布基线
 
 COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -61,27 +61,37 @@ test-quality: ## Step 4：质量门禁与 Worker 端到端（真实 PG/S3/clamd�
 
 test-index: ## Step 5：切块/向量/OpenSearch 索引集成（真实 PG/OS；需先 make up + make migrate）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:index; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-visibility: ## Step 5：可见性栅栏/代际切换/删除撤权（真实 PG/OS；需先 make up + make migrate）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:visibility; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-retrieval: ## Step 6：混合检索/RRF/重排/pre-baseline 防退化（真实 PG/OS；需先 make up + make migrate）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:retrieval; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-citation: ## Step 6：/query 证据包与引用可打开/版本正确（真实 PG/OS；需先 make up + make migrate）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:citation; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-query-security: ## Step 6：查询安全矩阵（越权/跨租户/伪造头/撤权后引用失效；需先 make up + make migrate）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:query-security; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 reconcile: ## Step 5：索引对账（文档数/chunk 数/ACL 抽样/当前版本数；漂移即非零退出）
@@ -98,7 +108,9 @@ fmt: ## 用 Prettier 格式化（提交前谨慎使用）
 
 test-feedback: ## Step 7：反馈提交/校验/级联失效（真实 PG/Keycloak；需先 make up + make migrate）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:feedback; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-e2e: ## Step 7：Playwright E2E 全流程（登录/上传/问答/证据/反馈/撤权/管理页；需先 make up）
@@ -106,32 +118,44 @@ test-e2e: ## Step 7：Playwright E2E 全流程（登录/上传/问答/证据/反
 
 test-documents-preview: ## Step 7 复核反馈：文件名/搜索/解析预览/业务域过滤（真实 PG/OS；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:documents-preview; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-injection: ## Step 8：提示注入防线（正文/表格/alt/邮件/网页；检索/引用/答案/SSE 不被操纵；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:injection; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-revocation: ## Step 8：撤权/删除/缓存/会话/审计加固（真实 PG/OS/Keycloak；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:revocation; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-wiki: ## Step 9：Wiki 编译/审核/回查原文（真实 PG/OS/Keycloak；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:wiki; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-wiki-acl: ## Step 9：Wiki claim 级权限/页面投影/标题泄露（真实 PG/OS/Keycloak；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:wiki-acl; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-wiki-invalidation: ## Step 9：Wiki 来源更新/删除/撤权/撤版立即失效（真实 PG/OS/Keycloak；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:wiki-invalidation; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-harness: ## Step 10：自研 Harness 单元测试（预算/transcript/工具授权/降级；纯 mock 无外部依赖）
@@ -139,17 +163,23 @@ test-harness: ## Step 10：自研 Harness 单元测试（预算/transcript/工�
 
 test-agent-security: ## Step 10：Agent 安全（principal 注入/越权工具/注入防线/SSE；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:agent-security; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-agent-budget: ## Step 10：Agent 预算（大量提议/循环/耗尽降级；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:agent-budget; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-agent-e2e: ## Step 10：Agent 端到端（多步补证/引用可打开/SSE；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:agent-e2e; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 eval-ci: ## Step 11：CI 评测回归（mock 全链路：泄露=0/注入=0/引用可打开/撤权删除闭环/检索防退化；需先 make up）
@@ -174,3 +204,15 @@ eval-baseline: ## Step 11：真实质量基线（.env 真实 provider；消融 b
 
 ci: ## Step 11：合并门禁（eval-ci + eval-security + lint + typecheck 全绿才允许合并）
 	$(MAKE) eval-ci && $(MAKE) eval-security && $(MAKE) lint && $(MAKE) typecheck
+
+backup: ## Step 12：备份 PG(pg_dump)/RustFS(卷 tar)/OS(mapping) → backups/backup-<ts>（含 SHA256SUMS）
+	./scripts/backup.sh
+
+backup-restore-check: ## Step 12：恢复演练：先备份再对账 PG 逐表/RustFS 字节/OS mapping+chunk 重建（写 drill-report.md）
+	./scripts/backup.sh && ./scripts/restore-drill.sh
+
+perf-smoke: ## Step 12：k6 压测冒烟（缓存重放/唯一问题/上传/混合并发；真实数据写 docs/perf/perf-smoke.md）
+	mkdir -p perf/out docs/perf && 	PERF_REPORT_DIR=perf/out k6 run perf/k6/smoke.js && 	node scripts/perf-report.mjs perf/out/k6-summary.json docs/perf
+
+security-check: ## Step 12：依赖审计(pnpm audit --prod，high/critical 即失败)+镜像清单+配置扫描(trivy)
+	./scripts/security-check.sh

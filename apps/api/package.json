@@ -48,10 +48,11 @@
     "@kb/agent-harness": "workspace:*",
     "@kb/contracts": "workspace:*",
     "@kb/policy": "workspace:*",
+    "@kb/retrieval": "workspace:*",
+    "@kb/telemetry": "workspace:*",
     "fastify": "^4.28.1",
     "jose": "^5.9.6",
-    "pg": "^8.12.0",
-    "@kb/retrieval": "workspace:*"
+    "pg": "^8.12.0"
   },
   "devDependencies": {
     "@types/node": "^20.14.15",

@@ -9,6 +9,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import { AuthError } from "../plugins/auth.js";
+import { tracer } from "../lib/telemetry.js";
 import {
   AgentInputError,
   runAgentQuery,
@@ -58,11 +59,20 @@ export async function agentRoutes(
           ? req.body.domain.trim()
           : undefined;
       try {
-        const resp = await runAgentQuery(deps, principal, {
-          question,
-          asOf,
-          domain,
-        });
+        const resp = await tracer.withSpan(
+          "http.agent_query",
+          {
+            route: "/agent/query",
+            has_as_of: Boolean(asOf),
+            has_domain: Boolean(domain),
+          },
+          () =>
+            runAgentQuery(deps, principal, {
+              question,
+              asOf,
+              domain,
+            }),
+        );
         // 日志只记 id/计数/停止原因（硬规则 8：问题/证据/答案不落日志）
         req.log.info(
           {

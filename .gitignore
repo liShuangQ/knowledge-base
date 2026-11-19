@@ -35,3 +35,7 @@ data/
 # ---- IDE ----
 .idea/
 .vscode/
+
+# Step 12：备份产物与压测原始输出
+backups/
+perf/out/

@@ -45,6 +45,8 @@ import {
   type SecureQueryCache,
 } from "../lib/secureCache.js";
 import { scanInjection, hasInjection } from "../lib/injectionGuard.js";
+import type { ActiveSpan, Tracer } from "@kb/telemetry";
+import { metrics as tm } from "@kb/telemetry";
 import { searchWikiClaims, RRF_K } from "@kb/retrieval";
 
 export interface QueryServiceDeps {
@@ -57,6 +59,8 @@ export interface QueryServiceDeps {
   cache?: SecureQueryCache;
   /** Step 9 Wiki 依赖（claim 召回 + 查询期精确门 + 回查 raw）；缺省禁用 */
   wiki?: WikiServiceDeps;
+  /** Step 12 可观测：span 树（retrieval→gates→rerank→evidence→generation→verify） */
+  tracer?: Tracer;
 }
 
 /** 响应中的 Wiki 导航上下文（§7.4：可附加，但不得单独支撑事实引用） */
@@ -179,11 +183,31 @@ export async function runQuery(
     }
   }
 
+  const started = Date.now();
   const resp = await executeQuery(deps, principal, input, {
     asOf,
     generation,
     onProgress: opts.onProgress,
   });
+  // Step 12 指标：区分简单查询（exact/semantic）与 Agent 查询的延迟/模式分布
+  const routeLabel = resp.meta.route;
+  tm.queryDuration.observe(
+    { route: routeLabel },
+    (Date.now() - started) / 1000,
+  );
+  tm.queryRequests.inc({ route: routeLabel, mode: resp.mode });
+  if (resp.meta.rerank_degraded) tm.degraded.inc({ kind: "rerank" });
+  if (resp.meta.cache_hit) tm.cacheHits.inc();
+  if (resp.meta.generation_usage) {
+    tm.generationTokens.inc(
+      { direction: "input", model: resp.meta.model },
+      resp.meta.generation_usage.input_tokens,
+    );
+    tm.generationTokens.inc(
+      { direction: "output", model: resp.meta.model },
+      resp.meta.generation_usage.output_tokens,
+    );
+  }
   // transient 生成失败不缓存（服务恢复后应重试）；其余（含拒答）可安全缓存
   if (cache && cacheKey && resp.refusal_reason !== "generation_unavailable") {
     cache.set(cacheKey, principal.tenant_id, resp);
@@ -204,16 +228,34 @@ async function executeQuery(
   const progress = ctx.onProgress ?? (() => undefined);
   const queryId = `q:${randomUUID()}`;
 
+  const noTracer: Tracer | undefined = deps.tracer;
+  const noopActive: ActiveSpan = {
+    setAttribute: () => undefined,
+    setStatus: () => undefined,
+  };
+  const span = async <T>(
+    name: string,
+    attrs: Record<string, string | number | boolean>,
+    fn: (a: ActiveSpan) => Promise<T>,
+  ): Promise<T> =>
+    noTracer ? noTracer.withSpan(name, attrs, fn) : fn(noopActive);
+
   // ---- 检索（第 2 道在 hybridSearch 内）----
   progress("retrieving");
-  const search = await hybridSearch(deps.search, {
-    question: input.question,
-    principal: {
-      principal_id: principal.principal_id,
-      group_ids: principal.group_ids,
-      tenant_id: principal.tenant_id,
-    },
-    asOf: ctx.asOf,
+  const search = await span("query.retrieval", {}, async (a) => {
+    const r = await hybridSearch(deps.search, {
+      question: input.question,
+      principal: {
+        principal_id: principal.principal_id,
+        group_ids: principal.group_ids,
+        tenant_id: principal.tenant_id,
+      },
+      asOf: ctx.asOf,
+    });
+    a.setAttribute("bm25_recalls", r.recalls.bm25);
+    a.setAttribute("vector_recalls", r.recalls.vector);
+    a.setAttribute("candidates", r.candidates.length);
+    return r;
   });
 
   // ---- Step 9：Wiki claim 召回（§7.2 W 路）----
@@ -264,7 +306,17 @@ async function executeQuery(
   );
 
   // ---- 第 3 道：PDP 批量复核（deny 优先；未明确允许即拒绝）----
-  const pdpAllowed = await gateByPdp(deps, principal, versionGated);
+  const pdpAllowed = await span(
+    "query.pdp_gate",
+    { in_candidates: versionGated.length },
+    async (a) => {
+      const allowed = await gateByPdp(deps, principal, versionGated);
+      const denied = versionGated.length - allowed.length;
+      a.setAttribute("denied", denied);
+      if (denied > 0) tm.aclDenied.inc({}, denied);
+      return allowed;
+    },
+  );
   progress("gating");
 
   // ---- 业务域过滤（Step 7 复核反馈）：授权门之后、重排之前按 PG 业务域收敛候选。
@@ -280,14 +332,19 @@ async function executeQuery(
 
   // ---- 重排（只改变已授权候选顺序，不引入新候选）----
   progress("reranking");
-  const rerank = await rerankCandidates(
-    {
-      question: search.normalized.normalized,
-      terms: search.normalized.terms,
-      codes: search.normalized.codes,
-      candidates: domainFiltered,
-    },
-    deps.reranker ? { provider: deps.reranker } : {},
+  const rerank = await span(
+    "query.rerank",
+    { provider: deps.reranker?.provider ?? "deterministic" },
+    () =>
+      rerankCandidates(
+        {
+          question: search.normalized.normalized,
+          terms: search.normalized.terms,
+          codes: search.normalized.codes,
+          candidates: domainFiltered,
+        },
+        deps.reranker ? { provider: deps.reranker } : {},
+      ),
   );
 
   // ---- 证据包（父块扩展/去重/多样性/预算/冲突标记）----
@@ -295,12 +352,21 @@ async function executeQuery(
   let evidence: EvidenceItem[] = [];
   let pruned = 0;
   if (rerank.ranked.length > 0 && ctx.generation) {
-    const pack = await buildEvidencePack(
-      deps.search.os,
-      physicalIndexName(ctx.generation.generation_id),
-      principal.tenant_id,
-      rerank.ranked.map((r) => r.candidate),
-      rerank.ranked.map((r) => r.score),
+    const pack = await span(
+      "query.evidence_pack",
+      { ranked: rerank.ranked.length },
+      async (a) => {
+        const p = await buildEvidencePack(
+          deps.search.os,
+          physicalIndexName(ctx.generation!.generation_id),
+          principal.tenant_id,
+          rerank.ranked.map((r) => r.candidate),
+          rerank.ranked.map((r) => r.score),
+        );
+        a.setAttribute("items", p.items.length);
+        a.setAttribute("pruned", p.pruned);
+        return p;
+      },
     );
     evidence = pack.items;
     pruned = pack.pruned;
@@ -346,16 +412,21 @@ async function executeQuery(
   progress("generating");
   let draft: GenerationDraft;
   try {
-    draft = await deps.generator.generate({
-      question: input.question,
-      evidences: evidence.map((e) => ({
-        evidence_id: e.evidence_id,
-        text: e.text,
-        context_prefix: e.context_prefix,
-        doc_title: e.doc_title,
-        section_path: e.section_path,
-      })),
-    });
+    draft = await span(
+      "query.generation",
+      { model: deps.generator.model },
+      () =>
+        deps.generator.generate({
+          question: input.question,
+          evidences: evidence.map((e) => ({
+            evidence_id: e.evidence_id,
+            text: e.text,
+            context_prefix: e.context_prefix,
+            doc_title: e.doc_title,
+            section_path: e.section_path,
+          })),
+        }),
+    );
     baseMeta.generation_usage = draft.usage ?? null;
   } catch (err) {
     if (!(err instanceof GenerationError)) throw err;
@@ -378,6 +449,7 @@ async function executeQuery(
 
   // ---- 第 5 道：确定性引用校验 + 注入防线 + 渲染 ----
   progress("verifying");
+  const verifyT0 = Date.now();
   const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
   const claims: VerifiedClaim[] = [];
   // 模型自报缺口先过注入防线（free text 进用户可见 gaps 的唯一来源）
@@ -465,6 +537,18 @@ async function executeQuery(
     gaps.push("证据未能支撑任何可验证结论，拒答。");
   }
 
+  if (deps.tracer) {
+    await deps.tracer.withSpan(
+      "query.verify",
+      {
+        kept_claims: claims.length,
+        dropped_claims: dropped,
+        conflicts: conflicts.length,
+        ms: Date.now() - verifyT0,
+      },
+      async () => undefined,
+    );
+  }
   const resp: QueryResponse = {
     query_id: queryId,
     mode,

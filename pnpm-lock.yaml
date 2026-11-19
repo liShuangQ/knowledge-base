@@ -44,6 +44,9 @@ importers:
       '@kb/retrieval':
         specifier: workspace:*
         version: link:../../packages/retrieval
+      '@kb/telemetry':
+        specifier: workspace:*
+        version: link:../../packages/telemetry
       fastify:
         specifier: ^4.28.1
         version: 4.29.1
@@ -170,6 +173,21 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^2.1.1
+        version: 2.1.9(@types/node@20.19.43)
+
+  packages/telemetry:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.14.15
+        version: 20.19.43
+      tsx:
+        specifier: ^4.19.0
+        version: 4.23.15
+      typescript:
+        specifier: ^5.5.4
+        version: 5.9.3
+      vitest:
+        specifier: ^2.0.5
         version: 2.1.9(@types/node@20.19.43)
 
 packages:

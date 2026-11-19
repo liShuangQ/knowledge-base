@@ -1,0 +1,23 @@
+{
+  "name": "@kb/telemetry",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Trace/指标/看板（Step 12）：零依赖 OTel 兼容 span 树 + Prometheus 文本暴露 + 管理端看板数据；脱敏由构造保证（只记 id/计数/耗时/状态，永不记内容）",
+  "main": "dist/index.js",
+  "types": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.15",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5"
+  }
+}

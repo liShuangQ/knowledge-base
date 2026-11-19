@@ -11,6 +11,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import { AuthError } from "../plugins/auth.js";
+import { tracer } from "../lib/telemetry.js";
 import {
   EvidenceNotFoundError,
   QueryInputError,
@@ -58,11 +59,20 @@ export async function queryRoutes(
           ? req.body.domain.trim()
           : undefined;
       try {
-        const resp = await runQuery(deps, principal, {
-          question,
-          asOf,
-          domain,
-        });
+        const resp = await tracer.withSpan(
+          "http.query",
+          {
+            route: "/query",
+            has_as_of: Boolean(asOf),
+            has_domain: Boolean(domain),
+          },
+          () =>
+            runQuery(deps, principal, {
+              question,
+              asOf,
+              domain,
+            }),
+        );
         // 日志不落问题/答案/证据内容（硬规则 8）；只记模式与计数
         req.log.info(
           {

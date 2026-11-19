@@ -56,6 +56,8 @@ import {
 import { DeterministicMockGenerator, parseDraft } from "./generationService.js";
 import { hasInjection } from "../lib/injectionGuard.js";
 import { writeSecurityAudit } from "./securityAudit.js";
+import type { Tracer } from "@kb/telemetry";
+import { metrics as tm } from "@kb/telemetry";
 import { DeterministicAgentProvider } from "./agentProvider.js";
 
 // ---------------------------------------------------------------------------
@@ -81,6 +83,8 @@ export interface AgentServiceDeps {
   budgetSpec?: Partial<BudgetSpec>;
   /** 业务 API 白名单（空 = 不注册 query_business_api，fail closed） */
   businessApi?: BusinessApiEndpoint[];
+  /** Step 12 可观测：Agent 运行 span + 指标 */
+  tracer?: Tracer;
 }
 
 export interface AgentRequestInput {
@@ -160,6 +164,7 @@ export async function runAgentQuery(
   }
 
   const queryId = `ar:${randomUUID()}`;
+  const startedAt = Date.now();
   // 每 run 证据仓：evidence_id → EvidenceItem（终局校验 + 持久化用）
   const evidenceStore = new Map<string, EvidenceItem>();
   const wikiContext: WikiContextItem[] = [];
@@ -323,6 +328,37 @@ export async function runAgentQuery(
     },
   };
   await persistAgentRun(deps, principal, resp);
+  // Step 12 指标：Agent 查询延迟/模式/降级/预算轨迹（无内容）
+  const agentMeta = resp.meta.agent;
+  tm.queryDuration.observe({ route: "agent" }, (Date.now() - startedAt) / 1000);
+  tm.queryRequests.inc({ route: "agent", mode: resp.mode });
+  if (agentMeta.degraded) tm.degraded.inc({ kind: "agent" });
+  tm.agentCost.inc({}, agentMeta.cost_estimate_usd);
+  tm.generationTokens.inc(
+    { direction: "input", model: agentMeta.provider },
+    agentMeta.usage.inputTokens,
+  );
+  tm.generationTokens.inc(
+    { direction: "output", model: agentMeta.provider },
+    agentMeta.usage.outputTokens,
+  );
+  if (deps.tracer) {
+    await deps.tracer.withSpan(
+      "agent.run",
+      {
+        outcome: agentMeta.outcome,
+        stop_reason: agentMeta.stop_reason,
+        rounds: agentMeta.rounds,
+        model_calls: agentMeta.model_calls,
+        tool_calls: agentMeta.tool_calls,
+        denied_tool_calls: agentMeta.denied_tool_calls,
+        evidence_count: agentMeta.evidence_count,
+        mode: resp.mode,
+        total_ms: Date.now() - startedAt,
+      },
+      async () => undefined,
+    );
+  }
   return resp;
 }
 

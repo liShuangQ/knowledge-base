@@ -15,6 +15,11 @@ import {
 } from "./lib/objectStore.js";
 import { uploadLimitsFromEnv, type UploadLimits } from "./lib/fileGuards.js";
 import { secureCacheFromEnv } from "./lib/secureCache.js";
+import {
+  telemetryConfigFromEnv,
+  tracer,
+  metrics as tm,
+} from "./lib/telemetry.js";
 import { runScanJob, recordScanUnavailable } from "./services/scanService.js";
 import {
   buildIndexServiceDeps,
@@ -37,6 +42,7 @@ import { governanceRoutes } from "./routes/governance.js";
 import { queryRoutes } from "./routes/query.js";
 import { agentRoutes } from "./routes/agent.js";
 import { feedbackRoutes } from "./routes/feedback.js";
+import { telemetryRoutes } from "./routes/telemetry.js";
 import { wikiRoutes } from "./routes/wiki.js";
 import {
   buildWikiCompilerFromEnv,
@@ -119,6 +125,18 @@ export async function buildApp(
   // 每个响应带 request_id 头，与错误体中的 request_id 一致，便于 trace
   app.addHook("onRequest", async (req, reply) => {
     reply.header("x-request-id", req.id);
+  });
+
+  // Step 12 HTTP 指标：按路由模式（非原始路径，避免查询串进标签）统计
+  // 请求数/延迟/错误类。仅计数与耗时，无内容。
+  app.addHook("onResponse", async (req, reply) => {
+    const route = req.routeOptions?.url ?? "unmatched";
+    const statusClass = `${Math.floor(reply.statusCode / 100)}xx`;
+    tm.httpRequests.inc({ route, status_class: statusClass });
+    tm.httpDuration.observe(
+      { route, status_class: statusClass },
+      reply.elapsedTime / 1000,
+    );
   });
 
   // 错误/404 处理器必须在路由插件注册之前挂载：Fastify 在插件封装上下文构建时
@@ -313,6 +331,7 @@ export async function buildApp(
     generator: buildGenerator(generationConfigFromEnv()),
     reranker: buildRerankerFromEnv(),
     cache: secureCache,
+    tracer,
     // Step 9：Wiki claim 召回 + 回查 raw（off 模式不接入，查询行为与 Step 8 一致）
     ...(wikiEnabled ? { wiki: wikiDeps } : {}),
     ...opts.queryDeps,
@@ -324,6 +343,7 @@ export async function buildApp(
     search: { pool, os: indexDeps.os, embedder: indexDeps.embedder },
     store,
     gateway: buildAgentGatewayFromEnv(),
+    tracer,
     budgetSpec: agentBudgetSpecFromEnv(),
     businessApi: businessApiFromEnv(),
     ...(wikiEnabled ? { wiki: wikiDeps } : {}),
@@ -334,6 +354,10 @@ export async function buildApp(
   await app.register(feedbackRoutes, { store, pool });
   // Step 9：Wiki 派生知识层（用户投影 + 管理审核/失效/血缘）
   await app.register(wikiRoutes, { deps: wikiDeps, store });
+  // Step 12：可观测出口（/metrics + 管理端 trace/看板；脱敏由构造保证）
+  await app.register(telemetryRoutes, {
+    metricsToken: telemetryConfigFromEnv().metricsToken,
+  });
 
   // Step 8：调试出口门控——OpenAPI 蓝图默认关闭（fail closed），
   // 显式 ENABLE_OPENAPI=1（本地/开发 compose）才暴露，避免生产面泄露路由拓扑

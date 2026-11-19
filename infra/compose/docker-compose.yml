@@ -45,6 +45,7 @@ services:
       memlock:
         soft: -1
         hard: -1
+    restart: unless-stopped
     ports:
       - "${OPENSEARCH_PORT:-19200}:9200"
     volumes:

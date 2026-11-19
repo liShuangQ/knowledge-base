@@ -5,6 +5,7 @@
  * 但治理类写入在路由层 await（成功响应 = 审计已落，测试可断言）。
  */
 import type { Pool } from "pg";
+import { metrics as tm } from "@kb/telemetry";
 
 export type SecurityAuditAction =
   | "access.denied"
@@ -35,6 +36,16 @@ export async function writeSecurityAudit(
   pool: Pool,
   entry: SecurityAuditEntry,
 ): Promise<void> {
+  // Step 12：审计事件计数（action 仅枚举值，无内容）
+  tm.securityAudit.inc({ action: entry.action, decision: entry.decision });
+  // 撤权/删除/撤版三类传播单独计量（§14.2 撤权传播）
+  if (
+    entry.action === "acl.replaced" ||
+    entry.action === "document.deleted" ||
+    entry.action === "version.retired"
+  ) {
+    tm.revocations.inc({ kind: entry.action });
+  }
   try {
     await pool.query(
       `INSERT INTO security_audit_log

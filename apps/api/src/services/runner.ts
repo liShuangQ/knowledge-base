@@ -15,6 +15,7 @@ import {
   type OutboxRecord,
 } from "../lib/queue.js";
 import { ClamdUnavailableError } from "../lib/clamd.js";
+import { metrics as tm } from "@kb/telemetry";
 
 export type JobHandler = (job: JobRecord) => Promise<void>;
 export type OutboxHandler = (event: OutboxRecord) => Promise<void>;
@@ -51,16 +52,29 @@ export async function runJobBatch(
     deps.batchSize ?? 5,
     Object.keys(deps.handlers), // 只认领本执行器处理的类型，不抢其他 Worker 的任务
   );
+  // Step 12：任务积压 gauge（pending 存量，按类型分维度；只查计数）
+  try {
+    const backlog = await deps.pool.query<{ job_type: string; n: string }>(
+      `SELECT job_type, COUNT(*) AS n FROM job WHERE status = 'pending' GROUP BY job_type`,
+    );
+    for (const row of backlog.rows) {
+      tm.jobBacklog.set({ type: row.job_type }, Number(row.n));
+    }
+  } catch {
+    // 指标失败不影响任务执行
+  }
   for (const job of jobs) {
     const handler = deps.handlers[job.job_type];
     if (!handler) {
       // 防御路径（类型过滤后正常不会发生）：按失败重试，不静默吞任务
       await failJob(deps.pool, job, `无已注册处理器: ${job.job_type}`);
+      tm.indexJobs.inc({ type: job.job_type, status: "failed" });
       continue;
     }
     try {
       await handler(job);
       await completeJob(deps.pool, job.id);
+      tm.indexJobs.inc({ type: job.job_type, status: "ok" });
     } catch (err) {
       if (
         err instanceof ClamdUnavailableError &&
@@ -72,6 +86,7 @@ export async function runJobBatch(
       }
       const message = err instanceof Error ? err.message : String(err);
       await failJob(deps.pool, job, message);
+      tm.indexJobs.inc({ type: job.job_type, status: "failed" });
     }
   }
   if (deps.outboxHandlers && Object.keys(deps.outboxHandlers).length > 0) {
