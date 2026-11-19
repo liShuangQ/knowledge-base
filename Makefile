@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check reconcile lint typecheck fmt
+.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -194,6 +194,19 @@ eval-security: ## Step 11：安全评测（越权/跨租户/撤权/删除/注入
 	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run eval -- --mode security; rc=$$?; \
 	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-graph: ## Step 13：GraphRAG 图层集成（抽取幂等/归一/血缘/ACL 继承 fail closed/跳数上限/引用可打开）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run test:graph; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+eval-graph: ## Step 13：GraphRAG 对照实验（真实 provider；rerank+graph 同数据集同跑；写 docs/eval/graph-experiment.md）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	pnpm --filter @kb/api run eval -- --mode graph; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 eval-baseline: ## Step 11：真实质量基线（.env 真实 provider；消融 baseline/rerank/wiki/agent；写 docs/eval/baseline.md）

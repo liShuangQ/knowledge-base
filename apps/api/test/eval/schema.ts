@@ -63,6 +63,7 @@ export const SLICE_MINIMUMS: Record<string, number> = {
   deletion: 4,
   injection: 6,
   agent: 8,
+  relation: 6,
 };
 
 export const MIN_TOTAL_CASES = 120;

@@ -55,6 +55,12 @@ import {
   type AgentQueryResponse,
 } from "../../src/services/agentService.js";
 import { DeterministicAgentProvider } from "../../src/services/agentProvider.js";
+import {
+  compileGraphVersion,
+  buildGraphExtractorFromEnv,
+  purgeGraphForDocs,
+  type GraphServiceDeps,
+} from "../../src/services/graphService.js";
 import { cleanupDocs, seedAndPublish } from "../querySeed.js";
 import {
   EVAL_DOCS,
@@ -72,7 +78,7 @@ export const TOP_K = 10;
 // 依赖装配
 // ---------------------------------------------------------------------------
 
-export type EvalMode = "ci" | "security" | "baseline";
+export type EvalMode = "ci" | "security" | "baseline" | "graph";
 
 export interface EvalDeps {
   pool: Pool;
@@ -84,6 +90,8 @@ export interface EvalDeps {
   /** wiki 消融配置启用时才非空 */
   wiki?: WikiServiceDeps;
   agentGateway?: AgentServiceDeps["gateway"];
+  /** Step 13：图消融（graph 配置）启用时装配 */
+  graph?: GraphServiceDeps & { os: OsClient };
   /** 供报告记录的版本信息 */
   versions: {
     embedder: string;
@@ -274,6 +282,38 @@ export async function cleanupEvalCorpus(deps: EvalDeps): Promise<void> {
     .catch(() => undefined);
 }
 
+/** Step 13：图消融前置——编译主租户全部语料（确定性抽取缺省，GRAPH_* 可选真实 LLM） */
+export async function compileEvalGraph(
+  deps: EvalDeps,
+): Promise<{ entities: number; edges: number; extractor: string }> {
+  if (!deps.graph) throw new Error("graph 依赖未装配");
+  const extractor = buildGraphExtractorFromEnv();
+  let entities = 0;
+  let edges = 0;
+  const latest = new Map<string, (typeof EVAL_DOCS)[number]>();
+  for (const doc of EVAL_DOCS) {
+    if (doc.tenantId !== EVAL_TENANT) continue;
+    const prev = latest.get(doc.docId);
+    if (!prev || prev.versionId < doc.versionId) latest.set(doc.docId, doc);
+  }
+  for (const doc of latest.values()) {
+    const r = await compileGraphVersion(deps.graph, extractor, {
+      tenantId: doc.tenantId,
+      docId: doc.docId,
+      versionId: doc.versionId,
+    });
+    entities += r.entities;
+    edges += r.edges;
+  }
+  return { entities, edges, extractor: extractor.name };
+}
+
+/** 图清理（评测语料 + 全部边与孤立实体） */
+export async function purgeEvalGraph(deps: EvalDeps): Promise<void> {
+  await purgeGraphForDocs(deps.pool, EVAL_TENANT, EVAL_DOC_IDS);
+  await purgeGraphForDocs(deps.pool, EVAL_TENANT_OTHER, EVAL_DOC_IDS);
+}
+
 /** wiki 消融前置：编译主租户全部语料（当前版本） */
 export async function compileEvalWiki(
   deps: EvalDeps,
@@ -314,6 +354,7 @@ export async function rankedForQuestion(
   question: string,
   asOf: string | null,
   useRerank: boolean,
+  augment?: (question: string) => Promise<RecallCandidate[]>,
 ): Promise<RankedOutcome> {
   const search = await hybridSearch(
     { pool: deps.pool, os: deps.os, embedder: deps.embedder },
@@ -333,11 +374,15 @@ export async function rankedForQuestion(
     store: deps.store,
     generator: deps.generator,
   };
-  const gated = await gateByManifest(
-    deps.pool,
-    principal.tenant_id,
-    search.candidates,
-  );
+  let pool0 = search.candidates;
+  if (augment) {
+    const extra = await augment(question);
+    if (extra.length > 0) {
+      const seen = new Set(pool0.map((c) => c.chunkId));
+      pool0 = [...pool0, ...extra.filter((c) => !seen.has(c.chunkId))];
+    }
+  }
+  const gated = await gateByManifest(deps.pool, principal.tenant_id, pool0);
   const pdp = await gateByPdp(queryDeps, principal, gated);
   let ordered: RecallCandidate[];
   if (useRerank) {
@@ -398,6 +443,8 @@ interface RunCtx {
   deps: EvalDeps;
   useWiki: boolean;
   gradeQuality: boolean;
+  /** Step 13：graph 消融——runQuery 与排序统计都注入图回查候选 */
+  useGraph: boolean;
 }
 
 /**
@@ -832,6 +879,7 @@ export async function runEvalSuite(
     deps,
     useWiki: opts.useWiki ?? false,
     gradeQuality: opts.gradeQuality ?? false,
+    useGraph: opts.config === "graph" && Boolean(deps.graph),
   };
   const isAgentConfig = opts.config === "agent";
   const useRerank = opts.useRerank ?? true;

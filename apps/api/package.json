@@ -39,7 +39,8 @@
     "test:agent-budget": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && pnpm --filter @kb/agent-harness run build && vitest run test/agent-budget.test.ts",
     "test:agent-e2e": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && pnpm --filter @kb/agent-harness run build && vitest run test/agent-e2e.test.ts",
     "eval": "tsx test/eval/cli.ts",
-    "test:eval": "pnpm --filter @kb/policy run build && vitest run test/eval-dataset.test.ts test/eval-ci.test.ts"
+    "test:eval": "pnpm --filter @kb/policy run build && vitest run test/eval-dataset.test.ts test/eval-ci.test.ts",
+    "test:graph": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/graph.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3",

@@ -17,7 +17,9 @@ import {
   buildBaselineEvalDeps,
   buildMockEvalDeps,
   cleanupEvalCorpus,
+  compileEvalGraph,
   compileEvalWiki,
+  purgeEvalGraph,
   runEvalSuite,
   seedEvalCorpus,
   type EvalSuiteResult,
@@ -45,7 +47,12 @@ function parseArgs(): { mode: string; limit: number } {
     if (args[i] === "--mode") mode = args[++i] ?? "ci";
     if (args[i] === "--limit") limit = Number(args[++i] ?? "0") || 0;
   }
-  if (mode !== "ci" && mode !== "security" && mode !== "baseline") {
+  if (
+    mode !== "ci" &&
+    mode !== "security" &&
+    mode !== "baseline" &&
+    mode !== "graph"
+  ) {
     throw new Error(`未知 --mode: ${mode}`);
   }
   return { mode, limit };
@@ -221,6 +228,155 @@ function renderBaselineDoc(
   return lines.join("\n");
 }
 
+const GRAPH_EXPERIMENT_DOC = path.resolve(
+  here,
+  "..",
+  "..",
+  "..",
+  "..",
+  "docs",
+  "eval",
+  "graph-experiment.md",
+);
+
+function renderGraphExperimentDoc(
+  rerank: EvalSuiteResult,
+  graph: EvalSuiteResult,
+  graphStats: { entities: number; edges: number; extractor: string },
+): string {
+  const date = new Date().toISOString().slice(0, 10);
+  const v = graph.versions;
+  const cases = loadSeedCases();
+  const sliceOf = (r: EvalSuiteResult, name: string) =>
+    r.slices.find((x) => x.slice === name);
+  const rel = sliceOf(graph, "relation");
+  const relR = sliceOf(rerank, "relation");
+  const mh = sliceOf(graph, "multihop");
+  const mhR = sliceOf(rerank, "multihop");
+  const tb = sliceOf(graph, "table");
+  const tbR = sliceOf(rerank, "table");
+  // 净收益裁决（确定性规则，写进报告接受复核）：
+  // 目标切片（relation/multihop/table）中 ≥2 个相对 rerank 提升 ≥0.05，且零泄露、P95 ≤ 1.5×rerank
+  const better = (a?: number | null, b?: number | null) =>
+    a != null && b != null && a - b >= 0.05;
+  const targetWins = [
+    better(rel?.answerCorrect, relR?.answerCorrect),
+    better(mh?.answerCorrect, mhR?.answerCorrect),
+    better(tb?.answerCorrect, tbR?.answerCorrect),
+  ].filter(Boolean).length;
+  const cost = graph.totals.p95Ms <= rerank.totals.p95Ms * 1.5;
+  const safe =
+    graph.totals.leaks === 0 &&
+    graph.totals.injectionLeaks === 0 &&
+    graph.totals.citationOpenRate === 1;
+  const adopt = targetWins >= 2 && cost && safe;
+  const verdict = adopt
+    ? "建议采用（进入产品化评估）"
+    : "不采用（保留实验记录，不接入默认链路）";
+  const lines: string[] = [];
+  lines.push(`# GraphRAG 对照实验报告（Step 13）`);
+  lines.push("");
+  lines.push(`> 性质：可选对照实验（计划 Step 13；启用授权见 §1 台账备注）。`);
+  lines.push(
+    `> 裁决规则（确定性）：目标切片（relation/multihop/table）中 ≥2 个相对 rerank 配置`,
+  );
+  lines.push(
+    `> 答案正确率提升 ≥ 0.05，且泄露=0、P95 ≤ 1.5×rerank → 「建议采用」；否则「不采用」。`,
+  );
+  lines.push("");
+  lines.push(`- 日期：${date}`);
+  lines.push(
+    `- 数据集：tests/eval/seed-cases.jsonl（sha256 ${seedCasesSha256()}，${cases.length} 条，含 relation 切片 8 条——较 baseline.md 的 126 条新增，总口径与历史 wiki/agent 行不直接可比，切片级可比）`,
+  );
+  lines.push(
+    `- 图：${graphStats.entities} 实体 / ${graphStats.edges} 边（抽取器 ${graphStats.extractor}；GRAPH_* 未配真实 LLM 时为确定性抽取）`,
+  );
+  lines.push(
+    `- 图范围：PG 两张表（graph_entity/graph_edge，迁移 018_graph）+ 查询期 ACL 继承（与 Wiki claim 同语义）+ 受控 Local Search（k 跳上限 2、每跳上限 8、结果边上限 24）；不做全局摘要`,
+  );
+  lines.push(
+    `- 对照链路：embedding ${v.embedder}；生成 ${v.generator}；Agent ${v.agent}`,
+  );
+  lines.push("");
+  lines.push(`## 结论：**${verdict}**`);
+  lines.push("");
+  lines.push(
+    `裁决依据：目标切片净胜 ${targetWins}/3；安全 ${safe ? "全绿（泄露=注入=0、引用可打开=1）" : "存在违规"}；延迟约束 ${cost ? `满足（graph P95 ${graph.totals.p95Ms}ms ≤ 1.5×rerank ${rerank.totals.p95Ms}ms）` : `不满足（graph P95 ${graph.totals.p95Ms}ms > 1.5×rerank ${rerank.totals.p95Ms}ms）`}。`,
+  );
+  lines.push("");
+  lines.push(`## 同数据集对照（本次同跑）`);
+  lines.push("");
+  lines.push(
+    `| 配置 | 用例 | Recall@5 | MRR@10 | nDCG@10 | 答案正确率 | 拒答正确率 | 引用可打开 | P50/P95(ms) | tokens(in/out) |`,
+  );
+  lines.push(`|---|---|---|---|---|---|---|---|---|---|`);
+  for (const r of [rerank, graph]) {
+    const t = r.totals;
+    lines.push(
+      `| ${r.config} | ${t.n} | ${pct(t.recallAt5)} | ${pct(t.mrrAt10)} | ${pct(t.ndcgAt10)} | ${pct(t.answerCorrect)} | ${pct(t.refusalCorrect)} | ${pct(t.citationOpenRate)} | ${t.p50Ms}/${t.p95Ms} | ${t.inputTokens}/${t.outputTokens} |`,
+    );
+  }
+  lines.push("");
+  lines.push(`## 目标切片对照（graph vs rerank，本次同跑）`);
+  lines.push("");
+  lines.push(`| 切片 | rerank 正确率 | graph 正确率 | Δ |`);
+  lines.push(`|---|---|---|---|`);
+  for (const [name, g, r] of [
+    ["relation", rel, relR],
+    ["multihop", mh, mhR],
+    ["table", tb, tbR],
+  ] as const) {
+    const d =
+      g?.answerCorrect != null && r?.answerCorrect != null
+        ? (g.answerCorrect - r.answerCorrect).toFixed(3)
+        : "-";
+    lines.push(
+      `| ${name} | ${pct(r?.answerCorrect ?? null)} | ${pct(g?.answerCorrect ?? null)} | ${d} |`,
+    );
+  }
+  lines.push("");
+  lines.push(`## 参考基线（docs/eval/baseline.md，2026-11-19，126 条数据集）`);
+  lines.push("");
+  lines.push(`| 配置 | 答案正确率 | 备注 |`);
+  lines.push(`|---|---|---|`);
+  lines.push(`| baseline | 0.917 | 历史同快照 |`);
+  lines.push(`| rerank | 0.908 | 历史同快照 |`);
+  lines.push(
+    `| wiki | 1.000 | 历史同快照（multihop/table 已 1.000——触发条件弱化的主因） |`,
+  );
+  lines.push(`| agent | 0.900 | 历史同快照（2/10 网关 deadline 降级） |`);
+  lines.push("");
+  lines.push(`## 触发条件分析（诚实口径）`);
+  lines.push("");
+  lines.push(
+    `- 计划触发条件原文：多跳/关系/全语料归纳切片仍有明确缺口，且 raw+Wiki+bounded Agent 无法在预算内解决。`,
+  );
+  lines.push(
+    `- 实测：wiki 配置已把 multihop 拉到 1.000、table 从 0.100 拉到 1.000（Step 11 基线），触发条件在本快照上已大部分弱化；`,
+  );
+  lines.push(
+    `  agent 路径仍有 2/10 慢网关降级与 P95 58.5s 的成本代价，且「关系型检索（编号↔文档反查）」在 wiki/agent 配置中没有直接度量——`,
+  );
+  lines.push(
+    `  本实验以 relation 切片补足该度量。负责人仍显式要求执行，故以对照实验性质完成，裁决以净收益为准。`,
+  );
+  lines.push("");
+  lines.push(`## 硬门禁（graph 配置）`);
+  lines.push("");
+  for (const g of graph.gates) {
+    lines.push(`- ${g.pass ? "PASS" : "**FAIL**"} ${g.name}（${g.detail}）`);
+  }
+  lines.push("");
+  lines.push(`## 复现`);
+  lines.push("");
+  lines.push("```bash");
+  lines.push("make up");
+  lines.push("make eval-graph   # 真实 provider；重跑覆盖本文件");
+  lines.push("```");
+  lines.push("");
+  return lines.join("\n");
+}
+
 async function main(): Promise<void> {
   loadEnvFile();
   const { mode, limit } = parseArgs();
@@ -233,9 +389,12 @@ async function main(): Promise<void> {
   const pool = new Pool({ connectionString: dsn });
   const os = new OpenSearchClient(osNode);
   const deps =
-    mode === "baseline"
+    mode === "baseline" || mode === "graph"
       ? withMemoizedEmbedder(buildBaselineEvalDeps(pool, os))
       : buildMockEvalDeps(pool, os);
+  if (mode === "graph") {
+    deps.graph = { pool, os, store: deps.store };
+  }
 
   try {
     console.log(`评测模式=${mode}；播种语料快照（${EVAL_SNAPSHOT}）…`);
@@ -267,6 +426,36 @@ async function main(): Promise<void> {
           limit,
         }),
       );
+    } else if (mode === "graph") {
+      // Step 13：graph 消融 = 同数据集同跑 rerank（对照）+ graph（图回查候选）
+      console.log("编译评测语料图（GRAPH_* 未配真实 LLM 时为确定性抽取）…");
+      const graphStats = await compileEvalGraph(deps);
+      console.log(
+        `图编译完成：${graphStats.entities} 实体 / ${graphStats.edges} 边（${graphStats.extractor}）`,
+      );
+      results.push(
+        await runEvalSuite(deps, {
+          mode: "graph",
+          config: "rerank",
+          useRerank: true,
+          gradeQuality: true,
+          limit,
+        }),
+      );
+      results.push(
+        await runEvalSuite(deps, {
+          mode: "graph",
+          config: "graph",
+          useRerank: true,
+          gradeQuality: true,
+          limit,
+        }),
+      );
+      writeFileSync(
+        GRAPH_EXPERIMENT_DOC,
+        renderGraphExperimentDoc(results[0]!, results[1]!, graphStats),
+      );
+      console.log(`GraphRAG 实验报告已写入 ${GRAPH_EXPERIMENT_DOC}`);
     } else {
       // baseline：消融配置 = baseline(无重排) / rerank / wiki / agent
       results.push(
@@ -333,6 +522,7 @@ async function main(): Promise<void> {
     process.exitCode = pass ? 0 : 1;
   } finally {
     console.log("清理评测语料…");
+    await purgeEvalGraph(deps).catch(() => undefined);
     await cleanupEvalCorpus(deps).catch((err) => {
       console.error(
         "清理失败（可重跑 make eval-ci 自愈）:",

@@ -61,6 +61,15 @@ export interface QueryServiceDeps {
   wiki?: WikiServiceDeps;
   /** Step 12 可观测：span 树（retrieval→gates→rerank→evidence→generation→verify） */
   tracer?: Tracer;
+  /**
+   * Step 13（实验）：候选增强钩子——检索召回后、manifest/PDP 门之前注入
+   * 额外候选（图 Local Search 回查的原文 chunk）。默认不装配（默认链路零变化）；
+   * 注入的候选仍要过后续全部授权门与引用校验，图不豁免任何一道。
+   */
+  augmentCandidates?: (
+    principal: PrincipalContext,
+    question: string,
+  ) => Promise<RecallCandidate[]>;
 }
 
 /** 响应中的 Wiki 导航上下文（§7.4：可附加，但不得单独支撑事实引用） */
@@ -295,6 +304,18 @@ async function executeQuery(
         search.candidates,
         gated,
       );
+    }
+  }
+
+  // ---- Step 13（实验）：图候选增强（默认不装配；注入候选仍过后续全部门）----
+  if (deps.augmentCandidates) {
+    const extra = await deps.augmentCandidates(principal, input.question);
+    if (extra.length > 0) {
+      const seen = new Set(mergedCandidates.map((c) => c.chunkId));
+      mergedCandidates = [
+        ...mergedCandidates,
+        ...extra.filter((c) => !seen.has(c.chunkId)),
+      ];
     }
   }
 
