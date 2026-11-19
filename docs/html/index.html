@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>企业级知识库 · 工程设计文档总览</title>
-<meta name="description" content="从零到可信 RAG：企业级知识库 Step 0-12 详细设计文档总览、架构、镜像选型与阅读路线（主计划已全部落地）。">
+<meta name="description" content="从零到可信 RAG：企业级知识库 Step 0-13 详细设计文档总览、架构、镜像选型与阅读路线（主计划+可选图实验全部落地，GraphRAG 裁决不采用）。">
 <link rel="stylesheet" href="assets/docs.css">
 <script defer src="assets/docs.js"></script>
 </head>
@@ -32,6 +32,7 @@
       <a href="step-10.html">10 · Agent</a>
       <a href="step-11.html">11 · 评测</a>
       <a href="step-12.html">12 · 运维</a>
+      <a href="step-13.html">13 · 图实验</a>
     </nav>
     <div class="top-actions">
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button>
@@ -100,7 +101,7 @@
       </p>
 
       <div class="grid grid-4">
-        <div class="metric"><b>13</b><span>已完成 Step</span><small>0–12（主计划全部），Step 13 可选未启用</small></div>
+        <div class="metric"><b>14</b><span>已完成 Step</span><small>0–13（主计划+图实验，GraphRAG 裁决不采用）</small></div>
         <div class="metric"><b>全格式</b><span>解析矩阵</span><small>TXT/MD/HTML/JSON/XML/Office/PDF/图片/邮件/ZIP</small></div>
         <div class="metric"><b>8</b><span>本地服务</span><small>PG / OS / RustFS / Keycloak / ClamAV / Worker / API / Web</small></div>
         <div class="metric"><b>5</b><span>查询期授权门</span><small>入口、检索前置、PDP 复核、证据打开、输出校验</small></div>
@@ -378,6 +379,12 @@
           <span class="badge">运维收官</span>
           <span class="status"><span class="badge ok">已完成</span></span>
         </a>
+        <a class="step-map-row" href="step-13.html">
+          <span class="step-map-num">13</span>
+          <span><b>GraphRAG 对照实验（可选）</b><span>PG 图表+受控 Local Search+同快照消融；安全全绿、净胜 0/3 → 裁决不采用</span></span>
+          <span class="badge">实验·不采用</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
       </div>
 
       <h2 data-kicker="Images">镜像与运行时：为什么是这些，不是别的</h2>
@@ -636,6 +643,7 @@
             <tr><td>10</td><td class="mono">make test-harness / test-agent-security / test-agent-budget / test-agent-e2e</td><td>通过（逐条断言见 Step 10 篇验收）</td><td>预算有界不失控、工具授权、Agent 注入删除</td></tr>
             <tr><td>11</td><td class="mono">make eval-ci / eval-security / eval-baseline</td><td>门禁全 PASS；四消融答案正确率 0.908–1.000</td><td>泄露=注入=0、引用 100% 可打开、撤权/删除 8/8 闭环、真实基线落档</td></tr>
             <tr><td>12</td><td class="mono">make perf-smoke / backup-restore-check / security-check（+全量回归复跑）</td><td>EXIT=0 全绿；演练 PG 20 表/RustFS 字节/OS 重建全过</td><td>可诊断（零内容 trace+指标）、压得动、救得回、退得掉</td></tr>
+            <tr><td>13</td><td class="mono">make test-graph / eval-graph</td><td>6/6 + EXIT=0；净胜 0/3 → 裁决不采用</td><td>图层正确且安全全绿，但无净收益——不接入默认链路，保留一键复跑</td></tr>
           </tbody>
         </table>
       </div>
