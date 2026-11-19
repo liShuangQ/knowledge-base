@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Step 12 · 可观测、压测、备份恢复与发布基线</title>
+<meta name="description" content="trace/metrics 构造层脱敏、等价本地看板、k6 四场景压测、备份恢复三层语义演练全链：把试点变成可交接、可诊断、可恢复、可回滚的候选版本。">
+<link rel="stylesheet" href="assets/docs.css">
+<script defer src="assets/docs.js"></script>
+</head>
+<body>
+<div id="progress"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">KB</span><span>企业级知识库<small>Engineering Docs</small></span></a>
+    <nav class="topnav" aria-label="文档导航">
+      <a href="index.html">总览</a>
+      <a href="step-0.html">0 · 冻结</a>
+      <a href="step-1.html">1 · 地基</a>
+      <a href="step-2.html">2 · 权限</a>
+      <a href="step-3.html">3 · 摄入</a>
+      <a href="step-4.html">4 · 解析</a>
+      <a href="step-5.html">5 · 索引</a>
+      <a href="step-6.html">6 · 检索</a>
+      <a href="step-7.html">7 · Web</a>
+      <a href="step-8.html">8 · 安全</a>
+      <a href="step-9.html">9 · Wiki</a>
+      <a href="step-10.html">10 · Agent</a>
+      <a href="step-11.html">11 · 评测</a>
+      <a href="step-12.html" aria-current="page">12 · 运维</a>
+    </nav>
+    <div class="top-actions"><button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">本页目录</p>
+    <ul class="toc" id="toc"></ul>
+    <div class="sidebar-extra">
+      <b>本步状态</b>
+      <span>AI <span class="mono">[x]</span> · 人工 <span class="mono">[x]</span>（授权预签） · commit <span class="mono">6a5b246 + f3efcd0</span>。</span>
+      <span>十条验收命令全绿；主计划（Step 0–12）至此完成。</span>
+    </div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">
+        <span class="badge">Step 12</span>
+        <span class="badge ok">已完成 · 主计划收官</span>
+        <span class="badge mono">6a5b246</span>
+      </div>
+      <h1>能跑起来只是及格，能救回来才算交付</h1>
+      <p class="lede">
+        前十一步回答了“系统对不对”，这一步回答“系统<b>坏了怎么办</b>”。四件事：
+        <b>看得见</b>——每个请求留下 span 树（一条请求内各阶段的耗时与状态）和 Prometheus 指标
+        （查询延迟分位数、任务积压、PDP 拒绝数、撤权传播、token 成本），管理端一个页面看全，
+        而且这些数据<b>从构造层就不含任何内容</b>：只有 id、计数、毫秒，问题与答案原文永远进不了 trace；
+        <b>压得动</b>——k6 四场景（缓存重放/唯一问题/上传/混合并发）打出真实延迟分布，
+        P99 一眼看出瓶颈在模型网关；<b>救得回</b>——备份恢复演练全自动跑通：
+        PG 二十张表逐表对账、RustFS 对象字节一致、OpenSearch 从 PG 全量重建加中文分词验证；
+        <b>退得掉</b>——蓝绿索引代际回滚、模型/prompt 配置回退写成了照着敲就能用的 runbook。
+        这一步做完，主计划十二步全部落地。
+      </p>
+      <div class="meta-chips">
+        <span class="badge">@kb/telemetry 零依赖包</span>
+        <span class="badge">/metrics + 管理端看板</span>
+        <span class="badge">k6 四场景压测</span>
+        <span class="badge">备份→演练→对账 全链</span>
+        <span class="badge">蓝绿/回滚 runbook</span>
+        <span class="badge">README 交接版</span>
+      </div>
+    </header>
+
+    <div class="doc-body">
+
+      <h2 data-kicker="Why">怎么想的：三层数据，三种恢复语义</h2>
+      <h3>先想清楚“什么坏了要恢复什么”</h3>
+      <p>
+        整个系统的存储分三层，<b>每层的恢复语义完全不同</b>，备份策略必须按语义设计而不是无脑全量：
+      </p>
+      <table>
+        <thead><tr><th>层</th><th>存什么</th><th>恢复语义</th><th>备份方式</th></tr></thead>
+        <tbody>
+          <tr><td>PostgreSQL</td><td>文档元数据/版本/ACL/DocumentIR/raw_chunk（<b>含向量</b>）/Wiki 血缘/索引代际/审计</td><td><b>唯一权威</b>——丢了它就丢了真相</td><td>pg_dump -Fc（事务一致快照）</td></tr>
+          <tr><td>RustFS</td><td>不可变原始文件（上传原件）</td><td>字节级恢复——原件必须一字不差</td><td>数据卷 tar + 恢复后 sha256 抽样比对</td></tr>
+          <tr><td>OpenSearch</td><td>BM25+向量检索索引</td><td><b>派生索引</b>——永远可以从 PG 重建</td><td>只备份 mapping/settings；数据走重建</td></tr>
+        </tbody>
+      </table>
+      <p>
+        第三层是架构红利：Step 5 把向量也落进了 raw_chunk 表，所以“恢复 OpenSearch”不需要备份它——
+        按备份的 mapping 建索引、从恢复库把 chunk 全量灌回去、验证数量与 hash、确认 smartcn 中文分词可用，
+        检索能力就回来了。这比快照恢复更可靠，因为它顺带证明了<b>“重建路径本身没坏”</b>。
+      </p>
+
+      <h3>可观测的取舍：为什么看板是“等价本地”而不是 Grafana</h3>
+      <p>
+        技术基线写的是“OpenTelemetry + Prometheus/Grafana”，计划 Step 12 原文允许“<b>或等价本地看板</b>”。
+        本地试点再拉两个容器（Prometheus + Grafana）的成本是：两份镜像、两套配置、Grafana 面板 JSON 的维护负担，
+        换来的是和内置看板等价的信息。所以选择：指标以 <b>Prometheus 标准文本格式</b>暴露在
+        <span class="mono">/metrics</span>（将来 Prometheus 直接抓取，零改动）、trace 以 <b>OTLP 线格式</b>
+        可选外发到 Collector（配 TELEMETRY_OTLP_URL 即生效）、当前用内置的 kb-admin 看板
+        （单文件 HTML，轮询快照接口渲染）。接口都是标准的，升级路径没被堵死。
+      </p>
+      <div class="callout decision">
+        <div class="callout-title">脱敏不是“过滤掉敏感词”，是“根本不存在”</div>
+        <p>
+          日志脱敏的常见做法是打日志时把敏感词替换成 <span class="mono">***</span>——但只要内容流经了过滤函数，
+          就总有漏网的可能。这里的纪律更狠：<b>span 属性和指标标签的类型系统层面只允许
+          id/计数/耗时/版本枚举</b>，代码里根本写不出“把问题文本放进 span”的合法路径。
+          集成测试直接断言这条不变量：用带唯一暗号的问题打一次 /query，
+          然后检查 ring buffer 里全部 span 与 /metrics 全文——暗号零出现。
+        </p>
+      </div>
+
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node dark" data-note="请求进来：路由层 withSpan(&quot;http.query&quot;) 建根 span，AsyncLocalStorage 把 traceId/spanId 织进请求上下文——后续所有子 span 自动挂树。"><b>① 请求根 span</b><span>http.query / http.agent_query</span></span>
+          <span class="arrow">→</span>
+          <span class="node" data-note="服务层子 span：retrieval（召回数）→ pdp_gate（拒绝数→指标）→ rerank → evidence_pack → generation（模型名+耗时）→ verify（保留/删除 claim 数）。全部只有标量。"><b>② 阶段子 span</b><span>6 个阶段节点</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="指标同步累积：query_duration 直方图（route 区分简单/Agent）、query_requests（mode 分布）、generation_tokens（方向+模型）、acl_denied、degraded、cache_hits。"><b>③ 指标记录</b><span>Prometheus 语义</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="导出双通道：内存 ring buffer（500 条，管理端 /admin/telemetry/traces 看）+ 可选 OTLP/HTTP JSON 外发 Collector。导出失败静默——可观测面故障不许影响业务。"><b>④ 双通道导出</b><span>buffer + OTLP</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="消费面：/metrics（标准 exposition 文本，可接 Prometheus 抓取）；/admin/telemetry/dashboard（kb-admin 鉴权，单文件看板 5s 轮询：流量/延迟/权限/任务积压/token + trace 树）。"><b>⑤ 看板消费</b><span>/metrics + dashboard</span></span>
+          <span class="arrow">→</span>
+          <span class="node done" data-note="任务执行器每轮更新积压 gauge（按类型）、任务成败计数；撤权/删除/审计事件从写入点计数。出问题时先看这两个族：积压涨=摄入堵，acl_denied 突增=权限变更或探测。"><b>⑥ 后台指标</b><span>backlog/audit/revocation</span></span>
+        </div>
+      </div>
+      <p class="diagram-caption">一次查询的可观测足迹：span 树 + 指标双轨，全程无内容</p>
+
+      <h2 data-kicker="How">怎么做的</h2>
+
+      <h3>telemetry 包：零依赖的实现</h3>
+      <p>
+        <span class="mono">packages/telemetry</span> 不引任何运行时依赖。Trace 侧用
+        <b>AsyncLocalStorage</b>（Node 内置的异步上下文机制，类似“随请求走的隐形全局变量”）维护
+        span 父子链：<span class="mono">withSpan(name, attrs, fn)</span> 包住任意异步函数，
+        fn 内再调 withSpan 就自动成为子 span；fn 抛错 span 记 error 并原样上抛。
+        采样、ring buffer 容量、OTLP 端点都是构造参数。Metrics 侧是
+        Counter/Gauge/Histogram 三个原语 + 确定性渲染器（标签排序、桶累计、转义），
+        输出就是 Prometheus 抓取器认的 exposition 文本——单测 7 项覆盖树结构、错误状态、桶单调、格式转义。
+      </p>
+
+      <h3>备份与演练：一条命令的完整对账</h3>
+      <div class="code-block" data-lang="bash"><pre><code>$ make backup-restore-check     # = 备份 → 演练 → 对账，任何一步不符即非零退出
+[backup] PostgreSQL → backups/backup-&lt;ts&gt;/pg.dump
+[backup] RustFS 数据卷 → rustfs.tgz
+[backup] OpenSearch mappings/settings → os-mappings.json   # 派生索引只备结构
+[backup] SHA256SUMS（全部产物）
+
+[drill] 1/3 PostgreSQL 恢复 → kb_drill_1795088859939       # 临时库，不碰生产
+[drill] PG 对账通过（含 Wiki 血缘 Join=73）                 # 20 张表逐表行数一致
+[drill] 2/3 RustFS 对象恢复
+[drill-s3] 生产对象 125，恢复对象 125                       # 一次性容器(49090)+临时卷
+[drill-s3] 抽样字节一致（5 个）✓                            # sha256 逐对象比对
+[drill] 3/3 OpenSearch 重建（mapping + chunk）
+[drill-os] PG active chunks = 35
+[drill-os] 重建索引 kb-drill-&lt;ts&gt;（mapping 重放自活跃代际）
+[drill-os] chunk 数一致：35 / 抽样 chunk_hash 一致（20 条）
+[drill-os] smartcn 分词 5 段 ✓（差/旅/报销/制度/测试）
+[drill] 全部通过；报告：drill-report.md（落备份目录，gitignored）</code></pre></div>
+      <p>
+        三个细节保证演练“真”：PG 恢复到<b>临时库</b>、RustFS 恢复到<b>临时卷+一次性容器</b>、
+        OS 重建到<b>临时索引</b>——全程不写生产任何一寸；演练期间生产库还在被评测写入时，
+        逐表对账会如实失败（实测发生过一次：与 eval-baseline 并发跑，计数在备份后继续变化——
+        对账抓住了漂移，这正是它存在的意义，串行重跑即通过）。
+      </p>
+
+      <h3>k6 压测：四场景与真实读数</h3>
+      <table>
+        <thead><tr><th>场景</th><th>并发</th><th>量什么</th></tr></thead>
+        <tbody>
+          <tr><td>query_cache</td><td>5 VU / 30s</td><td>同一问题重复——安全查询缓存命中路径的吞吐上限</td></tr>
+          <tr><td>query_unique</td><td>2 VU / 30s</td><td>每次唯一问题——完整检索+真实生成路径的延迟分布</td></tr>
+          <tr><td>upload</td><td>2 VU / 30s</td><td>小文档上传——摄入 API 面（worker 异步解析不阻塞响应）</td></tr>
+          <tr><td>mixed</td><td>3 VU / 30s</td><td>查询+上传混合——资源竞争形态</td></tr>
+        </tbody>
+      </table>
+      <p>
+        2026-11-19 实测（Apple Silicon 开发机，真实 Qwen 网关）：591 请求、<b>0 失败</b>、checks 100%、
+        吞吐 3.48 req/s；延迟 <b>P50=14.8ms</b>（缓存重放主导中位数）、P90=36.4ms、P95=338.3ms、
+        <b>P99=14587.7ms</b>（唯一问题场景的真实模型生成）、max=22.6s。报告
+        <span class="mono">docs/perf/perf-smoke.md</span> 附 docker stats 资源快照，并明示口径：
+        单机开发机基线，<b>不是生产容量结论</b>——瓶颈定位（模型网关）与错误率（零）是可用结论。
+        阈值门禁只设了 <span class="mono">http_req_failed rate&lt;0.05</span>：认证失败/5xx 才算失败，
+        拒答（200 refusal）不算。
+      </p>
+
+      <h3>核心代码地图</h3>
+      <div class="filetree">packages/telemetry/
+├── src/trace.ts     # Tracer/withSpan/ALS 上下文/OTLP-HTTP 导出器
+├── src/metrics.ts   # Counter/Gauge/Histogram + Registry + 语义指标族
+└── test/            # 7 项单测（树/错误/桶/格式/转义）
+apps/api/src/
+├── lib/telemetry.ts       # 进程级 Tracer 单例 + env 装配（OTLP/采样/token）
+├── routes/telemetry.ts    # /metrics + /admin/telemetry/{snapshot,dashboard,traces}
+├── services/queryService.ts  # 六阶段 span + 延迟/模式/token/拒绝/降级指标
+├── services/agentService.ts  # agent.run span + 降级/成本/usage 指标
+├── services/runner.ts     # 任务成败计数 + 积压 gauge（每轮 SELECT 计数）
+├── services/securityAudit.ts # 审计事件计数 + 撤权传播计数
+└── scripts/
+    ├── drillOsRebuild.ts  # OS 重建验证：活跃代际 mapping 重放+bulk+hash 抽样+smartcn
+    └── drillS3Verify.ts   # RustFS 恢复验证：ListObjectsV2 对账+字节抽样
+scripts/
+├── backup.sh         # PG/RustFS/OS-mapping 备份 + SHA256SUMS
+├── restore-drill.sh  # 演练编排：临时库/卷/容器/索引，全程隔离
+├── perf-report.mjs   # k6 v2 summary JSON → perf-smoke.md + docker stats
+└── security-check.sh # pnpm audit --prod（high/critical 即失败）+ 镜像清单 + trivy
+perf/k6/smoke.js      # 四场景压测脚本（阈值门禁 + summary 导出）
+docs/runbooks/
+├── backup-restore.md      # 备份/恢复/灾难恢复三节 + 验证清单
+└── bluegreen-rollback.md  # 蓝绿重建/代际回滚/模型回退速查与演练要求</div>
+
+      <h3>参数与配置表</h3>
+      <table>
+        <thead><tr><th>参数</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
+        <tbody>
+          <tr><td>TELEMETRY_OTLP_URL</td><td>（空=不外发）</td><td>.env</td><td>配了才发 OTLP；导出失败静默不影响业务</td></tr>
+          <tr><td>TELEMETRY_SAMPLE_RATIO</td><td>1（全采）</td><td>.env</td><td>span 无内容成本可控；调低省 ring buffer 空间</td></tr>
+          <tr><td>TELEMETRY_METRICS_TOKEN</td><td>（空=开放）</td><td>.env</td><td>配了后 /metrics 需 Bearer；看板走鉴权快照接口不受影响</td></tr>
+          <tr><td>PERF_DURATION_S</td><td>30</td><td>env</td><td>每场景时长；四场景顺序错峰总时长≈4×DUR+偏移</td></tr>
+          <tr><td>k6 阈值</td><td>http_req_failed&lt;5%</td><td><span class="mono">perf/k6/smoke.js</span></td><td>收紧即提高压测门禁；拒答不计失败</td></tr>
+          <tr><td>opensearch restart</td><td>unless-stopped</td><td>compose</td><td>宿主内存压力 OOM-kill 后自动拉回（本机两次实证）</td></tr>
+        </tbody>
+      </table>
+
+      <h2 data-kicker="Verification">验收证据（2026-11-19 真实输出摘录）</h2>
+      <div class="code-block" data-lang="bash"><pre><code>$ make health
+health: PASS（PostgreSQL / OpenSearch / RustFS / Keycloak / API 均 healthy）  # 8 服务
+
+$ make perf-smoke        → EXIT=0   # 591 reqs / 0 失败 / checks 100% / P99=14587.7ms
+$ make security-check    → EXIT=0   # pnpm audit 无 high/critical；trivy config 全 Clean
+$ make test              → EXIT=0   # policy 19 + telemetry 7 + retrieval 46 + harness 39 + api 158
+$ make test-security     → 10/10
+$ make test-agent-e2e    → 4/4
+$ make test-e2e          → 11 passed (2.5m)
+$ make eval-ci           → 门禁 6/6 PASS（泄露=0 注入=0 引用 126/126 场景 8/8）
+$ make eval-security     → 门禁 4/4 PASS（34 用例）
+$ make eval-baseline     → EXIT=0   # 四消融全门禁 PASS，报告重写 docs/eval/baseline.md
+$ make backup-restore-check → EXIT=0  # PG 20 表 + RustFS 125 对象 + OS 35 chunks 重建
+$ make reconcile         → checks_passed=5, failures=[]
+$ make lint && make typecheck → exit 0 / 0 errors</code></pre></div>
+
+      <h2 data-kicker="Pitfalls">踩坑清单（这一步密集，值回票价）</h2>
+      <ul>
+        <li><b>RustFS 恢复后起不来</b>：它以非 root（uid 10001）运行，tar 恢复的卷属主是 root——
+          必须像 compose 的 rustfs-perm 一样补一次 <span class="mono">chown -R 10001:10001</span>。</li>
+        <li><b>OS settings 不能整包重放</b>：GET _settings 带回 creation_date/uuid/version 等
+          <b>只读元数据</b>，直接 PUT 被 400 拒绝；要解开 index 嵌套并按白名单过滤后再重放。</li>
+        <li><b>OS 文档 _id 必须带 tenant|doc|version| 前缀</b>：chunk_id 只在 (doc,version) 内唯一，
+          五篇文档共享同哈希版本时裸用 chunk_id 会互相覆盖——首跑 606/618，加前缀后 618/618。</li>
+        <li><b>备份 mapping 要选活跃代际</b>：kb-chunks-* 通配抓出全部历史代际，
+          第一个命中可能是退役的 mock 索引（向量 256 维），往里灌 2560 维的真实 chunk 会
+          “Vector dimension mismatch”。按 index_generation.status='active' 反查物理索引名再选。</li>
+        <li><b>macOS bash 3.2 的两个静默坑</b>：<span class="mono">source &lt;(cmd)</span> 进程替换
+          变量根本没生效（不报错！）；<span class="mono">$VAR</span> 后紧跟全角字符（如中文括号）会被当成
+          变量名的一部分报 unbound。对策：显式逐键 grep 读 env、全角字符前一律 <span class="mono">${VAR}</span>。</li>
+        <li><b>OpenSearch 反复被宿主 OOM-kill</b>：堆 512m + 机器内存压力，退码 137 且原本无 restart 策略。
+          加 <span class="mono">restart: unless-stopped</span> 后两次自动拉回（演练期间实证）。
+          另外演练与写负载并发时，PG 对账会如实抓到备份后的计数漂移——先备份后串行演练。</li>
+        <li><b>perf-report 要适配 k6 v2 JSON</b>：指标值在 values 字段、时长单位是 ms，
+          第一版按旧格式取数全输出 “-”；修完才有真实 P50/P99。</li>
+        <li><b>Step 10 时代的 make 目标缺指纹切换</b>：真实嵌入引入后，
+          <span class="mono">make test-agent-e2e</span> 等直接播种的套件在真实指纹代际下被拒。
+          给 15 个套件目标补上与 make test 相同的 reindex:mock/env 包装（环境前置，非门禁变更）。</li>
+        <li><b>ClamAV 长跑假死</b>：运行 32 小时后 clamd socket 拒连（freshclam 正常），
+          health 报 UNHEALTHY——restart 容器即恢复，属上游稳定性观测项。</li>
+      </ul>
+
+      <h2 data-kicker="Reproduce">想复刻？照这个顺序做</h2>
+      <ol>
+        <li>先定恢复语义：找出“权威存储”（PG）与“派生存储”（OS），后者只备结构、数据走重建。</li>
+        <li>写备份脚本（pg_dump / 卷 tar / mapping curl + SHA256SUMS），再写演练脚本——
+          <b>隔离</b>（临时库/卷/容器/索引）+ <b>对账</b>（逐表行数、对象字节、chunk 数与 hash、分词可用）。</li>
+        <li>trace 用 ALS 建 span 树、属性白名单只收标量；指标实现 Prometheus 文本输出，
+          管理端一个快照接口 + 单文件看板。写一条“内容零出现”的脱敏不变量测试。</li>
+        <li>k6 按场景分组（缓存/唯一/上传/混合），阈值只卡错误率；报告接 docker stats 并声明单机口径。</li>
+        <li>runbook 写“照着敲”级别：速查表 + 每步命令 + 回滚后必须跑的验证（reconcile/eval-ci）。</li>
+        <li>最后把 README 改成交接版：快速开始、架构一页纸、故障速查、已知限制、验收清单。</li>
+      </ol>
+
+      <div class="footer">
+        <p>本页事实来源：<span class="mono">docs/perf/perf-smoke.md</span>、
+        <span class="mono">docs/runbooks/*</span>、会话验收输出（2026-11-19）、
+        <span class="mono">git log 6a5b246</span>。演练报告在备份目录（gitignored），
+        关键数字已摘录至本页与台账。</p>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

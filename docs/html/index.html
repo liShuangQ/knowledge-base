@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>企业级知识库 · 工程设计文档总览</title>
-<meta name="description" content="从零到可信 RAG：企业级知识库 Step 0-10 详细设计文档总览、架构、镜像选型与阅读路线。">
+<meta name="description" content="从零到可信 RAG：企业级知识库 Step 0-12 详细设计文档总览、架构、镜像选型与阅读路线（主计划已全部落地）。">
 <link rel="stylesheet" href="assets/docs.css">
 <script defer src="assets/docs.js"></script>
 </head>
@@ -30,6 +30,8 @@
       <a href="step-8.html">8 · 安全</a>
       <a href="step-9.html">9 · Wiki</a>
       <a href="step-10.html">10 · Agent</a>
+      <a href="step-11.html">11 · 评测</a>
+      <a href="step-12.html">12 · 运维</a>
     </nav>
     <div class="top-actions">
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">☾ 深色</button>
@@ -98,7 +100,7 @@
       </p>
 
       <div class="grid grid-4">
-        <div class="metric"><b>11</b><span>已完成 Step</span><small>0–10，均有验收与提交记录</small></div>
+        <div class="metric"><b>13</b><span>已完成 Step</span><small>0–12（主计划全部），Step 13 可选未启用</small></div>
         <div class="metric"><b>全格式</b><span>解析矩阵</span><small>TXT/MD/HTML/JSON/XML/Office/PDF/图片/邮件/ZIP</small></div>
         <div class="metric"><b>8</b><span>本地服务</span><small>PG / OS / RustFS / Keycloak / ClamAV / Worker / API / Web</small></div>
         <div class="metric"><b>5</b><span>查询期授权门</span><small>入口、检索前置、PDP 复核、证据打开、输出校验</small></div>
@@ -364,11 +366,17 @@
           <span class="badge">Agentic</span>
           <span class="status"><span class="badge ok">已完成</span></span>
         </a>
-        <a class="step-map-row future">
-          <span class="step-map-num">11–12</span>
-          <span><b>评测 / 可观测</b><span>质量门禁、发布基线</span></span>
-          <span class="badge">演进</span>
-          <span class="status"><span class="badge">规划中</span></span>
+        <a class="step-map-row" href="step-11.html">
+          <span class="step-map-num">11</span>
+          <span><b>评测框架、种子集与 CI 门禁</b><span>126 条种子、双模式评测、四消融、泄露=0 硬门禁、真实质量基线</span></span>
+          <span class="badge">评测</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
+        </a>
+        <a class="step-map-row" href="step-12.html">
+          <span class="step-map-num">12</span>
+          <span><b>可观测性、压测、备份恢复与发布基线</b><span>trace/指标构造层脱敏、看板、k6 压测、备份演练全链、回滚 runbook</span></span>
+          <span class="badge">运维收官</span>
+          <span class="status"><span class="badge ok">已完成</span></span>
         </a>
       </div>
 
@@ -626,13 +634,15 @@
             <tr><td>8</td><td class="mono">make test-injection / test-revocation</td><td>通过（逐条断言见 Step 8 篇验收）</td><td>五通道注入全删、撤权/删除后全出口零残留</td></tr>
             <tr><td>9</td><td class="mono">make test-wiki / test-wiki-acl / test-wiki-invalidation</td><td>通过（逐条断言见 Step 9 篇验收）</td><td>claim 交集投影零泄漏、血缘可查、失效级联</td></tr>
             <tr><td>10</td><td class="mono">make test-harness / test-agent-security / test-agent-budget / test-agent-e2e</td><td>通过（逐条断言见 Step 10 篇验收）</td><td>预算有界不失控、工具授权、Agent 注入删除</td></tr>
+            <tr><td>11</td><td class="mono">make eval-ci / eval-security / eval-baseline</td><td>门禁全 PASS；四消融答案正确率 0.908–1.000</td><td>泄露=注入=0、引用 100% 可打开、撤权/删除 8/8 闭环、真实基线落档</td></tr>
+            <tr><td>12</td><td class="mono">make perf-smoke / backup-restore-check / security-check（+全量回归复跑）</td><td>EXIT=0 全绿；演练 PG 20 表/RustFS 字节/OS 重建全过</td><td>可诊断（零内容 trace+指标）、压得动、救得回、退得掉</td></tr>
           </tbody>
         </table>
       </div>
       <p class="table-note">
-        注意：pre-baseline 的 Recall@5=1.000 只证明“链路与防退化”，不代表真实语义质量；
-        真实质量基线需要 Step 11 的专家评测集与真实模型凭据。文档中所有“通过”均以命令输出为准，
-        不把 mock 结果冒充真实效果。
+        注意：mock 与真实口径严格区分——真实质量基线自 Step 11 起建立在
+        <span class="mono">docs/eval/baseline.md</span>（真实 Qwen 模型 + 2560 维嵌入，四消融对照）。
+        文档中所有“通过”均以命令输出为准，不把 mock 结果冒充真实效果。
       </p>
 
       <h2 data-kicker="Quick Start">快速上手：把它跑起来</h2>
