@@ -13,7 +13,12 @@
  */
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
-import { decide, type PgPolicyStore, type PrincipalContext } from "@kb/policy";
+import {
+  assertEgressAllowed,
+  decide,
+  type PgPolicyStore,
+  type PrincipalContext,
+} from "@kb/policy";
 import {
   extractCodes,
   getActiveGeneration,
@@ -140,6 +145,10 @@ export class OpenAICompatibleGraphExtractor implements GraphExtractProvider {
       .map((b, i) => `#${i} [${b.block_id}] ${b.text}`)
       .join("\n")
       .slice(0, 60_000);
+    // H2 出网白名单：文档块正文全文会发给该端点
+    assertEgressAllowed(
+      `${this.opts.baseUrl.replace(/\/$/, "")}/v1/chat/completions`,
+    );
     const res = await fetch(
       `${this.opts.baseUrl.replace(/\/$/, "")}/v1/chat/completions`,
       {
@@ -164,8 +173,9 @@ export class OpenAICompatibleGraphExtractor implements GraphExtractProvider {
       },
     );
     if (!res.ok) {
+      // H2 脱敏：provider 错误体不进异常消息
       throw new GraphCompileError(
-        `图抽取端点返回 ${res.status}（fail closed）: ${(await res.text()).slice(0, 200)}`,
+        `图抽取端点返回 ${res.status}（fail closed；响应体已丢弃）`,
       );
     }
     const json = (await res.json()) as {

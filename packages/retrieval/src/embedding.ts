@@ -6,6 +6,7 @@
  *   经环境变量配置；失败 fail closed（抛错让任务重试，不吞错降级）
  */
 import { createHash } from "node:crypto";
+import { assertEgressAllowed, EgressDeniedError } from "@kb/policy";
 import type { EmbeddingConfig } from "./pipelineVersion.js";
 
 export interface EmbeddingProvider {
@@ -122,6 +123,8 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
   private async embedBatch(batch: string[]): Promise<number[][]> {
     const url = `${this.opts.baseUrl.replace(/\/$/, "")}/v1/embeddings`;
     let res: Response;
+    // H2 出网白名单：chunk 全文会发给该端点——公网主机必须显式授权
+    assertEgressAllowed(url);
     try {
       res = await fetch(url, {
         method: "POST",
@@ -133,13 +136,16 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (err instanceof EgressDeniedError) throw err;
       throw new EmbeddingError(
         `embedding 端点不可达（fail closed）: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     if (!res.ok) {
+      // H2 脱敏：provider 错误体不进异常消息（可能回显 prompt 片段），只记状态码与长度
+      const bodyLen = Number(res.headers.get("content-length") ?? -1);
       throw new EmbeddingError(
-        `embedding 端点返回 ${res.status}（fail closed）: ${(await res.text()).slice(0, 200)}`,
+        `embedding 端点返回 ${res.status}（fail closed；响应体 ${bodyLen} 字节已丢弃）`,
       );
     }
     const json = (await res.json()) as {

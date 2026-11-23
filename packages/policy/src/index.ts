@@ -24,3 +24,8 @@ export {
   TenantUnavailableError,
   type AclEntryInput,
 } from "./store.js";
+export {
+  assertEgressAllowed,
+  EgressDeniedError,
+  resetEgressAllowlist,
+} from "./egress.js";

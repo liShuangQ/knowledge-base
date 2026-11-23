@@ -4,13 +4,53 @@
 （provenance=vision_model，绝不与 extracted/ocr 混存）；
 无凭据 → UnavailableVisionAdapter：不产生任何内容，仅登记「需要视觉复核」，
 低置信度页面留在 quality_review 队列等人工/等凭据 —— 阻断发布，不伪造结果。
+H2 出网白名单：页面位图（原文）会发给该端点——公网主机必须列入
+EGRESS_ALLOWED_HOSTS（与 TS 侧 packages/policy/src/egress.ts 同语义）。
 """
 from __future__ import annotations
 
 import base64
 import json
+import ipaddress
+import os
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+
+class EgressDeniedError(RuntimeError):
+    """出网主机未授权（fail closed：调用方任务失败重试，不静默跳过）。"""
+
+
+def assert_egress_allowed(url: str) -> None:
+    """与 TS 侧 assertEgressAllowed 同语义：内网/私有段放行，公网需显式白名单。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError as err:
+        raise EgressDeniedError(f"出网 URL 无法解析: {url}") from err
+    if not host:
+        raise EgressDeniedError(f"出网 URL 缺少主机名: {url}")
+    if host == "::1":
+        return
+    try:
+        addr = ipaddress.ip_address(host)
+        if addr.is_private or addr.is_loopback:
+            return
+    except ValueError:
+        pass  # 主机名（非 IP 字面量）
+    if "." not in host:
+        return  # 容器内网服务名（keycloak/opensearch/…）
+    allow = {
+        h.strip().lower()
+        for h in os.environ.get("EGRESS_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    }
+    if host in allow or url.split("//", 1)[-1].split("/", 1)[0].lower() in allow:
+        return
+    raise EgressDeniedError(
+        f"出网被拒绝：{host} 未列入 EGRESS_ALLOWED_HOSTS（数据出境需显式授权）"
+    )
 
 
 @dataclass(slots=True)
@@ -92,7 +132,9 @@ class OpenAICompatVisionAdapter(VisionReviewAdapter):
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 - 固定配置端点
+        # H2：页面位图是原文——公网端点必须显式授权（fail closed）
+        assert_egress_allowed(f"{self._base_url}/chat/completions")
+        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 - 白名单内端点
             payload = json.loads(resp.read().decode("utf-8"))
         text = payload["choices"][0]["message"]["content"].strip()
         # 视觉描述无标定置信度：固定保守值（0.5），永远触发复核路由而不是直通

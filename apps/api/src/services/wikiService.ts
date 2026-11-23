@@ -22,7 +22,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { PgPolicyStore, PrincipalContext } from "@kb/policy";
-import { decide } from "@kb/policy";
+import { assertEgressAllowed, decide } from "@kb/policy";
 import {
   WIKI_PIPELINE_VERSION,
   deleteWikiClaims,
@@ -239,6 +239,10 @@ export class OpenAICompatibleWikiCompiler implements WikiCompileProvider {
       used += line.length;
       indexToBlockId.set(i, b.block_id);
     }
+    // H2 出网白名单：文档块正文全文会发给该端点
+    assertEgressAllowed(
+      `${this.opts.baseUrl.replace(/\/$/, "")}/v1/chat/completions`,
+    );
     const res = await fetch(
       `${this.opts.baseUrl.replace(/\/$/, "")}/v1/chat/completions`,
       {

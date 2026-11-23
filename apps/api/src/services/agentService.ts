@@ -15,7 +15,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { Pool } from "pg";
 import type { PrincipalContext, PgPolicyStore } from "@kb/policy";
-import { decide } from "@kb/policy";
+import { assertEgressAllowed, decide } from "@kb/policy";
 import {
   Budget,
   EvidenceLedger,
@@ -720,6 +720,8 @@ function buildToolRegistry(
         for (const [k, v] of paramEntries) {
           url.searchParams.set(k, v);
         }
+        // H2 出网白名单：业务端点响应会进入模型上下文、查询串可携带证据片段
+        assertEgressAllowed(url);
         const remaining = Math.max(1, execCtx.deadline.getTime() - Date.now());
         const timeoutMs = Math.min(ep.timeoutMs ?? 10_000, remaining);
         const cap = ep.maxResponseBytes ?? 64 * 1024;
@@ -942,6 +944,8 @@ export function buildAgentGatewayFromEnv(): ModelGateway {
     // 与 WIKI_COMPILER_URL/GENERATION_BASE_URL 一致）→ 此处规范化补 /v1，
     // 否则会打到网关前端页（返回 HTML 而非 JSON）
     const apiBase = `${baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1`;
+    // H2 出网白名单：Agent transcript（问题+证据摘录）发给该端点
+    assertEgressAllowed(apiBase);
     const profile = profileFromConfig({
       provider: "openai-compatible",
       baseURL: apiBase,

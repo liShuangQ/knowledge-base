@@ -8,6 +8,7 @@
  *   候选集合不变，授权状态不受重排影响）
  * - 重排只改变已授权候选的顺序，绝不引入新候选（§7.3：重排前不能混入未授权内容）
  */
+import { assertEgressAllowed, EgressDeniedError } from "@kb/policy";
 import { RERANK_PIPELINE_VERSION } from "./pipelineVersion.js";
 import type { RecallCandidate } from "./search.js";
 
@@ -116,6 +117,8 @@ export class CrossEncoderReranker implements RerankProvider {
     ) {
       const slice = input.candidates.slice(start, start + this.batchSize);
       const url = `${this.opts.url.replace(/\/$/, "")}/rerank`;
+      // H2 出网白名单：候选正文全文会发给该端点（candidateText 拼标题+章节+正文）
+      assertEgressAllowed(url);
       let res: Response;
       try {
         res = await fetch(url, {
@@ -132,6 +135,7 @@ export class CrossEncoderReranker implements RerankProvider {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch (err) {
+        if (err instanceof EgressDeniedError) throw err;
         throw new RerankError(
           `重排端点不可达: ${err instanceof Error ? err.message : String(err)}`,
         );

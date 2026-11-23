@@ -208,8 +208,10 @@ export function wrapTransportError(err: unknown): ModelTransportError {
   if (err instanceof APIError) {
     const status = err.status ?? -1;
     const retryable = status === 408 || status === 429 || status >= 500;
+    // H2 脱敏：APIError.message 含 provider 响应体片段（可能回显 prompt），
+    // 只记状态码与错误类名——此消息会进 job last_error 与日志
     return new ModelTransportError(
-      `模型端点错误 HTTP ${status}: ${err.message.slice(0, 120)}`,
+      `模型端点错误 HTTP ${status}（${err.constructor.name}；响应体不记录）`,
       retryable,
       status,
     );

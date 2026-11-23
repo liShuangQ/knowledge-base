@@ -8,6 +8,7 @@
  * - 生成只产出「结构化草稿」：claims + evidence_ids + coverage + 冲突/缺口建议；
  *   最终答案由 queryService 的确定性校验（verify.ts + PDP + manifest）渲染
  */
+import { assertEgressAllowed, EgressDeniedError } from "@kb/policy";
 import { tokenize } from "@kb/retrieval";
 import { GENERATION_PIPELINE_VERSION } from "./generationVersion.js";
 
@@ -141,6 +142,8 @@ export class OpenAICompatibleGenerator implements GenerationProvider {
       ),
     ].join("\n");
     const url = `${this.opts.baseUrl.replace(/\/$/, "")}/v1/chat/completions`;
+    // H2 出网白名单：user prompt 含证据全文，公网主机必须显式授权
+    assertEgressAllowed(url);
     let res: Response;
     try {
       res = await fetch(url, {
@@ -161,13 +164,15 @@ export class OpenAICompatibleGenerator implements GenerationProvider {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (err instanceof EgressDeniedError) throw err;
       throw new GenerationError(
         `生成端点不可达（fail closed）: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     if (!res.ok) {
+      // H2 脱敏：provider 错误体不进异常消息（可能回显 prompt 片段）
       throw new GenerationError(
-        `生成端点返回 ${res.status}（fail closed）: ${(await res.text()).slice(0, 200)}`,
+        `生成端点返回 ${res.status}（fail closed；响应体已丢弃）`,
       );
     }
     const json = (await res.json()) as {
