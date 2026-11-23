@@ -156,8 +156,8 @@ describe("重试、死信与回放", () => {
       (j) => j.id === job.id,
     )!;
     expect(dead?.status).toBe("dead");
-    // 回放：dead → pending，attempts 清零
-    const ok = await requeueDeadJob(pool, job.id);
+    // 回放：dead → pending，attempts 清零（H1 加固：限定任务所属租户）
+    const ok = await requeueDeadJob(pool, job.id, "acme");
     expect(ok).toBe(true);
     const revived = (await listJobs(pool, { limit: 500 })).find(
       (j) => j.id === job.id,

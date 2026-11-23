@@ -160,6 +160,29 @@
       "groups": []
     },
     {
+      "id": "user-admin-b",
+      "username": "admin-b",
+      "enabled": true,
+      "firstName": "Bea",
+      "lastName": "AdminB",
+      "email": "admin-b@kb.local",
+      "emailVerified": true,
+      "attributes": {
+        "kb_tenant": ["tenant:b"],
+        "kb_roles": ["kb-admin"],
+        "kb_clearance": ["internal"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "adminb-local-dev",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["kb-admin"],
+      "groups": []
+    },
+    {
       "id": "user-alice",
       "username": "alice",
       "enabled": true,

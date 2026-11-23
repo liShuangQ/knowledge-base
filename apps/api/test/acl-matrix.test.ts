@@ -6,12 +6,14 @@ import { auth, buildTestApp, fetchToken, hasDatabase } from "./helpers.js";
  * make test-acl-matrix：ACL 策略矩阵（需要 make up：Keycloak + PostgreSQL）。
  * 通过真实 admin token 经管理 API 种子化数据，再以真实用户 token 走出口检查。
  * 覆盖：跨租户、deny 优先、组继承、多组、租户级规则、用户直达、未知资源 fail closed、
- * authz_generation 提升。
+ * authz_generation 提升；H1 加固后另覆盖管理面租户收口负例（跨租户 ACL/资源/代际/
+ * 配额/任务/outbox 一律 403）。
  */
 describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
   let app: FastifyInstance;
   let tokens: {
     admin: string;
+    adminB: string;
     alice: string;
     bob: string;
     carol: string;
@@ -29,22 +31,26 @@ describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
 
   beforeAll(async () => {
     app = await buildTestApp();
-    // 租户先行：任何 principal 首次认证都会校验租户存在且启用
+    // 租户先行：任何 principal 首次认证都会校验租户存在且启用。
+    // H1 加固后管理端点限本租户——各租户管理员只 ensure 自己的租户
+    // （租户行本身由迁移 009 预种，此处为幂等自检 + 各 admin 可用性自检）
     const bootstrapAdmin = await fetchToken("admin");
-    for (const [tenantId, name] of [
-      ["tenant:a", "企业A（默认）"],
-      ["tenant:b", "企业B（跨租户对照）"],
+    const bootstrapAdminB = await fetchToken("admin-b");
+    for (const [token, tenantId, name] of [
+      [bootstrapAdmin, "tenant:a", "企业A（默认）"],
+      [bootstrapAdminB, "tenant:b", "企业B（跨租户对照）"],
     ] as const) {
       const res = await app.inject({
         method: "POST",
         url: "/admin/tenants",
-        headers: auth(bootstrapAdmin),
+        headers: auth(token),
         payload: { tenant_id: tenantId, name },
       });
       expect(res.statusCode).toBe(200);
     }
     tokens = {
       admin: bootstrapAdmin,
+      adminB: bootstrapAdminB,
       alice: await fetchToken("alice"),
       bob: await fetchToken("bob"),
       carol: await fetchToken("carol"),
@@ -152,10 +158,13 @@ describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
       },
     ];
     for (const seed of seeds) {
+      // H1 加固后管理端点限本租户：tenant:b 的种子由 tenant:b 的管理员 admin-b 落
+      const seeder =
+        seed.tenant_id === "tenant:b" ? tokens.adminB : tokens.admin;
       const created = await app.inject({
         method: "POST",
         url: "/admin/resources",
-        headers: auth(tokens.admin),
+        headers: auth(seeder),
         payload: {
           tenant_id: seed.tenant_id,
           doc_id: seed.doc_id,
@@ -166,7 +175,7 @@ describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
       const acl = await app.inject({
         method: "POST",
         url: "/admin/acl",
-        headers: auth(tokens.admin),
+        headers: auth(seeder),
         payload: {
           tenant_id: seed.tenant_id,
           doc_id: seed.doc_id,
@@ -242,6 +251,119 @@ describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
     expect(res.statusCode).toBe(403);
     // 且未产生效果
     expect(await access(tokens.bob, "doc:fin-policy")).toBe(403);
+  });
+
+  // ---- H1 租户收口负例：kb-admin 角色只在本租户有效（此前 acl-matrix 无此覆盖） ----
+
+  it("H1 租户收口：tenant:a 管理员不能替换/读取 tenant:b 的 ACL（403，且不产生效果）", async () => {
+    const write = await app.inject({
+      method: "POST",
+      url: "/admin/acl",
+      headers: auth(tokens.admin),
+      payload: {
+        tenant_id: "tenant:b",
+        doc_id: "doc:shared-fin",
+        entries: [
+          {
+            principal_type: "group",
+            principal_id: "group:finance",
+            effect: "deny",
+          },
+        ],
+      },
+    });
+    expect(write.statusCode).toBe(403);
+    const read = await app.inject({
+      method: "GET",
+      url: `/admin/resources/${encodeURIComponent("tenant:b")}/${encodeURIComponent("doc:shared-fin")}`,
+      headers: auth(tokens.admin),
+    });
+    expect(read.statusCode).toBe(403);
+    // 篡改未生效：tenant:b 用户对自有资源的授权不受 tenant:a 管理员影响
+    expect(await access(tokens.erin, "doc:shared-fin")).toBe(200);
+  });
+
+  it("H1 租户收口：tenant:b 管理员不能动 tenant:a（对称性）", async () => {
+    const write = await app.inject({
+      method: "POST",
+      url: "/admin/acl",
+      headers: auth(tokens.adminB),
+      payload: { tenant_id: "tenant:a", doc_id: "doc:fin-policy", entries: [] },
+    });
+    expect(write.statusCode).toBe(403);
+    expect(await access(tokens.alice, "doc:fin-policy")).toBe(200);
+  });
+
+  it("H1 租户收口：不能跨租户建资源/建租户/提升代际（403）", async () => {
+    const resource = await app.inject({
+      method: "POST",
+      url: "/admin/resources",
+      headers: auth(tokens.admin),
+      payload: { tenant_id: "tenant:b", doc_id: "doc:evil-in-b" },
+    });
+    expect(resource.statusCode).toBe(403);
+    const tenant = await app.inject({
+      method: "POST",
+      url: "/admin/tenants",
+      headers: auth(tokens.admin),
+      payload: { tenant_id: "tenant:c", name: "越权建租户" },
+    });
+    expect(tenant.statusCode).toBe(403);
+    const bump = await app.inject({
+      method: "POST",
+      url: "/admin/authz/bump",
+      headers: auth(tokens.admin),
+      payload: { tenant_id: "tenant:b", group_id: "group:finance" },
+    });
+    expect(bump.statusCode).toBe(403);
+  });
+
+  it("H1 租户收口：任务队列/outbox 视图不含他租户条目，配额端点跨租户 403", async () => {
+    const jobsA = await app.inject({
+      method: "GET",
+      url: "/admin/jobs?limit=500",
+      headers: auth(tokens.admin),
+    });
+    expect(jobsA.statusCode).toBe(200);
+    expect(
+      jobsA
+        .json()
+        .items.every((j: { tenant_id: string }) => j.tenant_id !== "tenant:b"),
+    ).toBe(true);
+    const jobsB = await app.inject({
+      method: "GET",
+      url: "/admin/jobs?limit=500",
+      headers: auth(tokens.adminB),
+    });
+    expect(jobsB.statusCode).toBe(200);
+    expect(
+      jobsB
+        .json()
+        .items.every((j: { tenant_id: string }) => j.tenant_id !== "tenant:a"),
+    ).toBe(true);
+    const outboxA = await app.inject({
+      method: "GET",
+      url: "/admin/outbox?limit=500",
+      headers: auth(tokens.admin),
+    });
+    expect(outboxA.statusCode).toBe(200);
+    expect(
+      outboxA
+        .json()
+        .items.every((e: { tenant_id: string }) => e.tenant_id !== "tenant:b"),
+    ).toBe(true);
+    const quotaCross = await app.inject({
+      method: "GET",
+      url: `/admin/quotas/${encodeURIComponent("tenant:b")}`,
+      headers: auth(tokens.admin),
+    });
+    expect(quotaCross.statusCode).toBe(403);
+    const quotaCrossB = await app.inject({
+      method: "GET",
+      url: `/admin/quotas/${encodeURIComponent("tenant:a")}`,
+      headers: auth(tokens.adminB),
+    });
+    expect(quotaCrossB.statusCode).toBe(403);
   });
 
   it("管理员可查看资源 ACL（审计视图）", async () => {

@@ -169,16 +169,17 @@ export async function failJob(
   return status;
 }
 
-/** 死信回放：dead → pending，attempts 清零（管理员操作） */
+/** 死信回放：dead → pending，attempts 清零（管理员操作；限定本租户，防跨租户回放） */
 export async function requeueDeadJob(
   pool: Querier,
   jobId: number,
+  tenantId: string,
 ): Promise<boolean> {
   const r = await pool.query(
     `UPDATE job SET status = 'pending', attempts = 0, next_attempt_at = now(),
        locked_by = NULL, locked_at = NULL, updated_at = now()
-     WHERE id = $1 AND status = 'dead'`,
-    [jobId],
+     WHERE id = $1 AND tenant_id = $2 AND status = 'dead'`,
+    [jobId, tenantId],
   );
   return (r.rowCount ?? 0) === 1;
 }
@@ -266,12 +267,22 @@ export async function insertOutboxEvent(
 
 export async function listOutbox(
   pool: Querier,
-  filter: { unprocessedOnly?: boolean; limit?: number } = {},
+  filter: { tenantId?: string; unprocessedOnly?: boolean; limit?: number } = {},
 ): Promise<OutboxRecord[]> {
-  const where = filter.unprocessedOnly ? "WHERE processed_at IS NULL" : "";
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (filter.tenantId) {
+    params.push(filter.tenantId);
+    clauses.push(`tenant_id = $${params.length}`);
+  }
+  if (filter.unprocessedOnly) {
+    clauses.push("processed_at IS NULL");
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  params.push(Math.min(filter.limit ?? 50, 500));
   const { rows } = await pool.query(
-    `SELECT * FROM outbox ${where} ORDER BY id DESC LIMIT $1`,
-    [Math.min(filter.limit ?? 50, 500)],
+    `SELECT * FROM outbox ${where} ORDER BY id DESC LIMIT $${params.length}`,
+    params,
   );
   return rows.map((r: Record<string, unknown>) => ({
     id: Number(r["id"]),

@@ -16,7 +16,7 @@ import {
 } from "@kb/policy";
 import type { JobStatus } from "@kb/contracts";
 import { JOB_STATUSES } from "@kb/contracts";
-import { AuthError } from "../plugins/auth.js";
+import { assertOwnTenant, AuthError } from "../plugins/auth.js";
 import {
   AUTHORITY_LEVELS,
   decideQualityReview,
@@ -232,6 +232,7 @@ export const governanceRoutes: FastifyPluginAsync<
       },
     },
     async (req, reply) => {
+      assertOwnTenant(req, req.params.tenantId);
       const info = await getQuota(pool, req.params.tenantId);
       if (!info) {
         reply.code(404);
@@ -267,6 +268,7 @@ export const governanceRoutes: FastifyPluginAsync<
       },
     },
     async (req) => {
+      assertOwnTenant(req, req.params.tenantId);
       try {
         const info = await setQuota(pool, req.params.tenantId, req.body);
         return { ...info, request_id: req.id };
@@ -280,18 +282,17 @@ export const governanceRoutes: FastifyPluginAsync<
   );
 
   app.get<{
-    Querystring: { status?: string; tenant_id?: string; limit?: number };
+    Querystring: { status?: string; limit?: number };
   }>(
     "/admin/jobs",
     {
       ...guard,
       schema: {
-        description: "任务队列视图（按状态/租户过滤）",
+        description: "任务队列视图（按状态过滤；租户固定取自主体，不跨租户）",
         querystring: {
           type: "object",
           properties: {
             status: { type: "string", enum: [...JOB_STATUSES] },
-            tenant_id: { type: "string", maxLength: 64 },
             limit: { type: "integer", minimum: 1, maximum: 500 },
           },
           additionalProperties: false,
@@ -299,9 +300,11 @@ export const governanceRoutes: FastifyPluginAsync<
       },
     },
     async (req) => {
+      const principal = req.principal!;
+      // H1 加固：租户强制取自主体——此前省略 tenant_id 会返回全部租户任务（含 last_error）
       const jobs = await listJobs(pool, {
         status: req.query.status as JobStatus | undefined,
-        tenant_id: req.query.tenant_id,
+        tenant_id: principal.tenant_id,
         limit: req.query.limit,
       });
       return {
@@ -331,11 +334,13 @@ export const governanceRoutes: FastifyPluginAsync<
       },
     },
     async (req, reply) => {
+      const principal = req.principal!;
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id < 1) {
         throw new AuthError(400, "invalid_request", "任务 id 非法");
       }
-      const ok = await requeueDeadJob(pool, id);
+      // H1 加固：限定本租户死信——此前任意 kb-admin 可回放其他租户的任务
+      const ok = await requeueDeadJob(pool, id, principal.tenant_id);
       if (!ok) {
         reply.code(404);
         return {
@@ -367,7 +372,10 @@ export const governanceRoutes: FastifyPluginAsync<
       },
     },
     async (req) => {
+      const principal = req.principal!;
+      // H1 加固：outbox 视图限本租户——事件 payload 不跨租户暴露
       const items = await listOutbox(pool, {
+        tenantId: principal.tenant_id,
         unprocessedOnly: req.query.unprocessed === true,
         limit: req.query.limit,
       });

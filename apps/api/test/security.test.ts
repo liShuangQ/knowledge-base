@@ -151,7 +151,7 @@ describe.skipIf(!hasDatabase)("安全：认证与 PrincipalContext（集成）",
     ).resolves.toBeTruthy();
   });
 
-  it("admin 角色可调用管理 API（kb-admin 生效）", async () => {
+  it("admin 角色可调用管理 API（kb-admin 生效；仅限本租户）", async () => {
     const adminToken = await fetchToken("admin");
     const me = await app.inject({
       method: "GET",
@@ -160,12 +160,21 @@ describe.skipIf(!hasDatabase)("安全：认证与 PrincipalContext（集成）",
     });
     expect(me.statusCode).toBe(200);
     expect(me.json().roles).toContain("kb-admin");
+    // H1 加固：管理端点收口为本租户——admin 的租户是 tenant:a，
+    // 幂等 ensureTenant 本租户仍 200；跨租户写入由 acl-matrix 负例覆盖
     const res = await app.inject({
       method: "POST",
       url: "/admin/tenants",
       headers: auth(adminToken),
-      payload: { tenant_id: "tenant:sec-check", name: "安全自检租户" },
+      payload: { tenant_id: "tenant:a", name: "企业A（默认）" },
     });
     expect(res.statusCode).toBe(200);
+    const cross = await app.inject({
+      method: "POST",
+      url: "/admin/tenants",
+      headers: auth(adminToken),
+      payload: { tenant_id: "tenant:sec-check", name: "跨租户建租户尝试" },
+    });
+    expect(cross.statusCode).toBe(403);
   });
 });

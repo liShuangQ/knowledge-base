@@ -126,6 +126,7 @@ describe.skipIf(!process.env["DATABASE_URL"])(
     let aliceToken: string;
     let bobToken: string;
     let aliceTenant: string;
+    let alicePrincipal: string;
     let bobPrincipal: string;
     const pg = new Client({ connectionString: process.env["DATABASE_URL"] });
 
@@ -141,6 +142,7 @@ describe.skipIf(!process.env["DATABASE_URL"])(
         fetchToken("bob"),
       ]);
       aliceTenant = String(decodeTokenPayload(aliceToken)["kb_tenant"]);
+      alicePrincipal = `user:${decodeTokenPayload(aliceToken)["sub"]}`;
       const bobSub = String(decodeTokenPayload(bobToken)["sub"]);
       bobPrincipal = `user:${bobSub}`;
       app = await buildTestApp();
@@ -237,6 +239,86 @@ describe.skipIf(!process.env["DATABASE_URL"])(
         await listJobs(app.jobDeps.pool, { tenant_id: aliceTenant, limit: 500 })
       ).filter((j) => j.idempotency_key.includes(mdDocId));
       expect(afterJobs).toHaveLength(beforeJobs.length);
+    });
+
+    // H1 竞态回归：此前「路由期检查 → 事务期无条件授 upload-owner allow」的窗口
+    // 可让无可见权者成为他人文档 co-owner。修复后：事务内 RETURNING 判归属 +
+    // PDP 终审 + 仅创建者/owner 授 allow。
+    it("H1 竞态回归：他人文档不可借上传追加（404，且不产生 allow 规则/版本行）", async () => {
+      // 内容与 alice 已传版本不同——避开同内容幂等分支，走「文档已存在」追加路径
+      const aclBefore = await pg.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM source_acl
+         WHERE tenant_id=$1 AND doc_id=$2 AND principal_id=$3`,
+        [aliceTenant, mdDocId, bobPrincipal],
+      );
+      const verBefore = await pg.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM source_version
+         WHERE tenant_id=$1 AND doc_id=$2`,
+        [aliceTenant, mdDocId],
+      );
+      const res = await upload(
+        app,
+        bobToken,
+        {
+          filename: "bob-append-attempt.md",
+          type: "text/markdown",
+          data: Buffer.from(
+            `# bob append attempt ${runId}\n无可见权追加他人文档\n`,
+          ),
+        },
+        mdDocId,
+      );
+      expect(res.statusCode).toBe(404);
+      const aclAfter = await pg.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM source_acl
+         WHERE tenant_id=$1 AND doc_id=$2 AND principal_id=$3`,
+        [aliceTenant, mdDocId, bobPrincipal],
+      );
+      const verAfter = await pg.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM source_version
+         WHERE tenant_id=$1 AND doc_id=$2`,
+        [aliceTenant, mdDocId],
+      );
+      expect(aclAfter.rows[0]!.n).toBe(aclBefore.rows[0]!.n);
+      expect(verAfter.rows[0]!.n).toBe(verBefore.rows[0]!.n);
+    });
+
+    it("H1 竞态回归：并发同 doc_id 首传恰一方成功，另一方不获得 ACL", async () => {
+      const raceDoc = `doc:race-${runId}`;
+      const [r1, r2] = await Promise.all([
+        upload(
+          app,
+          aliceToken,
+          {
+            filename: "race-a.md",
+            type: "text/markdown",
+            data: Buffer.from(`# race alice ${runId}\n`),
+          },
+          raceDoc,
+        ),
+        upload(
+          app,
+          bobToken,
+          {
+            filename: "race-b.md",
+            type: "text/markdown",
+            data: Buffer.from(`# race bob ${runId}\n`),
+          },
+          raceDoc,
+        ),
+      ]);
+      // 租户行锁串行化两事务：先到者建文档（owner=自己），后到者 INSERT 冲突 →
+      // 锁行见 owner≠自己 → PDP deny → 404（与「文档已存在」顺序语义一致）
+      expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 404]);
+      const acls = await pg.query<{ principal_id: string }>(
+        `SELECT principal_id FROM source_acl WHERE tenant_id=$1 AND doc_id=$2`,
+        [aliceTenant, raceDoc],
+      );
+      expect(acls.rows).toHaveLength(1);
+      // allow 规则只属于获胜方（先建文档者），败方不留任何授权痕迹
+      const winnerPrincipal =
+        r1.statusCode === 201 ? alicePrincipal : bobPrincipal;
+      expect(acls.rows[0]!.principal_id).toBe(winnerPrincipal);
     });
 
     it("合法 PDF 与 DOCX（OOXML）也可上传并 clean → parsing", async () => {

@@ -11,6 +11,7 @@ import {
   type UploadLimits,
 } from "../lib/fileGuards.js";
 import { S3ObjectStore } from "../lib/objectStore.js";
+import type { PrincipalContext } from "@kb/policy";
 
 const DOC_ID_PATTERN = /^[a-z0-9][a-z0-9:._-]{2,254}$/i;
 
@@ -24,6 +25,8 @@ export class QuotaExceededError extends Error {
 }
 
 export class UploadConflictError extends Error {}
+
+export class DocNotVisibleError extends Error {}
 
 export interface IngestResult {
   tenant_id: string;
@@ -39,6 +42,9 @@ export interface UploadDeps {
   pool: Pool;
   objectStore: S3ObjectStore;
   limits: UploadLimits;
+  /** H1 加固：对已存在且非本人所有的文档做 PDP 终审（不可见即 deny）。
+   *  生产装配 documents 路由同款裁决；未装配时 fail closed 拒绝追加。 */
+  authorizeDoc?: (principal: PrincipalContext, docId: string) => Promise<void>;
 }
 
 interface QuotaRow {
@@ -58,7 +64,7 @@ async function ensureBucketOnce(store: S3ObjectStore): Promise<void> {
 /** 上传摄入主流程。doc_id 可指定（上传新版本）或留空（服务端生成）。 */
 export async function ingestUpload(
   deps: UploadDeps,
-  principal: { tenant_id: string; principal_id: string },
+  principal: PrincipalContext,
   input: {
     filename: string;
     declaredMime: string;
@@ -159,13 +165,32 @@ export async function ingestUpload(
         `租户文件数配额不足（已用 ${usedFiles}/${tenant.quota_max_files}）`,
       );
     }
-    // 文档逻辑身份：首次上传创建，owner 固定为上传者
-    await client.query(
+    // 文档逻辑身份：首次上传创建，owner 固定为上传者。
+    // H1 加固：用 RETURNING 判定是否本事务创建——此前 ON CONFLICT DO NOTHING 后
+    // 无条件给上传者插 allow 规则，「先检查后提交」竞态可让攻击者成为他人文档 co-owner。
+    const created = await client.query<{ doc_id: string }>(
       `INSERT INTO source_document (tenant_id, doc_id, source_type, owner)
        VALUES ($1, $2, 'upload', $3)
-       ON CONFLICT (tenant_id, doc_id) DO NOTHING`,
+       ON CONFLICT (tenant_id, doc_id) DO NOTHING
+       RETURNING doc_id`,
       [tenantId, docId, principal.principal_id],
     );
+    let grantOwnerAcl = true;
+    if (created.rows.length === 0) {
+      // 文档已存在（并发窗口内被他人创建或既有文档）：锁行取归属，PDP 终审 fail closed
+      const own = await client.query<{ owner: string }>(
+        `SELECT owner FROM source_document
+         WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+        [tenantId, docId],
+      );
+      if (!deps.authorizeDoc) {
+        // 检查器未装配：无法裁决可见性，拒绝追加（不出现"默认放行"）
+        throw new DocNotVisibleError("文档已存在且可见性不可裁决");
+      }
+      await deps.authorizeDoc(principal, docId);
+      // 追加版本 ≠ 获得授权：非 owner（已有可见权）不再授予 upload-owner allow
+      grantOwnerAcl = own.rows[0]!.owner === principal.principal_id;
+    }
     const prev = await client.query<{ version_id: string }>(
       `SELECT version_id FROM source_version
        WHERE tenant_id = $1 AND doc_id = $2
@@ -200,13 +225,16 @@ export async function ingestUpload(
        VALUES ($1, $2) ON CONFLICT DO NOTHING`,
       [tenantId, docId],
     );
-    // 上传者获得确定性 allow 规则（PDP 是唯一裁决，代码不绕过 ACL）
-    await client.query(
-      `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, acl_source)
-       VALUES ($1, $2, 'user', $3, 'allow', 'upload-owner')
-       ON CONFLICT (tenant_id, doc_id, principal_type, principal_id) DO NOTHING`,
-      [tenantId, docId, principal.principal_id],
-    );
+    // 上传者获得确定性 allow 规则（PDP 是唯一裁决，代码不绕过 ACL）；
+    // H1 加固：仅文档创建者（或 owner 本人）授予——他人追加版本不再自动获得授权
+    if (grantOwnerAcl) {
+      await client.query(
+        `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, acl_source)
+         VALUES ($1, $2, 'user', $3, 'allow', 'upload-owner')
+         ON CONFLICT (tenant_id, doc_id, principal_type, principal_id) DO NOTHING`,
+        [tenantId, docId, principal.principal_id],
+      );
+    }
     await insertOutboxEvent(client, {
       event_type: "version.uploaded",
       tenant_id: tenantId,

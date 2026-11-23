@@ -5,7 +5,7 @@ import {
   type AclPrincipalType,
   type PgPolicyStore,
 } from "@kb/policy";
-import { AuthError } from "../plugins/auth.js";
+import { assertOwnTenant, AuthError } from "../plugins/auth.js";
 
 export interface AdminRoutesOptions {
   store: PgPolicyStore;
@@ -28,6 +28,8 @@ const aclEntrySchema = {
 /**
  * 最小管理 API（Step 2）：租户 / 测试文档资源 / ACL 规则集 / 授权代际。
  * 全部要求 kb-admin 角色；普通用户不能自行提权（requireAdmin 在代码层执行）。
+ * H1 加固：全部端点限本租户（assertOwnTenant）——此前 body/params 的 tenant_id
+ * 未校验归属，任意租户的 kb-admin 可跨租户读写 ACL/代际（越权 + 主体标识侦察）。
  * 本步不实现上传——资源仅是 ACL 的挂靠对象。
  */
 export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
@@ -67,6 +69,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
       },
     },
     async (req) => {
+      assertOwnTenant(req, req.body.tenant_id);
       await store.ensureTenant(req.body.tenant_id, req.body.name);
       return { tenant_id: req.body.tenant_id };
     },
@@ -117,6 +120,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
       },
     },
     async (req) => {
+      assertOwnTenant(req, req.body.tenant_id);
       await store.ensureResource(
         req.body.tenant_id,
         req.body.doc_id,
@@ -164,6 +168,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
       },
     },
     async (req) => {
+      assertOwnTenant(req, req.body.tenant_id);
       try {
         await store.replaceAcl(
           req.body.tenant_id,
@@ -204,6 +209,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
     },
     async (req, reply) => {
       const { tenantId, docId } = req.params;
+      assertOwnTenant(req, tenantId);
       const facts = await store.resourceFacts(tenantId, docId);
       if (!facts.exists) {
         reply.code(404);
@@ -267,6 +273,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
       },
     },
     async (req) => {
+      assertOwnTenant(req, req.body.tenant_id);
       const { tenant_id, principal_ids, group_id } = req.body;
       if (!principal_ids && !group_id) {
         throw new AuthError(

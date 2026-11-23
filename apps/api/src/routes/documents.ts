@@ -16,6 +16,7 @@ import {
 import type { S3ObjectStore } from "../lib/objectStore.js";
 import type { ClamdConfig } from "../lib/clamd.js";
 import {
+  DocNotVisibleError,
   ingestUpload,
   QuotaExceededError,
   UploadConflictError,
@@ -61,6 +62,10 @@ function status4xx(err: unknown): never | void {
   if (err instanceof UploadConflictError) {
     throw new AuthError(409, "conflict", err.message);
   }
+  if (err instanceof DocNotVisibleError) {
+    // H1 加固：事务内 PDP 终审不过（无可见权追加他人文档）→ 与详情页同款 404 化
+    throw new AuthError(404, "not_found", "文档不存在");
+  }
 }
 
 export const documentsRoutes: FastifyPluginAsync<
@@ -68,7 +73,6 @@ export const documentsRoutes: FastifyPluginAsync<
 > = async (app, opts) => {
   const { store, pool, objectStore } = opts;
   const limits = opts.limits ?? uploadLimitsFromEnv();
-  const deps = { pool, objectStore, limits };
 
   /** PDP 逐文档裁决（deny 一律 404 化，不泄露存在性）。
    *  kb-admin 豁免：与列表级豁免一致（Step 3 起 admin 全量可见本租户文档元数据，
@@ -89,6 +93,10 @@ export const documentsRoutes: FastifyPluginAsync<
       throw new AuthError(404, "not_found", "文档不存在");
     }
   };
+
+  // H1 加固：可见性裁决注入服务层——上传事务内对已存在文档做 PDP 终审，
+  // 关闭「路由期检查 → 事务期提交」窗口间被他人抢先建档后自动获得 co-owner 的竞态
+  const deps = { pool, objectStore, limits, authorizeDoc: requireDocVisible };
 
   app.post(
     "/documents",

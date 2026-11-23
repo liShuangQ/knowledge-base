@@ -87,6 +87,15 @@ export function requireAdmin() {
   };
 }
 
+/** 管理端点租户边界（H1 加固）：kb-admin 只能管理本租户。
+ *  此前仅 requireAdmin 查角色，body/params 里的 tenant_id 未校验归属，
+ *  任意租户的 kb-admin 可读写他租户 ACL/配额/任务/outbox——统一在此收口。 */
+export function assertOwnTenant(req: FastifyRequest, tenantId: string): void {
+  if (tenantId !== req.principal?.tenant_id) {
+    throw new AuthError(403, "forbidden", "管理操作限本租户");
+  }
+}
+
 /** 在 app 上挂载 authenticate / requireAdmin 装饰器 */
 export async function registerAuth(
   app: FastifyInstance,

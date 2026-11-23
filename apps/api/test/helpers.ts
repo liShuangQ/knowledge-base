@@ -23,6 +23,7 @@ export const hasDatabase = Boolean(dsn);
 /** 固定测试身份（与 infra/keycloak/realm-kb-local.json 一致） */
 export const PASSWORDS = {
   admin: "admin-local-dev",
+  "admin-b": "adminb-local-dev",
   alice: "alice-local-dev",
   bob: "bob-local-dev",
   carol: "carol-local-dev",
