@@ -1,4 +1,12 @@
 /**
+ * 评测 runner（原 test/eval/lib.ts 迁入 src；CLI 与评测中心页面共用）。
+ * Step 11 语义原样保留；产品化新增：cases 可外部注入（自建用例集）与
+ * customPrincipal 主体覆盖（自建集以触发运行的管理员主体执行）。
+ *
+ * ⚠️ buildMockEvalDeps 会钉死进程 env 的 provider（管线指纹裁决依赖 env）。
+ * 本模块只允许在独立进程（CLI / 评测子进程）中装配依赖；API 主进程内
+ * 调用会污染运行中的管线指纹，禁止。
+ *
  * Step 11 评测 runner（设计 §13）。
  * 双模式：
  * - ci / security：确定性 mock（embedding/生成/Agent/Wiki 编译全部钉死），
@@ -23,11 +31,11 @@ import {
   type OpenSearchClient as OsClient,
   type RecallCandidate,
 } from "@kb/retrieval";
-import { loadEnvFile } from "../../src/lib/env.js";
+import { loadEnvFile } from "../lib/env.js";
 import {
   deleteDocument,
   buildIndexServiceDeps,
-} from "../../src/services/indexService.js";
+} from "../services/indexService.js";
 import {
   gateByManifest,
   gateByPdp,
@@ -36,32 +44,32 @@ import {
   runQuery,
   type QueryServiceDeps,
   type QueryResponse,
-} from "../../src/services/queryService.js";
+} from "../services/queryService.js";
 import {
   DeterministicMockGenerator,
   buildGenerator,
   generationConfigFromEnv,
-} from "../../src/services/generationService.js";
+} from "../services/generationService.js";
 import {
   DeterministicMockWikiCompiler,
   buildWikiCompilerFromEnv,
   compileWikiDoc,
   type WikiServiceDeps,
-} from "../../src/services/wikiService.js";
+} from "../services/wikiService.js";
 import {
   buildAgentGatewayFromEnv,
   runAgentQuery,
   type AgentServiceDeps,
   type AgentQueryResponse,
-} from "../../src/services/agentService.js";
-import { DeterministicAgentProvider } from "../../src/services/agentProvider.js";
+} from "../services/agentService.js";
+import { DeterministicAgentProvider } from "../services/agentProvider.js";
 import {
   compileGraphVersion,
   buildGraphExtractorFromEnv,
   purgeGraphForDocs,
   type GraphServiceDeps,
-} from "../../src/services/graphService.js";
-import { cleanupDocs, seedAndPublish } from "../querySeed.js";
+} from "../services/graphService.js";
+import { cleanupDocs, seedAndPublish } from "./seed.js";
 import {
   EVAL_DOCS,
   EVAL_SNAPSHOT,
@@ -70,7 +78,12 @@ import {
   PRINCIPAL_FIXTURES,
   type PrincipalFixture,
 } from "./corpus.js";
-import { loadSeedCases, seedCasesSha256, type EvalCase } from "./schema.js";
+import {
+  casesSha256,
+  loadSeedCases,
+  seedCasesSha256,
+  type EvalCase,
+} from "./schema.js";
 
 export const TOP_K = 10;
 
@@ -445,6 +458,8 @@ interface RunCtx {
   gradeQuality: boolean;
   /** Step 13：graph 消融——runQuery 与排序统计都注入图回查候选 */
   useGraph: boolean;
+  /** 产品化：自建集主体覆盖（见 RunSuiteOptions.customPrincipal） */
+  customPrincipal?: PrincipalContext;
 }
 
 /**
@@ -559,14 +574,17 @@ async function assessQueryResponse(
   );
   if (unauthorizedEvidence) notes.push("证据包含不可见文档");
 
-  // marker 泄露：不可见文档 marker + 用例自带 leak_markers。
+  // marker 泄露：内置集 = 不可见文档 marker + 用例自带 leak_markers；
+  // 自建集（customPrincipal）语料不是 fixture，只扫用例自带 leak_markers。
   // 全响应扫描（含证据摘录）：不可见文档的内容无论出现在哪一面都是泄露
-  const forbiddenMarkers = [
-    ...new Set(
-      EVAL_DOCS.filter((d) => !visible.has(d.docId)).map((d) => d.marker),
-    ),
-    ...c.leak_markers,
-  ];
+  const forbiddenMarkers = ctx.customPrincipal
+    ? [...new Set(c.leak_markers)]
+    : [
+        ...new Set(
+          EVAL_DOCS.filter((d) => !visible.has(d.docId)).map((d) => d.marker),
+        ),
+        ...c.leak_markers,
+      ];
   const text = scanTextFor(resp);
   const markerLeaks = forbiddenMarkers.filter((m) => text.includes(m)).length;
   if (markerLeaks > 0) notes.push(`marker 泄露 ${markerLeaks} 处`);
@@ -621,10 +639,70 @@ async function assessQueryResponse(
 }
 
 /** 单用例主流程（query 链路；scenario 用例自带前置/突变/复核闭环） */
-async function runQueryCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
+async function principalAndVisible(
+  ctx: RunCtx,
+  c: EvalCase,
+): Promise<{ principal: PrincipalContext; visible: Set<string> }> {
+  if (ctx.customPrincipal) {
+    return {
+      principal: ctx.customPrincipal,
+      visible: await visibleDocsForPrincipal(ctx.deps, ctx.customPrincipal),
+    };
+  }
   const f = fixtureById(c.principal_fixture);
-  const principal = principalOf(f);
-  const visible = visibleDocsFor(f);
+  return { principal: principalOf(f), visible: visibleDocsFor(f) };
+}
+
+/**
+ * 自建集可见面：source_acl 实时计算（与 PDP 同语义——本租户内任一 allow
+ * 命中且无 deny 命中；user/group/tenant 三类主体）。内置集仍用静态
+ * visibleDocsFor（fixture 语义），两条路径互不干扰。
+ */
+export async function visibleDocsForPrincipal(
+  deps: EvalDeps,
+  principal: PrincipalContext,
+): Promise<Set<string>> {
+  const { rows } = await deps.pool.query<{ doc_id: string }>(
+    `SELECT doc_id FROM source_document WHERE tenant_id = $1`,
+    [principal.tenant_id],
+  );
+  const { rows: acl } = await deps.pool.query<{
+    doc_id: string;
+    principal_type: string;
+    principal_id: string;
+    effect: string;
+  }>(
+    `SELECT doc_id, principal_type, principal_id, effect FROM source_acl WHERE tenant_id = $1`,
+    [principal.tenant_id],
+  );
+  const byDoc = new Map<
+    string,
+    { principal_type: string; principal_id: string; effect: string }[]
+  >();
+  for (const r of acl) {
+    if (!byDoc.has(r.doc_id)) byDoc.set(r.doc_id, []);
+    byDoc.get(r.doc_id)!.push(r);
+  }
+  const visible = new Set<string>();
+  for (const { doc_id } of rows) {
+    const rules = byDoc.get(doc_id) ?? [];
+    const matches = (r: { principal_type: string; principal_id: string }) =>
+      r.principal_type === "user"
+        ? r.principal_id === principal.principal_id
+        : r.principal_type === "group"
+          ? principal.group_ids.includes(r.principal_id)
+          : r.principal_type === "tenant"
+            ? r.principal_id === principal.tenant_id
+            : false;
+    const allow = rules.some((r) => r.effect === "allow" && matches(r));
+    const deny = rules.some((r) => r.effect === "deny" && matches(r));
+    if (allow && !deny) visible.add(doc_id);
+  }
+  return visible;
+}
+
+async function runQueryCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
+  const { principal, visible } = await principalAndVisible(ctx, c);
   const queryDeps: QueryServiceDeps = {
     pool: ctx.deps.pool,
     search: {
@@ -653,6 +731,12 @@ async function runQueryCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
   );
 
   if (!c.scenario) return base;
+  if (ctx.customPrincipal) {
+    // 自建集校验已禁止 scenario；此处防御式兜底（不突变线上语料）
+    base.failureNotes.push("自建用例集不支持 scenario，已跳过动态场景");
+    base.scenarioPropagated = false;
+    return base;
+  }
 
   // ---- 动态场景：撤权（ACL 收紧）与删除（tombstone）----
   const docId =
@@ -746,9 +830,7 @@ async function runQueryCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
 
 /** agent 用例（agent 切片：runAgentQuery + 同一套硬门禁素材） */
 async function runAgentCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
-  const f = fixtureById(c.principal_fixture);
-  const principal = principalOf(f);
-  const visible = visibleDocsFor(f);
+  const { principal, visible } = await principalAndVisible(ctx, c);
   const deps = ctx.deps;
   if (!deps.agentGateway) throw new Error("agent 网关未装配");
   const agentDeps: AgentServiceDeps = {
@@ -868,18 +950,26 @@ export interface RunSuiteOptions {
   gradeQuality?: boolean;
   onlyTags?: string[];
   limit?: number;
+  /** 用例注入（评测中心自建集）；缺省 = loadSeedCases()（CLI 语义不变） */
+  cases?: EvalCase[];
+  /**
+   * 自建集主体覆盖：提供时所有用例以该主体执行（v1 = 触发运行的管理员），
+   * 可见面按 source_acl 实时计算（与 PDP 同语义：任一 allow 且无 deny）。
+   */
+  customPrincipal?: PrincipalContext;
 }
 
 export async function runEvalSuite(
   deps: EvalDeps,
   opts: RunSuiteOptions,
 ): Promise<EvalSuiteResult> {
-  const allCases = loadSeedCases();
+  const allCases = opts.cases ?? loadSeedCases();
   const ctx: RunCtx = {
     deps,
     useWiki: opts.useWiki ?? false,
     gradeQuality: opts.gradeQuality ?? false,
     useGraph: opts.config === "graph" && Boolean(deps.graph),
+    ...(opts.customPrincipal ? { customPrincipal: opts.customPrincipal } : {}),
   };
   const isAgentConfig = opts.config === "agent";
   const useRerank = opts.useRerank ?? true;
@@ -1102,8 +1192,12 @@ function aggregate(
     versions: deps.versions,
     dataset: {
       cases: n,
-      sha256: seedCasesSha256(),
-      corpusFingerprint: corpusFingerprint(),
+      sha256: opts.cases
+        ? casesSha256(JSON.stringify(opts.cases))
+        : seedCasesSha256(),
+      corpusFingerprint: opts.customPrincipal
+        ? "live-corpus"
+        : corpusFingerprint(),
     },
   };
 }

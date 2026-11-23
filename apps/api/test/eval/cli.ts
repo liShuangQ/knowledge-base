@@ -23,9 +23,9 @@ import {
   runEvalSuite,
   seedEvalCorpus,
   type EvalSuiteResult,
-} from "./lib.js";
-import { EVAL_SNAPSHOT } from "./corpus.js";
-import { loadSeedCases, seedCasesSha256 } from "./schema.js";
+} from "../../src/eval/runner.js";
+import { EVAL_SNAPSHOT } from "../../src/eval/corpus.js";
+import { loadSeedCases, seedCasesSha256 } from "../../src/eval/schema.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BASELINE_DOC = path.resolve(
