@@ -11,6 +11,9 @@ import { tracer } from "../src/lib/telemetry.js";
 
 loadEnvFile();
 
+// H2 加固：/metrics fail closed——测试装配显式 token，验证 401/200 双路径
+process.env["TELEMETRY_METRICS_TOKEN"] = "test-metrics-token-fixed";
+
 const dsn = process.env["DATABASE_URL"];
 const kc = Boolean(process.env["KEYCLOAK_URL"] ?? "http://localhost:8081");
 const hasDeps = Boolean(dsn) && Boolean(process.env["OPENSEARCH_NODE"]) && kc;
@@ -66,8 +69,21 @@ beforeAll(async () => {
 }, 120_000);
 
 d("Step 12 可观测出口", () => {
-  it("/metrics 暴露 Prometheus 文本（含查询/任务/撤权指标族）", async () => {
-    const res = await app.inject({ method: "GET", url: "/metrics" });
+  it("/metrics fail closed：无 token/错 token 401，正确 token 200 暴露指标族", async () => {
+    // H2 加固：此前未配置 token 即完全开放（实测匿名可读路由拓扑画像）
+    const anon = await app.inject({ method: "GET", url: "/metrics" });
+    expect(anon.statusCode).toBe(401);
+    const wrong = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer wrong-token" },
+    });
+    expect(wrong.statusCode).toBe(401);
+    const res = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer test-metrics-token-fixed" },
+    });
     expect(res.statusCode).toBe(200);
     const text = res.body;
     expect(text).toContain("# TYPE kb_query_requests_total counter");
@@ -113,8 +129,13 @@ d("Step 12 可观测出口", () => {
     const spansDump = JSON.stringify(tracer.recentSpans(200));
     expect(spansDump).not.toContain(REDACTION_MARKER);
     expect(spansDump).not.toContain(question);
-    const metricsText = (await app.inject({ method: "GET", url: "/metrics" }))
-      .body;
+    const metricsText = (
+      await app.inject({
+        method: "GET",
+        url: "/metrics",
+        headers: { authorization: "Bearer test-metrics-token-fixed" },
+      })
+    ).body;
     expect(metricsText).not.toContain(REDACTION_MARKER);
     // 查询本身在 span 树上留下阶段节点（http 根 + 服务层子 span）
     const names = tracer.recentSpans(50).map((s) => s.name);

@@ -13,8 +13,9 @@ help: ## 显示可用目标
 
 # H1 加固：compose 对必配密钥 fail closed（:?），缺的项在这里随机生成；
 # .env 不入库，已有值一律不动
+# H2 加固：TELEMETRY_METRICS_TOKEN——/metrics 已改 fail closed，无 token 拒绝访问
 env: ## 生成/补全根目录 .env（缺失的必配密钥自动随机生成；已设置的值不动）
-	@for k in WEB_SESSION_SECRET; do \
+	@for k in WEB_SESSION_SECRET TELEMETRY_METRICS_TOKEN; do \
 	  grep -qE "^$$k=" .env 2>/dev/null || \
 	    printf "%s=%s\n" "$$k" "$$(openssl rand -hex 32)" >> .env; \
 	done; \

@@ -1,12 +1,15 @@
 /**
  * Step 12 可观测出口：
- * - GET /metrics：Prometheus 文本（可选 Bearer TELEMETRY_METRICS_TOKEN；
+ * - GET /metrics：Prometheus 文本（必须 Bearer TELEMETRY_METRICS_TOKEN，
+ *   H2 加固：未配置 token 时 fail closed 401——此前未配置即完全开放，
+ *   实测匿名可读路由拓扑/token 消耗画像；比较用 timingSafeEqual 防时序探测；
  *   指标只含计数/耗时/存量，无内容字段）
  * - GET /admin/telemetry/snapshot：kb-admin——指标文本 + 最近 trace 树
  * - GET /admin/telemetry/dashboard：kb-admin——内置本地看板（零外部依赖，
  *   轮询 snapshot 渲染；区分简单查询与 Agent 查询、任务积压、撤权、token）
  * 管理端出口全走 authenticate+requireAdmin；trace 数据构造层即脱敏。
  */
+import { timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { registry, tracer } from "../lib/telemetry.js";
 
@@ -14,21 +17,32 @@ export interface TelemetryRoutesOptions {
   metricsToken: string | null;
 }
 
+/** 常数时间比较（timingSafeEqual 要求等长；token 值不因比较耗时泄露） */
+function tokenEquals(actual: string, expected: string): boolean {
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export const telemetryRoutes: FastifyPluginAsync<
   TelemetryRoutesOptions
 > = async (app, opts) => {
   app.get("/metrics", { schema: { hide: true } }, async (req, reply) => {
-    if (opts.metricsToken) {
-      const auth = req.headers.authorization;
-      if (auth !== `Bearer ${opts.metricsToken}`) {
-        return reply.status(401).send({
-          error: {
-            code: "unauthorized",
-            message: "metrics 需要 Bearer TELEMETRY_METRICS_TOKEN",
-            request_id: req.id,
-          },
-        });
-      }
+    // fail closed：token 未配置 → 拒绝（此前是"未配置即开放"，方向反了）
+    const expected = opts.metricsToken;
+    const provided = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice("Bearer ".length)
+      : "";
+    if (!expected || !tokenEquals(provided, expected)) {
+      return reply.status(401).send({
+        error: {
+          code: "unauthorized",
+          message: expected
+            ? "metrics 需要 Bearer TELEMETRY_METRICS_TOKEN"
+            : "metrics 未配置 TELEMETRY_METRICS_TOKEN（fail closed）",
+          request_id: req.id,
+        },
+      });
     }
     reply.header("content-type", "text/plain; version=0.0.4; charset=utf-8");
     return registry.render();
