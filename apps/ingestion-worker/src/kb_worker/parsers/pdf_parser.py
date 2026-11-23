@@ -27,6 +27,8 @@ def parse_pdf(
     *,
     ocr_engine: OcrEngine,
     scanned_chars_per_page: int = 32,
+    max_pages: int = 500,
+    max_page_pts: float = 20000.0,
 ) -> ParseOutput:
     try:
         doc = fitz.open(stream=data, filetype="pdf")
@@ -39,6 +41,12 @@ def parse_pdf(
         doc.close()
         raise ValueError("PDF 无任何页面（空文档）")
 
+    # H2 页数钳制：超限不逐页渲染（防几十万页合法 PDF 占死 worker 槽），
+    # 整篇进 quality_review 由人工裁决——不伪造内容也不静默截断
+    pages_over_limit = doc.page_count > max_pages
+    render_pages = min(doc.page_count, max_pages)
+    doc_page_count = doc.page_count
+
     blocks: list[Block] = []
     stats = TableStats()
     scanned_pages: list[int] = []
@@ -46,15 +54,28 @@ def parse_pdf(
     ocr_confidences: list[float] = []
     review_reasons: list[dict[str, str]] = []
     ocr_unavailable_pages: list[int] = []
+    oversized_pages: list[int] = []
     engine_notes = {"pymupdf": fitz.VersionBind}
 
-    for pno in range(doc.page_count):
+    if pages_over_limit:
+        review_reasons.append({
+            "code": "pdf_pages_exceeded",
+            "detail": f"PDF 页数 {doc.page_count} 超过上限 {max_pages}，"
+                      f"仅解析前 {max_pages} 页，剩余页未渲染（人工复核）",
+        })
+
+    for pno in range(render_pages):
         page = doc.load_page(pno)
         page_no = pno + 1
         seq = BlockSeq(f"pdf-p{page_no:03d}", with_offsets=False)
         raw_blocks = page.get_text("blocks", sort=True)
         text_blocks = [b for b in raw_blocks if b[6] == 0 and (b[4] or "").strip()]
         char_count = sum(len((b[4] or "").strip()) for b in text_blocks)
+
+        # H2 页尺寸钳制（MediaBox 攻击者可控）：超限页跳过位图渲染（OCR），
+        # 文本抽取不受影响——防构造超大页面打爆 worker 内存
+        rect = page.rect
+        page_oversized = rect.width > max_page_pts or rect.height > max_page_pts
 
         if char_count >= scanned_chars_per_page:
             for b in text_blocks:
@@ -63,6 +84,8 @@ def parse_pdf(
                     para = para.strip()
                     if para:
                         blocks.append(seq.make("p", para, page=page_no, bbox=bbox))
+        elif page_oversized:
+            oversized_pages.append(page_no)
         else:
             # 扫描页（或空白页）：渲染整页做 OCR
             scanned_pages.append(page_no)
@@ -106,8 +129,16 @@ def parse_pdf(
             "detail": f"{len(ocr_unavailable_pages)} 页为扫描内容且 OCR 引擎不可用，"
                       f"未产生任何文本（等待引擎/人工复核，不伪造内容）",
         })
+    if oversized_pages:
+        review_reasons.append({
+            "code": "pdf_page_oversized",
+            "detail": f"{len(oversized_pages)} 页页面尺寸超过 {max_page_pts}pt 上限，"
+                      f"已跳过 OCR 渲染（防内存放大；页码: "
+                      f"{', '.join(str(p) for p in oversized_pages[:10])}"
+                      f"{'…' if len(oversized_pages) > 10 else ''}）",
+        })
 
-    page_count = pno + 1  # noqa: F821 —— 循环必至少执行一次（page_count==0 已拒绝）
+    page_count = doc_page_count
     metrics = QualityMetrics(
         text_char_count=sum(len(b.text) for b in blocks),
         block_count=len(blocks),

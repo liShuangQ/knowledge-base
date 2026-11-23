@@ -124,19 +124,26 @@ def _pptx(data: bytes, ctx: ParseContext) -> ParseOutput:
     return parse_pptx(data)
 
 
-@_register("pdf", name="hybrid-pdf", version="1.0.0")
+@_register("pdf", name="hybrid-pdf", version="1.1.0")
 def _pdf(data: bytes, ctx: ParseContext) -> ParseOutput:
     from .pdf_parser import parse_pdf
 
-    return parse_pdf(data, ocr_engine=ctx.ocr,
-                     scanned_chars_per_page=ctx.config.pdf_scanned_chars_per_page)
+    return parse_pdf(
+        data,
+        ocr_engine=ctx.ocr,
+        scanned_chars_per_page=ctx.config.pdf_scanned_chars_per_page,
+        max_pages=ctx.config.max_pdf_pages,
+        max_page_pts=ctx.config.max_pdf_page_pts,
+    )
 
 
-@_register("png", "jpg", "jpeg", "webp", "tif", "tiff", name="image-ocr", version="1.0.0")
+@_register("png", "jpg", "jpeg", "webp", "tif", "tiff", name="image-ocr", version="1.1.0")
 def _image(data: bytes, ctx: ParseContext) -> ParseOutput:
     from .image_parser import parse_image
 
-    return parse_image(data, ocr_engine=ctx.ocr)
+    return parse_image(
+        data, ocr_engine=ctx.ocr, max_pixels=ctx.config.max_image_pixels
+    )
 
 
 @_register("eml", name="eml-native", version="1.0.0")

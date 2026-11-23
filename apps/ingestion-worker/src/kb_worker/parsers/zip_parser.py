@@ -15,9 +15,42 @@ from .common import BlockSeq, safe_stem
 from .emailmsg import _embed_block
 
 PARSER_NAME = "zip-controlled"
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 MANIFEST_LIMIT = 200
+_READ_CHUNK = 1024 * 1024
+
+
+def _read_entry_capped(
+    zf: zipfile.ZipFile, info: zipfile.ZipInfo, hard_cap: int
+) -> bytes:
+    """分块读取单个条目并做增量限额（H2 炸弹防护）。
+
+    此前 zf.read() 把条目全量解进内存后才检查总量——中央目录声明的
+    file_size 可被伪造（压缩流实际可产出远超声明的数据），声明校验
+    形同虚设。现在：
+    - 实际读出量超过声明 file_size 的 150%（+1KB 容差）即中断——
+      元数据欺骗的可靠信号；
+    - 累计超过绝对上限 hard_cap（总量余量）即中断。
+    断流即停止消费压缩流，不再继续解压。
+    """
+    declared_cap = int(info.file_size * 1.5) + 1024
+    chunks: list[bytes] = []
+    got = 0
+    with zf.open(info) as fp:
+        while True:
+            chunk = fp.read(_READ_CHUNK)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+            if got > declared_cap:
+                raise ValueError(
+                    f"ZIP 条目实际展开超过声明大小（疑似炸弹）: 条目 {info.filename!r}"
+                )
+            if got > hard_cap:
+                raise ValueError("ZIP 实际展开总量超限（疑似炸弹）")
+    return b"".join(chunks)
 
 
 def parse_zip(data: bytes, *, ctx) -> ParseOutput:
@@ -48,10 +81,11 @@ def parse_zip(data: bytes, *, ctx) -> ParseOutput:
 
         total_read = 0
         for idx, info in enumerate(infos, start=1):
-            entry_bytes = zf.read(info.filename)
+            # H2：分块增量读——超限在解压过程中即中断，不再全量进内存后才发现
+            entry_bytes = _read_entry_capped(
+                zf, info, ctx.config.max_zip_total_uncompressed - total_read
+            )
             total_read += len(entry_bytes)
-            if total_read > ctx.config.max_zip_total_uncompressed:
-                raise ValueError("ZIP 实际展开总量超限（疑似炸弹）")
 
             # 逐条目安全扫描（clamd 不可用抛错 → 任务重试，fail closed）
             signature = ctx.clamd_scan(entry_bytes)

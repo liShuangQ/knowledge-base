@@ -2,6 +2,8 @@
 
 - OCR 不可用：不产任何文本，进 quality_review（reason=ocr_engine_unavailable）。
 - OCR 零结果：空白/无文字图片 → 空文档 → 质量门禁 failed（不能空内容成功）。
+- H2 像素限额：Pillow 解码前按头部声明的 width×height 预检（同步收紧
+  Image.MAX_IMAGE_PIXELS），超限明确失败——防构造超大位图打爆 worker 内存。
 image_ref 记录图片尺寸（image://{w}x{h}），bbox 单位 = 像素。
 """
 from __future__ import annotations
@@ -15,13 +17,31 @@ from ..ocr import OcrEngine
 from .common import BlockSeq
 
 PARSER_NAME = "image-ocr"
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 
-def parse_image(data: bytes, *, ocr_engine: OcrEngine) -> ParseOutput:
+def parse_image(
+    data: bytes, *, ocr_engine: OcrEngine, max_pixels: int = 64_000_000
+) -> ParseOutput:
+    # 同步收紧 Pillow 自身的解码炸弹保护（默认 ~178MP 过宽；解压后
+    # 178MP RGB ≈ 536MB/张 × batch 3 可打满 worker 内存）
+    if max_pixels < Image.MAX_IMAGE_PIXELS:
+        Image.MAX_IMAGE_PIXELS = max_pixels
     try:
         image = Image.open(io.BytesIO(data))
+        # 头部声明尺寸预检：不触发整图解码即拒绝（Pillow 像素守卫在 load 时
+        # 才生效，这里先一步；声明可伪造的情形由 load 后的实测值兜底）
+        if image.width * image.height > max_pixels:
+            raise ValueError(
+                f"图片像素超限: {image.width}x{image.height} > {max_pixels}"
+            )
         image.load()
+        if image.width * image.height > max_pixels:
+            raise ValueError(
+                f"图片实际像素超限（声明与实际不符）: {image.width}x{image.height}"
+            )
+    except ValueError:
+        raise
     except Exception as err:
         raise ValueError(f"图片损坏或格式不符: {err}") from err
 

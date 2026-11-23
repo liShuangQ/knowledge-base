@@ -159,3 +159,42 @@ def test_zip_every_entry_scanned(ctx):
 
     parse_bytes(fx("archive.zip"), "zip", unit_ctx(ctx, scanner))
     assert len(scanned) == 4  # 4 个条目逐一过 clamd
+
+
+# ---- H2 炸弹防护：声明欺骗（实际解出远超声明的条目） ----
+
+def test_zip_declared_size_lie_rejected_incremental(ctx):
+    """中央目录 file_size 可伪造：实际读出超过声明 150% 即在解压过程中断。"""
+    import io
+    import zipfile
+
+    from kb_worker.parsers.zip_parser import _read_entry_capped
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("lie.bin", b"A" * 64 * 1024)  # 实际 64KB
+    zf = zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+    info = zf.infolist()[0]
+    original = info.file_size
+    info.file_size = 1024  # 模拟伪造声明：声称 1KB（声明校验对 ratio/总量都通过）
+    assert info.file_size < original
+    with pytest.raises(ValueError, match="超过声明大小"):
+        _read_entry_capped(zf, info, 256 * 1024 * 1024)
+    zf.close()
+
+
+def test_zip_normal_entry_reads_identical_after_h2(ctx):
+    """H2 分块读不改变正常条目语义：读出内容与 zf.read 一致。"""
+    import io
+    import zipfile
+
+    from kb_worker.parsers.zip_parser import _read_entry_capped
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("normal.txt", "正常内容" * 100)
+    zf = zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+    info = zf.infolist()[0]
+    got = _read_entry_capped(zf, info, 256 * 1024 * 1024)
+    assert got == b"正常内容" * 100
+    zf.close()

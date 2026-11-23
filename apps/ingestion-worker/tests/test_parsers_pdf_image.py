@@ -112,3 +112,61 @@ def test_blank_image_without_ocr_gives_nothing(no_ocr_ctx):
 def test_corrupt_image_fails(ctx):
     with pytest.raises(ValueError, match="图片损坏"):
         parse_bytes(b"\x89PNG\r\n\x1a\nGARBAGE", "png", ctx)
+
+
+# ---- H2 资源限额（解析器炸弹防护） ----
+
+def test_pdf_pages_over_limit_routes_review(ctx):
+    """页数超上限：只解析前 N 页，整篇进 quality_review（人工裁决）。"""
+    import fitz
+
+    buf = __import__("io").BytesIO()
+    doc = fitz.open()
+    for i in range(5):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"page-{i+1} 内容")
+    doc.save(buf)
+    doc.close()
+
+    from kb_worker.parsers.pdf_parser import parse_pdf
+
+    out = parse_pdf(buf.getvalue(), ocr_engine=ctx.ocr, max_pages=2)
+    assert out.metrics.page_count == 5  # 指标如实报总页数
+    codes = [r["code"] for r in out.review_reasons]
+    assert "pdf_pages_exceeded" in codes
+    # 只解析前 2 页：块的页码不超过 2
+    assert all(b.page <= 2 for b in out.blocks)
+
+
+def test_pdf_oversized_page_skips_render_routes_review(ctx):
+    """MediaBox 攻击者可控：超大页跳过 OCR 渲染并进 review，不炸内存。"""
+    import fitz
+
+    buf = __import__("io").BytesIO()
+    doc = fitz.open()
+    doc.new_page(width=30000, height=100)  # 30000pt > 20000pt 上限（无文本=扫描页）
+    doc.new_page(width=595, height=842)
+    doc.save(buf)
+    doc.close()
+
+    from kb_worker.parsers.pdf_parser import parse_pdf
+
+    out = parse_pdf(buf.getvalue(), ocr_engine=ctx.ocr, max_pages=10)
+    codes = [r["code"] for r in out.review_reasons]
+    assert "pdf_page_oversized" in codes
+    assert out.metrics.scanned_page_count == 0  # 超大页未渲染
+
+
+def test_image_pixel_limit_rejected_before_decode(ctx):
+    """像素超限：解码前按头部声明预检拒绝（fail closed）。"""
+    import io
+
+    from PIL import Image
+
+    from kb_worker.parsers.image_parser import parse_image
+
+    img = Image.new("RGB", (64, 64), color=(255, 255, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    with pytest.raises(ValueError, match="像素超限"):
+        parse_image(buf.getvalue(), ocr_engine=ctx.ocr, max_pixels=100)

@@ -53,6 +53,15 @@ class WorkerConfig:
     # 单文件解析上限（字节）：超限明确失败，不静默截断
     max_parse_bytes: int = 128 * 1024 * 1024
 
+    # H2 资源限额（解析器炸弹防护）：
+    # - PDF 页数上限：超限整篇进 quality_review（人工裁决），不逐页渲染
+    # - PDF 单页尺寸上限（磅，MediaBox 可控）：超限页跳过 OCR 渲染并记 review
+    # - 图片像素上限：Pillow 解码前预检（MAX_IMAGE_PIXELS 同步收紧），
+    #   超限明确失败——防构造超大位图打爆 worker 内存
+    max_pdf_pages: int = 500
+    max_pdf_page_pts: float = 20000.0
+    max_image_pixels: int = 64_000_000
+
     # 质量门禁阈值（Step 4 固化；调整视为管线语义变更，需递增管线版本）
     pdf_scanned_chars_per_page: int = 32  # 每页可抽取字符低于此值 → 视为扫描页
     ocr_review_confidence: float = 0.80  # OCR 均值置信度低于此值 → quality_review
@@ -99,6 +108,9 @@ def load_config() -> WorkerConfig:
         max_zip_total_uncompressed=_int("MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES", 268_435_456),
         max_zip_compression_ratio=_float("MAX_ZIP_COMPRESSION_RATIO", 100.0),
         max_parse_bytes=_int("MAX_PARSE_BYTES", 128 * 1024 * 1024),
+        max_pdf_pages=_int("PDF_MAX_PAGES", 500),
+        max_pdf_page_pts=_float("PDF_MAX_PAGE_PTS", 20000.0),
+        max_image_pixels=_int("MAX_IMAGE_PIXELS", 64_000_000),
         poll_interval_ms=_int("WORKER_POLL_INTERVAL_MS", 1000),
         batch_size=_int("WORKER_BATCH_SIZE", 3),
         stale_job_seconds=_int("WORKER_STALE_JOB_SECONDS", 300),
