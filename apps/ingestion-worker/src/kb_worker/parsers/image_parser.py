@@ -24,13 +24,14 @@ def parse_image(
     data: bytes, *, ocr_engine: OcrEngine, max_pixels: int = 64_000_000
 ) -> ParseOutput:
     # 同步收紧 Pillow 自身的解码炸弹保护（默认 ~178MP 过宽；解压后
-    # 178MP RGB ≈ 536MB/张 × batch 3 可打满 worker 内存）
-    if max_pixels < Image.MAX_IMAGE_PIXELS:
-        Image.MAX_IMAGE_PIXELS = max_pixels
+    # 178MP RGB ≈ 536MB/张 × batch 3 可打满 worker 内存）。
+    # 临时设置 + finally 恢复：MAX_IMAGE_PIXELS 是进程全局，参数化调用
+    # 不得污染其他解析（worker 单进程串行解析，无并发竞争）。
+    prev_limit = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = max_pixels
     try:
         image = Image.open(io.BytesIO(data))
-        # 头部声明尺寸预检：不触发整图解码即拒绝（Pillow 像素守卫在 load 时
-        # 才生效，这里先一步；声明可伪造的情形由 load 后的实测值兜底）
+        # 头部声明尺寸预检（Pillow 的守卫在 open 即触发，这里给统一口径）
         if image.width * image.height > max_pixels:
             raise ValueError(
                 f"图片像素超限: {image.width}x{image.height} > {max_pixels}"
@@ -40,10 +41,14 @@ def parse_image(
             raise ValueError(
                 f"图片实际像素超限（声明与实际不符）: {image.width}x{image.height}"
             )
+    except Image.DecompressionBombError as err:
+        raise ValueError(f"图片像素超限（解压炸弹防护）: {err}") from err
     except ValueError:
         raise
     except Exception as err:
         raise ValueError(f"图片损坏或格式不符: {err}") from err
+    finally:
+        Image.MAX_IMAGE_PIXELS = prev_limit
 
     blocks: list[Block] = []
     review_reasons: list[dict[str, str]] = []

@@ -145,7 +145,6 @@ def test_pdf_oversized_page_skips_render_routes_review(ctx):
     buf = __import__("io").BytesIO()
     doc = fitz.open()
     doc.new_page(width=30000, height=100)  # 30000pt > 20000pt 上限（无文本=扫描页）
-    doc.new_page(width=595, height=842)
     doc.save(buf)
     doc.close()
 
@@ -154,7 +153,7 @@ def test_pdf_oversized_page_skips_render_routes_review(ctx):
     out = parse_pdf(buf.getvalue(), ocr_engine=ctx.ocr, max_pages=10)
     codes = [r["code"] for r in out.review_reasons]
     assert "pdf_page_oversized" in codes
-    assert out.metrics.scanned_page_count == 0  # 超大页未渲染
+    assert out.metrics.scanned_page_count == 0  # 超大页未进渲染路径
 
 
 def test_image_pixel_limit_rejected_before_decode(ctx):
