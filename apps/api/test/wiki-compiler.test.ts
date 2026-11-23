@@ -46,7 +46,7 @@ function stubFetch(content: string, status = 200) {
 }
 
 const compiler = new OpenAICompatibleWikiCompiler({
-  baseUrl: "http://llm.test",
+  baseUrl: "http://llm-ut",
   apiKey: "sk-test",
   model: "test-model",
 });

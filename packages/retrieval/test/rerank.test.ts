@@ -95,7 +95,7 @@ describe("CrossEncoderReranker", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const provider = new CrossEncoderReranker({
-      url: "https://rerank.test",
+      url: "https://rerank-ut",
       apiKey: "k",
       model: "bge-test",
     });
@@ -123,7 +123,7 @@ describe("CrossEncoderReranker", () => {
       vi.fn(async () => new Response("boom", { status: 500 })),
     );
     const provider = new CrossEncoderReranker({
-      url: "https://rerank.test",
+      url: "https://rerank-ut",
       apiKey: "k",
       model: "bge-test",
     });
@@ -155,7 +155,7 @@ describe("CrossEncoderReranker", () => {
       ),
     );
     const provider = new CrossEncoderReranker({
-      url: "https://rerank.test",
+      url: "https://rerank-ut",
       apiKey: "k",
       model: "bge-test",
     });
