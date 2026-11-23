@@ -41,6 +41,18 @@ export interface ToolExecutionResult {
   }[];
 }
 
+/**
+ * 工具授权语义声明（H2 加固：注册时强制）。
+ * 此前循环级 ToolPolicy 为 allow-all、授权正确性完全依赖各工具"自觉"在
+ * execute 内部逐资源过 PDP——新增工具忘记写即静默裸奔。现改为：
+ * - "internal-pdp"：工具内部对每次资源访问逐条 PDP/manifest 裁决
+ *   （search_raw / fetch_evidence / search_wiki 等）；
+ * - "loop-policy"：授权由装配方注入的循环级 ToolPolicy 统一裁决
+ *   （装配方必须提供真实策略，不得 allow-all）。
+ * 声明是显式契约：循环级策略据此放行/拒绝，守卫测试据此锚定。
+ */
+export type ToolAuthzDeclaration = "internal-pdp" | "loop-policy";
+
 export interface ToolDefinition<S extends z.ZodTypeAny = z.ZodTypeAny> {
   name: string;
   description: string;
@@ -48,6 +60,8 @@ export interface ToolDefinition<S extends z.ZodTypeAny = z.ZodTypeAny> {
   inputSchema: S;
   /** 只读工具（类型层强制；写操作无法注册） */
   readOnly: true;
+  /** 授权语义声明（注册时缺失即抛 ToolRegistrationError） */
+  authz: ToolAuthzDeclaration;
   execute(
     args: z.infer<S>,
     ctx: ToolExecutionContext,
@@ -156,6 +170,15 @@ function convert(schema: z.ZodTypeAny): JsonSchema {
   if (schema instanceof z.ZodUnion) {
     return {
       anyOf: (schema._def.options as z.ZodTypeAny[]).map(convert),
+    };
+  }
+  if (schema instanceof z.ZodRecord) {
+    // H2 修复（存量潜伏 bug）：query_business_api 的 params 是 z.record——
+    // 此前未支持，一旦配置 AGENT_BUSINESS_API 注册该工具即在此抛错（Agent 500）；
+    // 映射为 JSON Schema 的字符串键→值模式 map
+    return {
+      type: "object",
+      additionalProperties: convert(schema._def.valueType),
     };
   }
   if (schema instanceof z.ZodDefault) {

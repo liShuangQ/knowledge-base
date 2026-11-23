@@ -61,6 +61,12 @@ export class ToolRegistry {
         "本 registry 只接受只读工具（readOnly: true）",
       );
     }
+    // H2 加固：授权语义声明强制——缺声明即拒绝注册（防新增工具静默裸奔）
+    if (def.authz !== "internal-pdp" && def.authz !== "loop-policy") {
+      throw new ToolRegistrationError(
+        `工具 ${def.name} 缺少 authz 声明（"internal-pdp" | "loop-policy"）`,
+      );
+    }
     if (this.tools.has(def.name)) {
       throw new ToolRegistrationError(`工具重复注册: ${def.name}`);
     }

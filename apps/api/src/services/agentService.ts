@@ -32,6 +32,7 @@ import {
   type BudgetSpec,
   type ModelGateway,
   type ToolExecutionResult,
+  type ToolPolicy,
 } from "@kb/agent-harness";
 import {
   buildEvidencePack,
@@ -64,12 +65,17 @@ import { DeterministicAgentProvider } from "./agentProvider.js";
 // 依赖与配置
 // ---------------------------------------------------------------------------
 
-/** 只读业务 API 白名单（设计 §9.5 query_business_api：工具白名单 + 只读账户） */
+/** 只读业务 API 白名单（设计 §9.5 query_business_api：工具白名单 + 只读账户）。
+ *  H2 加固：paramTemplates 声明每端点允许的查询参数（键 → 值 regex 源）；
+ *  未配置模板的端点不接受任何 params（fail closed，防止模型把证据片段
+ *  编码进任意查询串外带）。 */
 export interface BusinessApiEndpoint {
   name: string;
   url: string;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  /** 参数模板白名单：键名 → 值格式（regex 源串；如 "^\\d{1,10}$"） */
+  paramTemplates?: Record<string, string>;
 }
 
 export interface AgentServiceDeps {
@@ -211,7 +217,9 @@ export async function runAgentQuery(
   const loop = await runAgentLoop({
     gateway: deps.gateway,
     registry,
-    policy: { authorize: async () => ({ allow: true }) }, // 授权在各工具内部按资源逐条 PDP（见下）
+    // H2 加固：默认 deny——internal-pdp 工具信任其内部逐资源裁决，
+    // loop-policy 工具（query_business_api）按端点白名单+参数模板真实裁决
+    policy: buildLoopPolicy(deps),
     budget,
     ledger,
     transcript,
@@ -468,6 +476,7 @@ function buildToolRegistry(
       limit: z.number().int().min(1).max(10).optional(),
     }),
     readOnly: true,
+    authz: "internal-pdp", // hybridSearch 预过滤 + manifest/PDP/domain 三道门（execute 内）
     async execute(args): Promise<ToolExecutionResult> {
       const search = await hybridSearch(deps.search, {
         question: args.query,
@@ -554,6 +563,7 @@ function buildToolRegistry(
           limit: z.number().int().min(1).max(5).optional(),
         }),
         readOnly: true,
+        authz: "internal-pdp", // claim 级 ACL 由 gateWikiClaims 精确门保证（execute 内）
         async execute(args): Promise<ToolExecutionResult> {
           const hits = await searchWikiClaims(deps.search.os, {
             question: args.query,
@@ -612,6 +622,7 @@ function buildToolRegistry(
       evidence_id: z.string().min(3).max(80),
     }),
     readOnly: true,
+    authz: "internal-pdp", // 每次取回重新 PDP + manifest 版本终审（execute 内）
     async execute(args): Promise<ToolExecutionResult> {
       const item = ctx.evidenceStore.get(args.evidence_id);
       if (!item) {
@@ -665,6 +676,9 @@ function buildToolRegistry(
   });
 
   // ---- query_business_api：只读业务事实（白名单端点；未配置即不注册）----
+  // H2 加固：authz=loop-policy——该工具无文档级 PDP，授权由循环级策略
+  // 按端点白名单 + 参数模板统一裁决（见 buildLoopPolicy）；
+  // 网络面三道闸：参数模板校验、Content-Length 预检、响应流式硬截断。
   if (deps.businessApi && deps.businessApi.length > 0) {
     const allowlist = new Map(deps.businessApi.map((e) => [e.name, e]));
     const endpointEnum = z.enum(
@@ -673,20 +687,42 @@ function buildToolRegistry(
     registry.register({
       name: "query_business_api",
       description:
-        "查询只读业务事实 API（仅白名单端点；GET；参数只允许字符串键值）。",
+        "查询只读业务事实 API（仅白名单端点；GET；参数须匹配端点模板，未配置模板的端点不接受参数）。",
       inputSchema: strictObject({
         endpoint: endpointEnum,
         params: z.record(z.string().max(64), z.string().max(200)).optional(),
       }),
       readOnly: true,
+      authz: "loop-policy",
       async execute(args, execCtx): Promise<ToolExecutionResult> {
         const ep = allowlist.get(args.endpoint)!;
+        // 参数模板白名单：模板未配置 → 不接受任何 params（fail closed）
+        const templates = ep.paramTemplates ?? {};
+        const paramEntries = Object.entries(args.params ?? {});
+        if (paramEntries.length > 0 && Object.keys(templates).length === 0) {
+          return {
+            ok: false,
+            error: "policy_denied",
+            message: "该端点未配置参数模板，不接受任何查询参数。",
+          };
+        }
+        for (const [k, v] of paramEntries) {
+          const pattern = templates[k];
+          if (!pattern || !new RegExp(pattern).test(v)) {
+            return {
+              ok: false,
+              error: "policy_denied",
+              message: `参数 ${k} 不在端点模板白名单内。`,
+            };
+          }
+        }
         const url = new URL(ep.url);
-        for (const [k, v] of Object.entries(args.params ?? {})) {
+        for (const [k, v] of paramEntries) {
           url.searchParams.set(k, v);
         }
         const remaining = Math.max(1, execCtx.deadline.getTime() - Date.now());
         const timeoutMs = Math.min(ep.timeoutMs ?? 10_000, remaining);
+        const cap = ep.maxResponseBytes ?? 64 * 1024;
         let res: Response;
         try {
           res = await fetch(url, {
@@ -707,8 +743,26 @@ function buildToolRegistry(
             message: `业务端点返回 ${res.status}。`,
           };
         }
-        const cap = ep.maxResponseBytes ?? 64 * 1024;
-        const raw = (await res.text()).slice(0, cap);
+        // Content-Length 预检：声明长度超限直接拒绝，不开始读取
+        const declared = Number(res.headers.get("content-length") ?? "0");
+        if (declared > cap) {
+          return {
+            ok: false,
+            error: "tool_failed",
+            message: `业务端点响应体超过上限（${declared} > ${cap}）。`,
+          };
+        }
+        // 流式硬截断：分块读入累计，超限即断流（不再 res.text() 全量进内存）
+        let raw: string;
+        try {
+          raw = await readCapped(res, cap);
+        } catch {
+          return {
+            ok: false,
+            error: "tool_failed",
+            message: "业务端点响应读取失败或超限。",
+          };
+        }
         let payload: unknown;
         try {
           payload = JSON.parse(raw);
@@ -729,6 +783,53 @@ function buildToolRegistry(
   }
 
   return registry;
+}
+
+/** 分块读取响应体并硬截断（超限即 cancel 流，防超大响应占满内存） */
+async function readCapped(res: Response, cap: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return (await res.text()).slice(0, cap);
+  const decoder = new TextDecoder();
+  let out = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += decoder.decode(value, { stream: true });
+    if (out.length > cap) {
+      await reader.cancel();
+      return out.slice(0, cap);
+    }
+  }
+  return out + decoder.decode();
+}
+
+/** 循环级授权裁决（H2 加固，替代 allow-all）：
+ *  - internal-pdp：信任工具内部逐资源 PDP/manifest 裁决（注册时强制声明的契约）；
+ *  - loop-policy（query_business_api）：按端点白名单 + 参数模板真实裁决。 */
+function buildLoopPolicy(deps: AgentServiceDeps): ToolPolicy {
+  const allowlist = new Map(
+    (deps.businessApi ?? []).map((e) => [e.name, e] as const),
+  );
+  return {
+    authorize: async (_principal, tool, args) => {
+      if (tool.authz === "internal-pdp") return { allow: true };
+      if (tool.name === "query_business_api") {
+        const ep = allowlist.get(String(args.endpoint));
+        if (!ep) return { allow: false, reason: "端点不在白名单" };
+        const templates = ep.paramTemplates ?? {};
+        for (const [k, v] of Object.entries(
+          (args.params as Record<string, string>) ?? {},
+        )) {
+          const pattern = templates[k];
+          if (!pattern || !new RegExp(pattern).test(v)) {
+            return { allow: false, reason: "参数不在端点模板白名单" };
+          }
+        }
+        return { allow: true };
+      }
+      return { allow: false, reason: "未声明的授权语义，默认拒绝" };
+    },
+  };
 }
 
 function evidenceStoreAdd(

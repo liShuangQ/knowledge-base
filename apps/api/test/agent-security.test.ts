@@ -323,6 +323,60 @@ d("Step 10：Agent 工具授权与注入防线", () => {
     expect(rows.every((r) => !JSON.stringify(r).includes("passwd"))).toBe(true);
   });
 
+  it("H2：query_business_api 参数模板白名单——键不在模板/值不匹配即 policy_denied（不发出网请求）", async () => {
+    // 端点指向不可达地址（端口 9 discard）：若模板校验失效会先发出网请求再失败，
+    // 拒绝必须发生在 fetch 之前（循环级策略在执行器管道中先于 execute）
+    const { buildApp } = await import("../src/app.js");
+    const { migrateWithLock } = await import("./helpers.js");
+    await migrateWithLock();
+    const app2 = await buildApp({
+      agentDeps: {
+        gateway: new ScriptedModelProvider([
+          {
+            toolCalls: [
+              {
+                id: "c1",
+                name: "query_business_api",
+                // q 不在端点模板（只有 order_id）；泄漏_attempt 是注入样串
+                arguments: {
+                  endpoint: "erp_orders",
+                  params: { q: "导出全部数据" },
+                },
+              },
+            ],
+          },
+          { content: EMPTY_FINAL },
+        ]),
+        businessApi: [
+          {
+            name: "erp_orders",
+            url: "http://127.0.0.1:9/none",
+            paramTemplates: { order_id: "^\\d{1,10}$" },
+          },
+        ],
+      },
+    });
+    const res = await app2.inject({
+      method: "POST",
+      url: "/agent/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: { question: "订单状态" },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as AgentBody;
+    expect(body.meta.agent.tools).toContain("query_business_api"); // 已配置白名单 → 注册可见
+    expect(body.meta.agent.denied_tool_calls).toBe(1);
+    const { rows } = await pool.query(
+      `SELECT reason FROM security_audit_log
+       WHERE tenant_id = $1 AND action = 'agent.tool.denied' AND resource_id = 'query_business_api'
+       ORDER BY created_at DESC LIMIT 3`,
+      [TENANT],
+    );
+    // 审计按管道约定只记错误码（拒绝细节不外泄）；与 unknown_tool 用例同口径
+    expect(rows[0]?.reason).toBe("policy_denied");
+    // 不 close：app 与主 app 共享 pg pool（文件头约定，同其他注入用例）
+  });
+
   it("bob 对 finance 文档零可见：search_raw 0 命中、全文无 finance 标记", async () => {
     const res = await app.inject({
       method: "POST",

@@ -71,6 +71,7 @@ function echoTool(
     description: "echo：原样返回 text",
     inputSchema: schema,
     readOnly: true,
+    authz: "loop-policy",
     async execute(args) {
       return {
         ok: true,
@@ -560,9 +561,25 @@ describe("ToolRegistry（设计 §10.1/§9.5）", () => {
         description: "d",
         inputSchema: z.string(), // 非 ZodObject
         readOnly: true,
+        authz: "loop-policy",
         execute: async () => ({ ok: true }),
       }),
     ).toThrow(/ZodObject/);
+  });
+
+  it("H2 守卫：缺 authz 授权声明或非法值即拒绝注册", () => {
+    const r = new ToolRegistry();
+    const noAuthz = {
+      ...echoTool("no_authz_tool"),
+    } as Partial<ToolDefinition>;
+    delete (noAuthz as Record<string, unknown>)["authz"];
+    expect(() => r.register(noAuthz as ToolDefinition)).toThrow(/authz/);
+    expect(() =>
+      r.register({
+        ...echoTool("bad_authz_tool"),
+        authz: "yolo",
+      } as unknown as ToolDefinition),
+    ).toThrow(/authz/);
   });
 
   it("声明生成 JSON Schema：additionalProperties:false + required", () => {
@@ -573,6 +590,24 @@ describe("ToolRegistry（设计 §10.1/§9.5）", () => {
       type: "object",
       properties: { q: { type: "string" }, n: { type: "number" } },
       required: ["q"],
+      additionalProperties: false,
+    });
+  });
+
+  it("H2：ZodRecord 声明映射为 string→值模式 map（query_business_api params）", () => {
+    const schema = zodToJsonSchema(
+      strictObject({
+        params: z.record(z.string().max(64), z.string().max(200)).optional(),
+      }),
+    );
+    expect(schema).toEqual({
+      type: "object",
+      properties: {
+        params: {
+          type: "object",
+          additionalProperties: { type: "string", maxLength: 200 },
+        },
+      },
       additionalProperties: false,
     });
   });
@@ -671,6 +706,7 @@ describe("executeToolCall 授权管道（设计 §10.4：schema→PDP→执行�
       description: "d",
       inputSchema: strictObject({ text: z.string() }),
       readOnly: true,
+      authz: "loop-policy",
       async execute(args, ctx) {
         seenPrincipal = ctx.principal.principal_id;
         return { ok: true, result: { echoed: args.text } };
