@@ -4,14 +4,23 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt
+.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F'## ' '{sub(/:+[ \t]*$$/, "", $$1); printf "  %-16s %s\n", $$1, $$2}'
 
-up: ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/解析Worker/API/Web（含数据卷）
+# H1 加固：compose 对必配密钥 fail closed（:?），缺的项在这里随机生成；
+# .env 不入库，已有值一律不动
+env: ## 生成/补全根目录 .env（缺失的必配密钥自动随机生成；已设置的值不动）
+	@for k in WEB_SESSION_SECRET; do \
+	  grep -qE "^$$k=" .env 2>/dev/null || \
+	    printf "%s=%s\n" "$$k" "$$(openssl rand -hex 32)" >> .env; \
+	done; \
+	echo ".env 就绪（缺失密钥已随机生成，已有值未改动）"
+
+up: env ## 构建并后台启动 PG/OpenSearch/RustFS/Keycloak/ClamAV/解析Worker/API/Web（含数据卷）
 	$(COMPOSE) up -d --build
 
 down: ## 停止并移除容器（保留数据卷；清空数据用 docker compose down -v）

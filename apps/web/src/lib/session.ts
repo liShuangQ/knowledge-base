@@ -5,7 +5,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { SESSION_SECRET } from "./env";
+import { getSessionSecret } from "./env";
 import type { MeInfo } from "./types";
 
 export interface WebSession {
@@ -21,9 +21,13 @@ export interface WebSession {
 const COOKIE_NAME = "kbweb_session";
 /** Cookie 最长 8 小时；access token 到期由 BFF 静默刷新，刷新失败统一 401 引导登录 */
 const MAX_AGE_SECONDS = 8 * 60 * 60;
+/** H1 加固：TLS 部署置 WEB_COOKIE_SECURE=1 后 Cookie 仅经安全通道传输（本地 http 开发默认关） */
+const COOKIE_SECURE = process.env["WEB_COOKIE_SECURE"] === "1";
 
 function sign(data: string): string {
-  return createHmac("sha256", SESSION_SECRET).update(data).digest("base64url");
+  return createHmac("sha256", getSessionSecret())
+    .update(data)
+    .digest("base64url");
 }
 
 export function encodeSession(s: WebSession): string {
@@ -65,6 +69,7 @@ export async function writeSession(s: WebSession): Promise<void> {
     sameSite: "lax",
     path: "/",
     maxAge: MAX_AGE_SECONDS,
+    secure: COOKIE_SECURE,
   });
 }
 
@@ -75,5 +80,6 @@ export async function clearSession(): Promise<void> {
     sameSite: "lax",
     path: "/",
     maxAge: 0,
+    secure: COOKIE_SECURE,
   });
 }

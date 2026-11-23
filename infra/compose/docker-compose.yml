@@ -13,7 +13,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kb-local-dev}
       POSTGRES_DB: ${POSTGRES_DB:-knowledge_base}
     ports:
-      - "${POSTGRES_PORT:-55432}:5432"
+      # H1 加固：宿主侧一律绑定回环（此前绑 0.0.0.0，局域网内可凭默认凭据直连数据面）
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -47,7 +48,7 @@ services:
         hard: -1
     restart: unless-stopped
     ports:
-      - "${OPENSEARCH_PORT:-19200}:9200"
+      - "127.0.0.1:${OPENSEARCH_PORT:-19200}:9200"
     volumes:
       - os_data:/usr/share/opensearch/data
     healthcheck:
@@ -86,8 +87,8 @@ services:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-kb-rustfs}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-kb-local-dev-rustfs}
     ports:
-      - "${RUSTFS_PORT:-9000}:9000"
-      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${RUSTFS_PORT:-9000}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9001}:9001"
     volumes:
       - rustfs_data:/data
     depends_on:
@@ -116,7 +117,7 @@ services:
     volumes:
       - ../keycloak/realm-kb-local.json:/opt/keycloak/data/import/realm-kb-local.json:ro
     ports:
-      - "${KEYCLOAK_PORT:-8081}:8080"
+      - "127.0.0.1:${KEYCLOAK_PORT:-8081}:8080"
     healthcheck:
       # realm 就绪即 OIDC 发现端点可访问（导入完成后才返回 200）。
       # 镜像内无 curl，用 bash /dev/tcp 原生发 HTTP 请求。
@@ -140,7 +141,7 @@ services:
       CLAMAV_NO_FRESHCLAM: "false"
       CLAMAV_NO_CLAMD: "false"
     ports:
-      - "${CLAMAV_PORT:-3310}:3310"
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
     volumes:
       - clamav_sig:/var/lib/clamav
     healthcheck:
@@ -247,7 +248,7 @@ services:
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
     ports:
-      - "${API_PORT:-8080}:8080"
+      - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -284,9 +285,10 @@ services:
       HOSTNAME: 0.0.0.0
       API_BASE_URL: http://api:8080
       KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/kb-local/protocol/openid-connect/token
-      WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:-kb-local-dev-web-session-secret}
+      # H1 加固：签名密钥缺省值曾提交在仓库，任何读过仓库的人可伪造会话——改为 fail closed
+      WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:?WEB_SESSION_SECRET 未设置——先运行 make env 生成根目录 .env}
     ports:
-      - "${WEB_PORT:-3300}:3000"
+      - "127.0.0.1:${WEB_PORT:-3300}:3000"
     depends_on:
       api:
         condition: service_healthy
