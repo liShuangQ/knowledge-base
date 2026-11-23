@@ -165,10 +165,13 @@ export async function createGeneration(
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(727005)");
     // 序号取 MAX+1 而非 COUNT+1：building 残留被清理后会留下序号空洞，
-    // COUNT+1 会与现存 id 撞主键（Step 10 真实嵌入切换期实测踩坑）
+    // COUNT+1 会与现存 id 撞主键（Step 10 真实嵌入切换期实测踩坑）。
+    // H2 修正：按主键前缀（generation_id LIKE 'gen:<fp>:%'）而非
+    // fingerprint 列过滤——主键由 id 全串构成，fingerprint 列与 id 指纹段
+    // 错位的历史脏行会让按列过滤的 MAX 少算，重建时撞主键（实测复现）
     const { rows } = await client.query<{ n: string }>(
       `SELECT COALESCE(MAX((regexp_match(generation_id, ':([0-9]+)$'))[1]::int), 0) AS n
-       FROM index_generation WHERE fingerprint = $1`,
+       FROM index_generation WHERE generation_id LIKE 'gen:' || $1 || ':%'`,
       [fingerprint],
     );
     const seq = Number(rows[0]?.n ?? 0) + 1;
