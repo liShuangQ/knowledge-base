@@ -263,17 +263,14 @@ export const documentsRoutes: FastifyPluginAsync<
     },
     async (req) => {
       const principal = req.principal!;
-      const fetchLimit = principal.roles.includes("kb-admin")
-        ? (req.query.limit ?? 20)
-        : 200; // 普通用户先取大候选集再 PDP 过滤，回填 limit
-      const [items] = await listDocuments(pool, principal.tenant_id, {
-        status: req.query.status,
-        domain: req.query.domain,
-        q: req.query.q,
-        limit: fetchLimit,
-        offset: principal.roles.includes("kb-admin") ? req.query.offset : 0,
-      });
       if (principal.roles.includes("kb-admin")) {
+        const [items] = await listDocuments(pool, principal.tenant_id, {
+          status: req.query.status,
+          domain: req.query.domain,
+          q: req.query.q,
+          limit: req.query.limit ?? 20,
+          offset: req.query.offset,
+        });
         const [, total] = await listDocuments(pool, principal.tenant_id, {
           status: req.query.status,
           domain: req.query.domain,
@@ -281,6 +278,23 @@ export const documentsRoutes: FastifyPluginAsync<
           limit: 1,
         });
         return { items, total, request_id: req.id };
+      }
+      // H2 分页修正：普通用户此前固定取 200 条候选再 PDP 过滤——
+      // 候选超 200 时第 201 篇起永久不可见。改为循环取全量候选
+      // （每窗 200，封顶 2000 防失控）后过滤，再按 offset/limit 分页。
+      const WINDOW = 200;
+      const MAX_CANDIDATES = 2000;
+      const items: Awaited<ReturnType<typeof listDocuments>>[0] = [];
+      for (let offset = 0; offset < MAX_CANDIDATES; offset += WINDOW) {
+        const [batch] = await listDocuments(pool, principal.tenant_id, {
+          status: req.query.status,
+          domain: req.query.domain,
+          q: req.query.q,
+          limit: WINDOW,
+          offset,
+        });
+        items.push(...batch);
+        if (batch.length < WINDOW) break; // 候选取尽
       }
       const facts = await store.resourceFactsBatch(
         principal.tenant_id,

@@ -273,4 +273,80 @@ d("make test-documents-preview：文件名/搜索/预览/业务域", () => {
       ),
     ).toBe(true);
   });
+
+  // ---- H2：普通用户列表 200 硬上限修正（候选循环取全量） ----
+
+  it("H2：候选超过 200 时普通用户列表不再截断（循环取全量后过滤分页）", async () => {
+    // 直插 205 个文档（manifest 未 blocked + 组 allow ACL）：不走上传管线，
+    // 只验证列表路径的分页语义（此前固定取 200 候选，第 201 篇起永久不可见）
+    const runTag = `h2list${Date.now() % 100000}`;
+    const docIds = Array.from({ length: 205 }, (_, i) => `doc:${runTag}-${i}`);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const docId of docIds) {
+        await client.query(
+          `INSERT INTO source_document (tenant_id, doc_id, source_type, owner)
+           VALUES ($1, $2, 'upload', 'user:user-alice')
+           ON CONFLICT (tenant_id, doc_id) DO NOTHING`,
+          [TENANT, docId],
+        );
+        await client.query(
+          `INSERT INTO query_visibility_manifest (tenant_id, doc_id)
+           VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+          [TENANT, docId],
+        );
+        await client.query(
+          `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, acl_source)
+           VALUES ($1, $2, 'group', 'group:finance', 'allow', 'test-seed')
+           ON CONFLICT DO NOTHING`,
+          [TENANT, docId],
+        );
+      }
+      await client.query("COMMIT");
+    } catch {
+      await client.query("ROLLBACK");
+      throw new Error("H2 列表测试种子插入失败");
+    } finally {
+      client.release();
+    }
+
+    try {
+      // alice（finance 组）应能看到全部 205 个（此前 200 截断丢 5 个）
+      const page1 = await app.inject({
+        method: "GET",
+        url: `/documents?q=${encodeURIComponent(runTag)}&limit=100&offset=0`,
+        headers: { authorization: `Bearer ${aliceToken}` },
+      });
+      expect(page1.statusCode).toBe(200);
+      const body1 = page1.json() as {
+        items: { doc_id: string }[];
+        total: number;
+      };
+      expect(body1.total).toBe(205);
+      expect(body1.items).toHaveLength(100);
+      // 翻页到尾部：第 3 页（offset=200）应剩 5 个——修复前该页为空
+      const page3 = await app.inject({
+        method: "GET",
+        url: `/documents?q=${encodeURIComponent(runTag)}&limit=100&offset=200`,
+        headers: { authorization: `Bearer ${aliceToken}` },
+      });
+      const body3 = page3.json() as { items: { doc_id: string }[] };
+      expect(body3.items).toHaveLength(5);
+    } finally {
+      // 清理：直插文档不进索引，直接删行（表间 ON DELETE 级联或手动）
+      await pool.query(
+        `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = ANY($2)`,
+        [TENANT, docIds],
+      );
+      await pool.query(
+        `DELETE FROM query_visibility_manifest WHERE tenant_id = $1 AND doc_id = ANY($2)`,
+        [TENANT, docIds],
+      );
+      await pool.query(
+        `DELETE FROM source_document WHERE tenant_id = $1 AND doc_id = ANY($2)`,
+        [TENANT, docIds],
+      );
+    }
+  });
 });
