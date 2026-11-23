@@ -44,6 +44,7 @@ import { agentRoutes } from "./routes/agent.js";
 import { feedbackRoutes } from "./routes/feedback.js";
 import { telemetryRoutes } from "./routes/telemetry.js";
 import { wikiRoutes } from "./routes/wiki.js";
+import { adminEvalRoutes } from "./routes/adminEval.js";
 import {
   buildWikiCompilerFromEnv,
   compileWikiDoc,
@@ -354,6 +355,8 @@ export async function buildApp(
   await app.register(feedbackRoutes, { store, pool });
   // Step 9：Wiki 派生知识层（用户投影 + 管理审核/失效/血缘）
   await app.register(wikiRoutes, { deps: wikiDeps, store });
+  // 产品化：评测中心（管理员用例集/运行/记录；子进程执行，见 evalAdminService）
+  await app.register(adminEvalRoutes, { pool });
   // Step 12：可观测出口（/metrics + 管理端 trace/看板；脱敏由构造保证）
   await app.register(telemetryRoutes, {
     metricsToken: telemetryConfigFromEnv().metricsToken,
