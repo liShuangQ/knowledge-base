@@ -89,3 +89,24 @@ UPDATE principal_authz_state
 - 不得以删除日志/清理审计行的方式"消除影响"（审计表设计为追加-only）；
 - 不得通过前端隐藏或通知模型"忽略该文档"来处置（授权只在服务端代码）；
 - 事件期间的一切操作都要能在 security_audit_log 与 request_id 间对上。
+
+## 6. 撤销生效窗口口径（组变更/停用，H2 固化）
+
+组成员身份取自 access token 的 claims（`kb_worker`/`resolvePrincipal` 只落档不修正），
+因此**撤销组/停用成员后，已签发的 access token 在剩余寿命内仍携带旧组**：
+
+- access token 寿命 `accessTokenLifespan=900s`（15 分钟）→ 组撤销最长
+  **15 分钟后**随 token 刷新自然生效；
+- 会话层：SSO idle `ssoSessionIdleTimeout=1800s`、会话最长
+  `ssoSessionMaxLifespan=28800s`（8h，与 Web BFF Cookie `MAX_AGE` 对齐）；
+  Web BFF 到期自动以 refresh token 续期，续期时拿到新 claims。
+
+处置要求：
+
+1. **15 分钟内必须生效的撤销**：除移除组外，同步 bump 授权代际
+   （`POST /admin/authz/bump`，按 principal 或组）——缓存以代际为键，
+   提升后即使旧 token 仍在寿命内，查询结果也 miss 旧权限；
+2. **立即生效**：走文档级手段（删除/撤版/ACL 替换 + bump），或 Keycloak
+   侧 revoke 该用户会话（`/admin/realms/kb-local/users/{id}/logout`）；
+3. 生产收紧建议：把 `accessTokenLifespan` 降到 300s 以内，或对关键资源
+   走 token introspection（见 ADR-0005）。

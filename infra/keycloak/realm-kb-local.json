@@ -9,6 +9,9 @@
   "editUsernameAllowed": false,
   "accessTokenLifespan": 900,
   "refreshTokenMaxReuse": 0,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "offlineSessionMaxLifespan": 28800,
   "roles": {
     "realm": [
       {
