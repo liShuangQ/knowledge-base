@@ -90,6 +90,9 @@ deny 优先、无匹配 allow 即拒绝。合并后自然得到：
   统一并入与 `PUT /documents/:docId/acl` 相同的一条写入路径。
 - `acl.replaced` 事件此前写在 ACL 事务之外，进程在两步之间崩溃会留下陈旧 token。
   改为与规则写入同一事务。
+- 上述两项已随 P0-1 落地（`apps/api/src/services/aclService.ts`）。同处的
+  `migrateGroupPrincipalInAcl`（组改名/删组时迁移引用该组的规则，见 ADR-0006 §4）目前只覆盖
+  `source_acl`；本 ADR 落地时必须把 `space_acl` 并入，否则改组名会让空间级授权静默失效。
 
 ## 后果
 

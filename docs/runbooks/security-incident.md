@@ -107,6 +107,10 @@ UPDATE principal_authz_state
    （`POST /admin/authz/bump`，按 principal 或组）——缓存以代际为键，
    提升后即使旧 token 仍在寿命内，查询结果也 miss 旧权限；
 2. **立即生效**：走文档级手段（删除/撤版/ACL 替换 + bump），或 Keycloak
-   侧 revoke 该用户会话（`/admin/realms/kb-local/users/{id}/logout`）；
-3. 生产收紧建议：把 `accessTokenLifespan` 降到 300s 以内，或对关键资源
+   侧 revoke 该用户会话——端点是 **`POST /admin/realms/kb-local/users/{id}/logout`**。
+   必须用 POST：`DELETE` 形式返回 404，且不注销任何会话；
+3. **优先走控制台**（产品化 P0-1，ADR-0006）：在「身份与权限」里改组成员、禁用、
+   重置密码会自动落身份变更栅栏并注销会话，旧 access token 立即失效，不需要手工 bump。
+   直接在 Keycloak 里改则没有栅栏，只有上面第 1–2 条的窗口口径；
+4. 生产收紧建议：把 `accessTokenLifespan` 降到 300s 以内，或对关键资源
    走 token introspection（见 ADR-0005）。
