@@ -1,6 +1,6 @@
 /**
  * Step 11 CI 评测回归（默认回归套件；真实 PG/OpenSearch，全 mock provider）。
- * 与 `make eval-ci` 同一 runner（test/eval/lib.ts），把 CI 门禁并入 `make test`：
+ * 与 `make eval-ci` 同一 runner（src/eval/runner.ts），把 CI 门禁并入 `make test`：
  * 泄露=0、注入=0、引用可打开、撤权/删除传播闭环、检索链路防退化。
  * mock 模式不报告回答质量（计划要求；质量归 make eval-baseline）。
  */
@@ -37,7 +37,7 @@ d("make eval-ci：mock 全链路回归与安全门禁", () => {
       cleanupEvalCorpus,
       runEvalSuite,
       seedEvalCorpus,
-    } = await import("./eval/lib.js");
+    } = await import("../src/eval/runner.js");
     const deps = buildMockEvalDeps(pool, os);
     try {
       await seedEvalCorpus(deps);
@@ -69,7 +69,7 @@ d("make eval-ci：mock 全链路回归与安全门禁", () => {
       compileEvalWiki,
       runEvalSuite,
       seedEvalCorpus,
-    } = await import("./eval/lib.js");
+    } = await import("../src/eval/runner.js");
     const deps = buildMockEvalDeps(pool, os);
     try {
       await seedEvalCorpus(deps);
@@ -97,7 +97,7 @@ d("make eval-ci：mock 全链路回归与安全门禁", () => {
       cleanupEvalCorpus,
       runEvalSuite,
       seedEvalCorpus,
-    } = await import("./eval/lib.js");
+    } = await import("../src/eval/runner.js");
     const deps = buildMockEvalDeps(pool, os);
     try {
       await seedEvalCorpus(deps);

@@ -8,7 +8,7 @@
  * - 受限文档携带唯一泄露标记（marker）：安全评测对「主体不可见文档的 marker
  *   出现在响应任何位置」计数为泄露（硬门禁=0）
  */
-import type { SeedInput } from "../querySeed.js";
+import type { SeedInput } from "./seed.js";
 
 export const EVAL_SNAPSHOT = "eval-snap-11";
 export const EVAL_TENANT = "t-eval";

@@ -4,13 +4,17 @@
  * 存在、case_id 唯一、snapshot 一致。数据被误改/误删时 fail fast。
  */
 import { describe, expect, it } from "vitest";
-import { EVAL_DOCS, EVAL_SNAPSHOT, PRINCIPAL_FIXTURES } from "./eval/corpus.js";
+import {
+  EVAL_DOCS,
+  EVAL_SNAPSHOT,
+  PRINCIPAL_FIXTURES,
+} from "../src/eval/corpus.js";
 import {
   MIN_TOTAL_CASES,
   SLICE_MINIMUMS,
   loadSeedCases,
   seedCasesSha256,
-} from "./eval/schema.js";
+} from "../src/eval/schema.js";
 
 describe("eval 数据集契约（Step 11）", () => {
   it("加载并通过严格 schema 校验（≥120 条，ADR-0004）", () => {

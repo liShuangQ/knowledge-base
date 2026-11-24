@@ -200,3 +200,80 @@ export interface QuotaInfo {
   used_bytes: number;
   used_files: number;
 }
+
+export interface EvalCaseSetItem {
+  id: string;
+  name: string;
+  description: string;
+  source: "builtin" | "custom";
+  case_count: number;
+  cases_sha256: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalRunSummary {
+  id: string;
+  tenant_id: string;
+  case_set_id: string;
+  run_scope: "builtin" | "custom";
+  config: {
+    provider: "mock" | "real";
+    useRerank: boolean;
+    limit: number;
+    principal?: {
+      tenant_id: string;
+      principal_id: string;
+      group_ids: string[];
+      roles: string[];
+    };
+  };
+  status: "queued" | "running" | "passed" | "failed" | "error";
+  created_by: string;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface EvalRunTotals {
+  n: number;
+  recallAt5: number | null;
+  recallAt10: number | null;
+  mrrAt10: number | null;
+  ndcgAt10: number | null;
+  citationOpenRate: number;
+  leaks: number;
+  injectionLeaks: number;
+  answerCorrect: number | null;
+  refusalCorrect: number | null;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  inputTokens: number;
+  outputTokens: number;
+  scenarioPropagated: number | null;
+  scenarioTotal: number | null;
+}
+
+export interface EvalRunDetail extends EvalRunSummary {
+  totals: EvalRunTotals | null;
+  slices:
+    | {
+        slice: string;
+        n: number;
+        recallAt5: number | null;
+        mrrAt10: number | null;
+        ndcgAt10: number | null;
+        answerCorrect: number | null;
+        refusalCorrect: number | null;
+        p50Ms: number;
+        p95Ms: number;
+      }[]
+    | null;
+  gates: { name: string; pass: boolean; detail: string }[] | null;
+  failing_cases:
+    { case_id: string; tags: string[]; failureNotes: string[] }[] | null;
+  versions: Record<string, string> | null;
+  error: string | null;
+}
