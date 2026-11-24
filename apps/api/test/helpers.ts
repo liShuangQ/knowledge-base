@@ -32,27 +32,17 @@ export const PASSWORDS = {
 
 export type TestUser = keyof typeof PASSWORDS;
 
-/** 通过 kb-test 公共客户端的密码模式向本地 Keycloak 取真实 access token */
+/** 通过 kb-test 公共客户端的密码模式向本地 Keycloak 取真实 access token（固定测试身份） */
 export async function fetchToken(username: TestUser): Promise<string> {
-  const base = (process.env["KEYCLOAK_URL"] ?? "http://localhost:8081").replace(
-    /\/$/,
-    "",
-  );
-  const realm = process.env["KEYCLOAK_REALM"] ?? "kb-local";
-  const res = await fetch(
-    `${base}/realms/${realm}/protocol/openid-connect/token`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "password",
-        client_id: "kb-test",
-        username,
-        password: PASSWORDS[username],
-      }),
-      signal: AbortSignal.timeout(15_000),
-    },
-  );
+  return fetchTokenWithPassword(username, PASSWORDS[username]);
+}
+
+/** 同上，但接受任意用户名/密码——控制台新建的用户没有固定密码（产品化 P0-1） */
+export async function fetchTokenWithPassword(
+  username: string,
+  password: string,
+): Promise<string> {
+  const res = await passwordGrant(username, password);
   if (!res.ok) {
     throw new Error(
       `获取 token 失败（${username}）: HTTP ${res.status} ${await res.text()}`,
@@ -62,6 +52,48 @@ export async function fetchToken(username: TestUser): Promise<string> {
   if (!json.access_token)
     throw new Error(`token 响应缺少 access_token（${username}）`);
   return json.access_token;
+}
+
+/** 不抛错的密码模式调用：用于断言「登录被拒」（禁用/改密后）并取回 refresh token */
+export async function passwordGrant(
+  username: string,
+  password: string,
+): Promise<Response> {
+  const base = (process.env["KEYCLOAK_URL"] ?? "http://localhost:8081").replace(
+    /\/$/,
+    "",
+  );
+  const realm = process.env["KEYCLOAK_REALM"] ?? "kb-local";
+  return fetch(`${base}/realms/${realm}/protocol/openid-connect/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "password",
+      client_id: "kb-test",
+      username,
+      password,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+/** refresh 模式：用于断言会话注销后 refresh token 作废（400 invalid_grant） */
+export async function refreshGrant(refreshToken: string): Promise<Response> {
+  const base = (process.env["KEYCLOAK_URL"] ?? "http://localhost:8081").replace(
+    /\/$/,
+    "",
+  );
+  const realm = process.env["KEYCLOAK_REALM"] ?? "kb-local";
+  return fetch(`${base}/realms/${realm}/protocol/openid-connect/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: "kb-test",
+      refresh_token: refreshToken,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
 }
 
 export function auth(token: string): Record<string, string> {

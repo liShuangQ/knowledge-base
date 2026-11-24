@@ -390,6 +390,132 @@ describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
     ]);
   });
 
+  // ---- 产品化 P0-1 管理面收口：授权矩阵批量读写与身份管理端点 ----
+  // 身份管理的完整负例（列表/读取/改组/禁用/重置密码/成员）见 identity-admin.test.ts
+
+  it("P0-1 管理面收口：ACL 矩阵批量读写按租户隔离", async () => {
+    // tenant:a 独有的文档，对 tenant:b 管理员「不存在」——不泄露规则
+    const crossRead = await app.inject({
+      method: "POST",
+      url: "/admin/acl/lookup",
+      headers: auth(tokens.adminB),
+      payload: { doc_ids: ["doc:a-only"] },
+    });
+    expect(crossRead.statusCode).toBe(200);
+    expect(crossRead.json().items).toEqual([
+      { doc_id: "doc:a-only", exists: false, acl: [] },
+    ]);
+    // 跨租户批量写：资源不存在 → 400（全有或全无），且不产生效果
+    const crossWrite = await app.inject({
+      method: "POST",
+      url: "/admin/acl/batch",
+      headers: auth(tokens.adminB),
+      payload: {
+        changes: [
+          {
+            doc_id: "doc:a-only",
+            entries: [
+              {
+                principal_type: "tenant",
+                principal_id: "tenant:b",
+                effect: "deny",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(crossWrite.statusCode).toBe(400);
+    expect(await access(tokens.alice, "doc:a-only")).toBe(200);
+
+    // 本租户批量写：一次生效，可见面随之变化
+    const own = await app.inject({
+      method: "POST",
+      url: "/admin/acl/batch",
+      headers: auth(tokens.admin),
+      payload: {
+        changes: [
+          {
+            doc_id: "doc:fin-policy",
+            entries: [
+              {
+                principal_type: "group",
+                principal_id: "group:finance",
+                effect: "allow",
+              },
+              {
+                principal_type: "group",
+                principal_id: "group:hr",
+                effect: "allow",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(own.statusCode).toBe(200);
+    expect(own.json().applied).toBe(1);
+    expect(await access(tokens.bob, "doc:fin-policy")).toBe(200);
+    // 恢复种子状态，保持测试幂等
+    const restore = await app.inject({
+      method: "POST",
+      url: "/admin/acl/batch",
+      headers: auth(tokens.admin),
+      payload: {
+        changes: [
+          {
+            doc_id: "doc:fin-policy",
+            entries: [
+              {
+                principal_type: "group",
+                principal_id: "group:finance",
+                effect: "allow",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(restore.statusCode).toBe(200);
+    expect(await access(tokens.bob, "doc:fin-policy")).toBe(403);
+    expect(await access(tokens.alice, "doc:fin-policy")).toBe(200);
+  });
+
+  it("P0-1 管理面收口：他租户的用户与组一律 404", async () => {
+    for (const url of [
+      "/admin/identity/users/user-alice",
+      "/admin/identity/groups/group-finance",
+      "/admin/identity/groups/group-finance/members",
+    ]) {
+      const cross = await app.inject({
+        method: "GET",
+        url,
+        headers: auth(tokens.adminB),
+      });
+      expect(cross.statusCode, `admin-b → GET ${url}`).toBe(404);
+    }
+    const disable = await app.inject({
+      method: "POST",
+      url: "/admin/identity/users/user-alice/disable",
+      headers: auth(tokens.adminB),
+    });
+    expect(disable.statusCode).toBe(404);
+    // 未产生效果：alice 仍可用
+    expect(await access(tokens.alice, "doc:fin-policy")).toBe(200);
+    // 本租户管理员读得到
+    const own = await app.inject({
+      method: "GET",
+      url: "/admin/identity/users/user-alice",
+      headers: auth(tokens.admin),
+    });
+    expect(own.statusCode).toBe(200);
+    expect(own.json().user).toMatchObject({
+      id: "user-alice",
+      principal_id: "user:user-alice",
+      group_names: ["finance"],
+    });
+  });
+
   it("ACL 变更即刻生效（撤权即拒）：移除 finance allow 后 alice 立即不可读", async () => {
     const res = await app.inject({
       method: "POST",

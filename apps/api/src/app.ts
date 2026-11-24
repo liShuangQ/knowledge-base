@@ -36,6 +36,12 @@ import { registerAuth } from "./plugins/auth.js";
 import { healthRoutes, type Checkers } from "./routes/health.js";
 import { meRoutes } from "./routes/me.js";
 import { adminRoutes } from "./routes/admin.js";
+import { adminIdentityRoutes } from "./routes/adminIdentity.js";
+import {
+  identityChannelFromEnv,
+  type IdentityChannel,
+  type KeycloakAdminClient,
+} from "./lib/keycloakAdmin.js";
 import { accessRoutes } from "./routes/access.js";
 import { documentsRoutes } from "./routes/documents.js";
 import { governanceRoutes } from "./routes/governance.js";
@@ -89,6 +95,8 @@ export interface BuildAppOptions {
   queryDeps?: Partial<QueryServiceDeps>;
   /** Step 10 Agent 依赖注入（测试注入脚本化网关/预算用；缺省按环境变量装配） */
   agentDeps?: Partial<AgentServiceDeps>;
+  /** 产品化 P0-1：身份管理通道（测试注入用；缺省读环境变量；null = 强制关闭，端点 503） */
+  identityAdmin?: KeycloakAdminClient | null;
 }
 
 function errorCodeFor(status: number): string {
@@ -325,6 +333,23 @@ export async function buildApp(
   });
   // 产品化 P0-1（ADR-0007 §8）：管理端 ACL 写入与文档级入口共用统一路径，同样需要缓存实例
   await app.register(adminRoutes, { store, pool, cache: secureCache });
+  // 产品化 P0-1（ADR-0006）：身份与组管理。通道未配置/出网被拒时整体 503，不影响其它链路
+  const identityChannel: IdentityChannel =
+    opts.identityAdmin === undefined
+      ? identityChannelFromEnv()
+      : opts.identityAdmin === null
+        ? { error: "身份管理通道被显式关闭（测试注入）" }
+        : { client: opts.identityAdmin };
+  if (identityChannel.error) {
+    app.log.warn(
+      `身份管理通道不可用：${identityChannel.error}（身份管理端点将返回 503）`,
+    );
+  }
+  await app.register(adminIdentityRoutes, {
+    store,
+    pool,
+    admin: identityChannel.client ?? null,
+  });
   // Step 6：混合检索/重排/证据与引用（生成缺省确定性 mock；真实 provider 经 env 接入）
   const queryDeps: QueryServiceDeps = {
     pool,

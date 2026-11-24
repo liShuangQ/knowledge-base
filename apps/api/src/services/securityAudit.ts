@@ -17,7 +17,18 @@ export type SecurityAuditAction =
   | "wiki.review.decided"
   // Step 10：Agent 工具出口授权审计（执行/拒绝；只有工具名与原因码，无入参内容）
   | "agent.tool.executed"
-  | "agent.tool.denied";
+  | "agent.tool.denied"
+  // 产品化 P0-1（ADR-0006 §5）：身份与组管理。resource_type 为 user/group；
+  // 只记主体 id/动作/对象 id/原因码——姓名、邮箱、密码一律不进审计
+  | "user.created"
+  | "user.updated"
+  | "user.disabled"
+  | "user.enabled"
+  | "user.password_reset"
+  | "group.created"
+  | "group.updated"
+  | "group.deleted"
+  | "group.members_changed";
 
 export interface SecurityAuditEntry {
   tenant_id: string;
