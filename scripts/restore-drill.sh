@@ -51,10 +51,12 @@ docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d postgres -qc \
 docker exec -i "$PG_CONTAINER" pg_restore -U "$PG_USER" --no-owner -d "$DRILL_DB" \
   < "$BACKUP_DIR/pg.dump"
 
-TABLES="tenant source_document source_version source_acl document_ir raw_chunk \
+# space / space_acl / source_acl_effective：产品化 P0-2 的空间模型（最后一个是视图——
+# pg_dump 会连同定义一起备份，这里比对它的行数，确认恢复后空间继承仍然生效）
+TABLES="tenant space source_document source_version source_acl space_acl document_ir raw_chunk \
 query_visibility_manifest index_generation index_tombstone outbox job \
 wiki_page wiki_claim wiki_claim_source_ref wiki_dependency_edge wiki_review_decision \
-security_audit_log query_run query_evidence"
+security_audit_log query_run query_evidence source_acl_effective"
 {
   echo "## PostgreSQL（恢复库 $DRILL_DB 逐表对账）"
   echo ""

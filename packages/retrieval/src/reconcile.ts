@@ -5,8 +5,7 @@
  * 输出结构化报告；ok=false 时以非零退出码结束（CI/运维门禁用）。
  */
 import type { Pool } from "pg";
-import type { AclRule } from "@kb/policy";
-import { allowTokens } from "./acl.js";
+import { allowTokens, loadEffectiveAcl } from "./acl.js";
 import { ALIAS_READ, getActiveGeneration } from "./generations.js";
 import type { OpenSearchClient } from "./opensearch.js";
 
@@ -189,15 +188,12 @@ export async function reconcileIndex(
         `current 版本状态为 ${st ?? "缺失"}（应为 published）`,
       );
     }
-    // ACL 抽样：source_acl 与 OS 文档 token 一致（小库至少抽 1 个）
+    // ACL 抽样：有效规则（文档级 ∪ 空间级）与 OS 文档 token 一致（小库至少抽 1 个）
     if (docs % every === 0 || docs === 1) {
       aclSampled += 1;
-      const { rows: acl } = await pool.query(
-        `SELECT principal_type, principal_id, effect, security_domain
-         FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
-        [m.tenant_id, m.doc_id],
+      const expect = allowTokens(
+        await loadEffectiveAcl(pool, m.tenant_id, m.doc_id),
       );
-      const expect = allowTokens(acl as AclRule[]);
       const hits = await os.search(physical, {
         size: 1,
         query: {

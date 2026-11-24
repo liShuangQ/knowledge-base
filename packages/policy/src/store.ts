@@ -146,10 +146,15 @@ export class PgPolicyStore {
     }
   }
 
+  /**
+   * 某篇文档的有效规则：文档自己的规则 ∪ 所属空间的规则（视图 source_acl_effective，
+   * ADR-0007）。所有授权判定都从这里取规则；只读 source_acl 会漏掉空间级继承，
+   * 空间级 deny 也就挡不住。规则来自哪一级由视图的 scope 区分，这里不返回。
+   */
   async listAcl(tenantId: string, docId: string): Promise<AclRule[]> {
     const { rows } = await this.pool.query<AclRow>(
       `SELECT principal_type, principal_id, effect, security_domain
-       FROM source_acl WHERE tenant_id = $1 AND doc_id = $2
+       FROM source_acl_effective WHERE tenant_id = $1 AND doc_id = $2
        ORDER BY principal_type, principal_id`,
       [tenantId, docId],
     );
@@ -206,7 +211,7 @@ export class PgPolicyStore {
     const existing = new Set(docs.rows.map((r) => r.doc_id));
     const rules = await this.pool.query<AclRow>(
       `SELECT doc_id, principal_type, principal_id, effect, security_domain
-       FROM source_acl WHERE tenant_id = $1 AND doc_id = ANY($2)`,
+       FROM source_acl_effective WHERE tenant_id = $1 AND doc_id = ANY($2)`,
       [tenantId, docIds],
     );
     for (const docId of docIds) {

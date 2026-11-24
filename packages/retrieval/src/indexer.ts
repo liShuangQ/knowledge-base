@@ -10,7 +10,7 @@
  */
 import type { Pool, PoolClient } from "pg";
 import type { AclRule } from "@kb/policy";
-import { allowTokens } from "./acl.js";
+import { allowTokens, loadEffectiveAcl } from "./acl.js";
 import { chunkDocument, type Chunk, type IrBlock } from "./chunker.js";
 import { DeterministicContextualizer } from "./contextualizer.js";
 import type { EmbeddingProvider } from "./embedding.js";
@@ -81,7 +81,7 @@ async function loadVersion(
                'principal_type', a.principal_type, 'principal_id', a.principal_id,
                'effect', a.effect, 'security_domain', a.security_domain)
                ORDER BY a.principal_type, a.principal_id)
-             FROM source_acl a
+             FROM source_acl_effective a
              WHERE a.tenant_id = v.tenant_id AND a.doc_id = v.doc_id) AS acl,
             (SELECT ir FROM document_ir r
              WHERE r.tenant_id = v.tenant_id AND r.doc_id = v.doc_id
@@ -292,10 +292,11 @@ export async function indexVersion(
       // 阻断栅栏优先裁决：删除/撤权后即使状态仍可索引也一律拒绝（fail closed）
       const fence = await lockManifest(client, tenantId, docId);
       if (fence?.blocked) throw new ManifestBlockedError(fence);
-      // ACL 预检（必须在状态推进之前）：无 allow 规则的文档不得进入查询索引
+      // ACL 预检（必须在状态推进之前）：没有任何 allow 规则的文档不得进入查询索引。
+      // 按有效规则判定：只有空间级 allow、自身没有任何规则的文档也可以进入索引
       if (status === "quality_checked") {
         const acl = await client.query<{ effect: string }>(
-          `SELECT effect FROM source_acl
+          `SELECT effect FROM source_acl_effective
          WHERE tenant_id = $1 AND doc_id = $2 AND effect = 'allow' LIMIT 1`,
           [tenantId, docId],
         );
@@ -726,12 +727,9 @@ export async function reindexDocAcl(
   input: { tenantId: string; docId: string },
 ): Promise<{ chunks: number; tokens: number; emptied: boolean }> {
   const { pool, os } = deps;
-  const { rows } = await pool.query<AclRule>(
-    `SELECT principal_type, principal_id, effect, security_domain
-     FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
-    [input.tenantId, input.docId],
-  );
-  const tokens = allowTokens(rows);
+  // 有效规则（含空间级）：空间规则变更同样经由 acl.replaced 走到这里
+  const rules = await loadEffectiveAcl(pool, input.tenantId, input.docId);
+  const tokens = allowTokens(rules);
   const generation = await getActiveGeneration(pool);
   if (!generation)
     return { chunks: 0, tokens: tokens.length, emptied: tokens.length === 0 };
@@ -1022,12 +1020,9 @@ async function sampleAcl(
   for (let i = 0; i < rows.length; i += step) {
     const r = rows[i]!;
     sampled += 1;
-    const { rows: acl } = await deps.pool.query(
-      `SELECT principal_type, principal_id, effect, security_domain
-       FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
-      [r.tenant_id, r.doc_id],
+    const expect = allowTokens(
+      await loadEffectiveAcl(deps.pool, r.tenant_id, r.doc_id),
     );
-    const expect = allowTokens(acl as AclRule[]);
     const got = [...r.acl_tokens].sort();
     if (JSON.stringify(expect) !== JSON.stringify(got)) mismatch += 1;
   }

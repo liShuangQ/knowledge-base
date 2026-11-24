@@ -439,7 +439,7 @@ async function loadWikiVersion(
             (SELECT json_agg(json_build_object(
                 'principal_type', a.principal_type, 'principal_id', a.principal_id,
                 'effect', a.effect, 'security_domain', a.security_domain))
-             FROM source_acl a
+             FROM source_acl_effective a
              WHERE a.tenant_id = v.tenant_id AND a.doc_id = v.doc_id) AS acl,
             (SELECT ir FROM document_ir r
              WHERE r.tenant_id = v.tenant_id AND r.doc_id = v.doc_id

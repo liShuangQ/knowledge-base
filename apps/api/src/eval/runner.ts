@@ -654,9 +654,10 @@ async function principalAndVisible(
 }
 
 /**
- * 自建集可见面：source_acl 实时计算（与 PDP 同语义——本租户内任一 allow
- * 命中且无 deny 命中；user/group/tenant 三类主体）。内置集仍用静态
- * visibleDocsFor（fixture 语义），两条路径互不干扰。
+ * 自建集可见面：按**有效规则**实时计算（视图 source_acl_effective：文档级 ∪ 所属空间级，
+ * ADR-0007）——与 PDP 同语义：本租户内任一 allow 命中且无 deny 命中；user/group/tenant
+ * 三类主体。内置集仍用静态 visibleDocsFor（fixture 语义），两条路径互不干扰；
+ * 默认空间没有规则，所以评测基线不变。
  */
 export async function visibleDocsForPrincipal(
   deps: EvalDeps,
@@ -672,7 +673,8 @@ export async function visibleDocsForPrincipal(
     principal_id: string;
     effect: string;
   }>(
-    `SELECT doc_id, principal_type, principal_id, effect FROM source_acl WHERE tenant_id = $1`,
+    `SELECT doc_id, principal_type, principal_id, effect
+       FROM source_acl_effective WHERE tenant_id = $1`,
     [principal.tenant_id],
   );
   const byDoc = new Map<
