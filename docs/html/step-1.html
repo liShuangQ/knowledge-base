@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Step 1 · 基础设施、数据库迁移与 API 骨架</title>
-<meta name="description" content="一条命令拉起八个容器：compose 逐服务拆解、17 个迁移逐个讲、.env 全量参数表、/healthz 与 /readyz、错误信封与迁移器防篡改。">
+<meta name="description" content="一条命令拉起九个容器（含一个只在首启前跑一次的渲染容器）：compose 逐服务拆解、20 个迁移逐个讲、.env 全量参数表、/healthz 与 /readyz、错误信封与迁移器防篡改。">
 <link rel="stylesheet" href="assets/docs.css">
 <script defer src="assets/docs.js"></script>
 </head>
@@ -57,8 +57,8 @@
       <p class="lede">
         这一步不碰任何知识库业务，只解决三件事：依赖能不能一条命令起来、数据库结构能不能版本化、
         API 能不能在依赖没齐时诚实地说“我还没准备好”。后面所有能力，都踩在这块地基上。
-        本页是 v2 深化版：把 compose 里八个服务逐个讲透（谁等谁、为什么这么等），
-        把 <span class="mono">infra/migrations/</span> 里 17 个迁移逐个过一遍，
+        本页是 v2 深化版：把 compose 里九个服务逐个讲透（谁等谁、为什么这么等；其中一个是只在启动前跑一次的 realm 渲染容器），
+        把 <span class="mono">infra/migrations/</span> 里 20 个迁移逐个过一遍，
         并给出 <span class="mono">.env</span> 全量参数表——照着就能复刻一套。
       </p>
       <div class="meta-chips">
@@ -105,10 +105,11 @@
         </div>
       </div>
 
-      <h2 data-kicker="Compose">八个服务全景：谁等谁、为什么这么等</h2>
+      <h2 data-kicker="Compose">九个服务全景：谁等谁、为什么这么等</h2>
       <p>
         Step 1 当时的 compose 只有四个服务（postgres / opensearch / rustfs / api）；
-        Keycloak、ClamAV、解析 Worker、Web 分别在 Step 2/3/4/7 加入同一份文件。
+        Keycloak、ClamAV、解析 Worker、Web 分别在 Step 2/3/4/7 加入同一份文件；
+        产品化 P0-1（ADR-0006）加入一次性的 realm 渲染容器 <span class="mono">keycloak-realm-render</span>。
         这种“按需长出来”的方式，让每一步的故障面都可控。下表是
         <span class="mono">infra/compose/docker-compose.yml</span> 的最终形态
         （compose 项目名 <span class="mono">kb</span>；Docker Compose：用一份 YAML 声明多容器怎么一起跑、怎么互联的工具）：
@@ -122,7 +123,8 @@
             <tr><td><b>opensearch</b></td><td class="mono">opensearchproject/opensearch:2.17.1</td><td class="mono">19200→9200</td><td><span class="mono">curl -fs :9200/_cluster/health</span>，10s/5s/30/40s</td><td class="mono">os_data</td><td>无</td></tr>
             <tr><td><b>rustfs-perm</b></td><td>复用 <span class="mono">postgres:16.9-alpine</span></td><td>无</td><td>无（一次性任务，<span class="mono">restart: "no"</span>）</td><td class="mono">rustfs_data</td><td>无</td></tr>
             <tr><td><b>rustfs</b></td><td class="mono">rustfs/rustfs:1.0.6</td><td class="mono">9000→9000、9001→9001</td><td><span class="mono">curl -f :9000/health</span>，5s/3s/12/10s</td><td class="mono">rustfs_data</td><td class="mono">rustfs-perm: service_completed_successfully</td></tr>
-            <tr><td><b>keycloak</b></td><td class="mono">quay.io/keycloak/keycloak:26.0.7</td><td class="mono">8081→8080</td><td>bash <span class="mono">/dev/tcp</span> 原生 GET 发现端点 + <span class="mono">grep "200 OK"</span>，5s/3s/60/30s</td><td>挂载 <span class="mono">realm-kb-local.json:ro</span></td><td>无</td></tr>
+            <tr><td><b>keycloak-realm-render</b></td><td>复用 <span class="mono">postgres:16.9-alpine</span></td><td>无</td><td>无（一次性任务，<span class="mono">restart: "no"</span>）</td><td>只读挂载 realm 模板与渲染脚本；产物写入 <span class="mono">keycloak_import</span> 卷</td><td>无</td></tr>
+            <tr><td><b>keycloak</b></td><td class="mono">quay.io/keycloak/keycloak:26.0.7</td><td class="mono">8081→8080</td><td>bash <span class="mono">/dev/tcp</span> 原生 GET 发现端点 + <span class="mono">grep "200 OK"</span>，5s/3s/60/30s</td><td>命名卷 <span class="mono">keycloak_data</span>（realm 数据）+ <span class="mono">keycloak_import</span>（渲染后的 realm 文件）</td><td class="mono">keycloak-realm-render: service_completed_successfully</td></tr>
             <tr><td><b>clamav</b></td><td class="mono">clamav/clamav:1.4.3</td><td class="mono">3310→3310</td><td><span class="mono">clamdscan --ping 1</span>，15s/5s/40/60s</td><td class="mono">clamav_sig</td><td>无</td></tr>
             <tr><td><b>ingestion-worker</b></td><td>本地构建（<span class="mono">python:3.12-slim</span>）</td><td>无</td><td>无 HTTP 端点；<span class="mono">psycopg.connect(DATABASE_URL)</span>，15s/5s/20/10s</td><td>无</td><td>postgres healthy、rustfs healthy、clamav <b>service_started</b></td></tr>
             <tr><td><b>api</b></td><td>本地构建（<span class="mono">node:20-alpine</span>）</td><td class="mono">8080→8080</td><td><span class="mono">wget -qO- :8080/healthz</span>，5s/3s/24/10s</td><td>无</td><td>postgres/opensearch/rustfs/keycloak 均 healthy；clamav 仅 <b>service_started</b></td></tr>
@@ -149,11 +151,11 @@
 
       <h3>运转流程：make up 之后一步步发生了什么</h3>
       <div class="timeline">
-        <div class="timeline-item"><b>① 数据层启动</b><span>触发：<span class="mono">make up</span>（<span class="mono">docker compose up -d --build</span>）。做什么：postgres 初始化集群（空卷时跑 <span class="mono">initdb</span>，PG 的集群初始化命令）；opensearch 检查并确保 smartcn 插件后启动单节点。状态：卷从空变为已初始化；健康检查按各自间隔探测。代码：<span class="mono">infra/compose/docker-compose.yml:8-61</span>。失败路径：健康检查连续失败（如 PG 12 次 × 5s）→ 容器标记 unhealthy → 依赖它的服务不启动。</span></div>
-        <div class="timeline-item"><b>② 一次性属主修正</b><span>做什么：<span class="mono">rustfs-perm</span> 用栈内已有的 postgres 镜像跑 <span class="mono">chown -R 10001:10001 /data</span>，成功后退出。状态：<span class="mono">rustfs_data</span> 卷属主从 root 变为 10001。代码：<span class="mono">docker-compose.yml:64-75</span>。失败路径：chown 失败 → <span class="mono">service_completed_successfully</span> 不满足 → rustfs 永远不启动（宁可不起，不带病跑）。</span></div>
-        <div class="timeline-item"><b>③ 对象存储与身份就绪</b><span>做什么：rustfs 起 S3 API（对象存储的事实标准接口协议，9000）与控制台（9001）；keycloak 以 <span class="mono">start-dev --import-realm</span> 导入 <span class="mono">realm-kb-local.json</span>；clamav 开始 <span class="mono">freshclam</span>（病毒库下载工具，首启约 2–5 分钟，库持久化在 <span class="mono">clamav_sig</span> 卷）。状态：各自健康检查转 healthy；clamav 可能仍非 healthy。代码：<span class="mono">docker-compose.yml:77-150</span>。</span></div>
-        <div class="timeline-item"><b>④ api 启动并自我声明</b><span>做什么：api 等到 postgres/opensearch/rustfs/keycloak 四个 healthy（clamav 只要 started）。状态：API 进程监听 8080；<span class="mono">/readyz</span> 如实汇报五个依赖状态。代码：<span class="mono">docker-compose.yml:250-261</span>（depends_on）、<span class="mono">apps/api/src/server.ts</span>。失败路径：任一硬依赖不 healthy → api 容器不启动；clamd 未就绪时上传被拒（fail closed），就绪后自动恢复。</span></div>
-        <div class="timeline-item"><b>⑤ worker 与 web 收尾</b><span>做什么：worker 连 PG 认领任务、连 rustfs 读写对象；web 起 Next.js 并代理 API。状态：全栈八个容器进入稳态。代码：<span class="mono">docker-compose.yml:155-189,275-301</span>。失败路径：worker 的健康检查是“能连数据库”（它没有 HTTP 端口可探）；web 依赖 api healthy，api 挂则 web 不起。</span></div>
+        <div class="timeline-item"><b>① 数据层启动</b><span>触发：<span class="mono">make up</span>（<span class="mono">docker compose up -d --build</span>）。做什么：postgres 初始化集群（空卷时跑 <span class="mono">initdb</span>，PG 的集群初始化命令）；opensearch 检查并确保 smartcn 插件后启动单节点。状态：卷从空变为已初始化；健康检查按各自间隔探测。代码：<span class="mono">infra/compose/docker-compose.yml:8-65</span>。失败路径：健康检查连续失败（如 PG 12 次 × 5s）→ 容器标记 unhealthy → 依赖它的服务不启动。</span></div>
+        <div class="timeline-item"><b>② 一次性属主修正</b><span>做什么：<span class="mono">rustfs-perm</span> 用栈内已有的 postgres 镜像跑 <span class="mono">chown -R 10001:10001 /data</span>，成功后退出。状态：<span class="mono">rustfs_data</span> 卷属主从 root 变为 10001。代码：<span class="mono">docker-compose.yml:66-78</span>。失败路径：chown 失败 → <span class="mono">service_completed_successfully</span> 不满足 → rustfs 永远不启动（宁可不起，不带病跑）。</span></div>
+        <div class="timeline-item"><b>③ 对象存储与身份就绪</b><span>做什么：rustfs 起 S3 API（对象存储的事实标准接口协议，9000）与控制台（9001）；<span class="mono">keycloak-realm-render</span> 先把 realm 模板 <span class="mono">realm-kb-local.json.tpl</span> 渲染成 realm 文件（填入身份管理服务账号密钥），keycloak 再以 <span class="mono">start-dev --import-realm</span> 导入——<strong>首次启动导入，之后 realm 数据保存在命名卷里、重启不重导</strong>；clamav 开始 <span class="mono">freshclam</span>（病毒库下载工具，首启约 2–5 分钟，库持久化在 <span class="mono">clamav_sig</span> 卷）。状态：各自健康检查转 healthy；clamav 可能仍非 healthy。代码：<span class="mono">docker-compose.yml:79-178</span>。</span></div>
+        <div class="timeline-item"><b>④ api 启动并自我声明</b><span>做什么：api 等到 postgres/opensearch/rustfs/keycloak 四个 healthy（clamav 只要 started）。状态：API 进程监听 8080；<span class="mono">/readyz</span> 如实汇报五个依赖状态。代码：<span class="mono">docker-compose.yml:280-291</span>（depends_on）、<span class="mono">apps/api/src/server.ts</span>。失败路径：任一硬依赖不 healthy → api 容器不启动；clamd 未就绪时上传被拒（fail closed），就绪后自动恢复。</span></div>
+        <div class="timeline-item"><b>⑤ worker 与 web 收尾</b><span>做什么：worker 连 PG 认领任务、连 rustfs 读写对象；web 起 Next.js 并代理 API。状态：全栈九个容器进入稳态（<span class="mono">keycloak-realm-render</span> 跑完即退出）。代码：<span class="mono">docker-compose.yml:179-343</span>。失败路径：worker 的健康检查是“能连数据库”（它没有 HTTP 端口可探）；web 依赖 api healthy，api 挂则 web 不起。</span></div>
         <div class="timeline-item ok"><b>⑥ make migrate / make health</b><span>做什么：迁移执行器按文件名序应用 <span class="mono">infra/migrations/*.sql</span>；健康脚本汇总各依赖并验证 smartcn 中文分词。状态：<span class="mono">schema_migrations</span> 表记录已应用文件与 sha256。代码：<span class="mono">apps/api/src/scripts/migrate-lib.ts</span>、<span class="mono">apps/api/src/scripts/health.ts</span>。失败路径：文件被改动过 → 哈希对不上 → 拒绝执行（需人工裁定）。</span></div>
       </div>
 
@@ -224,9 +226,9 @@ ulimits:
       <p>
         Keycloak（开源身份服务，IdP 即身份提供方：统一签发令牌、管理用户和组）以
         <span class="mono">start-dev --import-realm</span> 启动，并把
-        <span class="mono">infra/keycloak/realm-kb-local.json</span> 只读挂载进导入目录——
-        realm（Keycloak 里隔离的一套用户/客户端口径）文件定义了测试用户、组与客户端，
-        每次启动幂等导入，测试身份固定可重复（Step 2 详讲）。
+        模板 <span class="mono">infra/keycloak/realm-kb-local.json.tpl</span> 由一次性容器渲染后放进导入目录——
+        realm（Keycloak 里隔离的一套用户/客户端口径）文件定义了测试用户、组、客户端与身份管理服务账号，
+        <strong>只在数据卷里还没有这个 realm 的首次启动时导入</strong>，之后数据保存在命名卷里（Step 2 详讲）。
         健康检查有两个讲究：其一，<strong>探“realm 就绪”而不是“进程在”</strong>——
         直接 GET <span class="mono">/realms/kb-local/.well-known/openid-configuration</span>
         （OIDC 发现端点：身份服务公布自身配置的标准地址），realm 导入完成前它不返回 200；
@@ -234,7 +236,7 @@ ulimits:
         <span class="mono">grep "200 OK"</span>。
       </p>
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;keycloak 健康检查（docker-compose.yml:119-130 节选）</span></div>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;keycloak 健康检查（docker-compose.yml:143-154 节选）</span></div>
         <pre><code>test: [&gt;-, CMD-SHELL,
   'bash -c ''exec 3&gt;/dev/tcp/localhost/8080 &amp;&amp;
   printf "GET /realms/kb-local/.well-known/openid-configuration HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" &gt;&amp;3 &amp;&amp;
@@ -248,6 +250,29 @@ ulimits:
         JWKS（发布公钥的标准地址，验签时从这里取公钥），不用绕宿主机端口。
         retries 给到 60 次（5s 间隔），因为 26.x 首次导入 realm 较慢。
       </p>
+
+      <h4 id="sec-realm-persist">realm 持久化：首启导入，之后不重导（产品化 P0-1，ADR-0006 §6）</h4>
+      <p>
+        <strong>为什么这么做：</strong>MVP 期 realm 文件每次启动都重导，在 Keycloak 管理台或控制台里做的任何身份改动
+        一重启就丢。控制台（<span class="mono">/admin/identity</span>）要能长期管人，realm 数据就必须落在卷上。
+        代价是模板改了不会自动生效——Keycloak 只在 realm 不存在时导入。密钥不入库：模板里是占位符，
+        由 <span class="mono">.env</span> 的 <span class="mono">KEYCLOAK_IDENTITY_CLIENT_SECRET</span> 在导入前填入。
+      </p>
+      <div class="timeline">
+        <div class="timeline-item"><b>① 渲染模板</b><span><strong>触发：</strong><span class="mono">make up</span>。<strong>做什么：</strong>一次性容器 <span class="mono">keycloak-realm-render</span> 执行 <span class="mono">render-realm.sh</span>，把占位符 <span class="mono">__KB_IDENTITY_CLIENT_SECRET__</span> 换成密钥，结果写进 <span class="mono">keycloak_import</span> 卷。<strong>数据：</strong>卷里出现 <span class="mono">realm-kb-local.json</span>，日志一行 <span class="mono">realm template rendered</span>。<strong>代码：</strong><span class="mono">infra/keycloak/render-realm.sh:15-19</span>、<span class="mono">docker-compose.yml:108-124</span>。<strong>失败：</strong>密钥未设置 → compose 拒绝启动（<span class="mono">:? </span>）；密钥不是小写十六进制 → 脚本退出 1，keycloak 因为依赖「成功完成」而不会启动。</span></div>
+        <div class="timeline-item"><b>② 首次启动：导入</b><span><strong>触发：</strong>卷 <span class="mono">keycloak_data</span> 里还没有这个 realm。<strong>做什么：</strong><span class="mono">start-dev --import-realm</span> 读取导入目录，创建 realm、客户端、组、用户、协议映射与用户配置。<strong>数据：</strong>realm 写入 <span class="mono">keycloak_data</span> 卷；日志 <span class="mono">Realm 'kb-local' imported</span>。<strong>失败：</strong>模板不合法 → 导入报错、发现端点不返回 200、健康检查不过。</span></div>
+        <div class="timeline-item"><b>③ 之后每次启动：跳过</b><span><strong>触发：</strong>卷里已有 realm。<strong>做什么：</strong>不再导入，直接加载卷内数据——管理台与控制台做的身份变更都还在。<strong>数据：</strong>日志 <span class="mono">Realm 'kb-local' already exists. Import skipped</span>。<strong>注意：</strong>模板或服务账号密钥改了不会生效，要执行 <span class="mono">make keycloak-reset</span>（删卷重导，卷内身份变更全部丢失；任一步失败立即报错中止，不会静默跑在旧 realm 上）。</span></div>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;真实日志（2026-11-24，本机 <span class="mono">make keycloak-reset</span> 后再重启一次）</span></div>
+        <pre><code><span class="c"># keycloak-realm-render（一次性容器）</span>
+realm template rendered
+<span class="c"># keycloak 首次启动（数据卷为空）</span>
+Full importing from file /opt/keycloak/bin/../data/import/realm-kb-local.json
+Realm 'kb-local' imported
+<span class="c"># 带着数据卷重启</span>
+Realm 'kb-local' already exists. Import skipped</code></pre>
+      </div>
 
       <h4>clamav —— 冷启动最长的那个</h4>
       <p>
@@ -408,11 +433,12 @@ ulimits:
         </div>
       </details>
 
-      <h2 data-kicker="Migrations">17 个迁移逐个过：表名、约束、一句话用途</h2>
+      <h2 data-kicker="Migrations">20 个迁移逐个过：表名、约束、一句话用途</h2>
       <p>
-        迁移目录最终有 17 个文件。001–009 属于 Step 1；
+        迁移目录最终有 20 个文件。001–009 属于 Step 1；
         010 起是后续各 Step 按需追加的（010→Step 3、011→Step 4、012→Step 5、013→Step 6、
-        014→Step 7、015→Step 8、016→Step 9、017→Step 10）。一张表看全：
+        014→Step 7、015→Step 8、016→Step 9、017→Step 10、018→Step 13、019→评测中心、
+        020→产品化 P0-1）。一张表看全：
       </p>
 
       <div class="table-wrap">
@@ -436,6 +462,9 @@ ulimits:
             <tr><td>015</td><td class="mono">015_security_audit.sql</td><td class="mono">security_audit_log(action, resource_type/id, decision, reason, request_id)</td><td>安全审计与普通日志分离，不含内容/token（Step 8）</td></tr>
             <tr><td>016</td><td class="mono">016_wiki.sql</td><td class="mono">wiki_page(page_id 'wp:&lt;sha256[:16]&gt;', status CHECK draft/published/stale/conflict/deprecated…)；wiki_claim / wiki_claim_source_ref / wiki_dependency_edge / wiki_review_decision</td><td>LLM Wiki 派生层（可重建；claim 为最小权限单元）（Step 9）</td></tr>
             <tr><td>017</td><td class="mono">017_agent.sql</td><td>DO 块删除旧 CHECK → <span class="mono">query_run.route CHECK (exact, semantic, agent)</span></td><td>Agent 路由记账；其余 Agent 状态不落库（Step 10）</td></tr>
+            <tr><td>018</td><td class="mono">018_graph.sql</td><td><span class="mono">graph_entity</span> / <span class="mono">graph_edge</span>（<span class="mono">edge_hash</span> 幂等；PG 两张表，不引入图数据库）</td><td>Step 13 GraphRAG 对照实验的派生图表；实验裁决不采用，默认链路不装配</td></tr>
+            <tr><td>019</td><td class="mono">019_eval_admin.sql</td><td><span class="mono">eval_case_set</span> / <span class="mono">eval_run</span></td><td>评测中心产品化：管理员建用例集、触发运行并留存记录（明细不落模型回答与证据原文）</td></tr>
+            <tr><td>020</td><td class="mono">020_identity_fence.sql</td><td><span class="mono">ALTER TABLE principal_authz_state ADD COLUMN token_not_before BIGINT</span>（NULL = 无栅栏）</td><td>身份变更栅栏：早于该时刻签发的 access token 一律被认证层拒绝（ADR-0006 §4，Step 2 详讲）</td></tr>
           </tbody>
         </table>
       </div>
@@ -657,18 +686,18 @@ const app = <span class="k">await</span> buildApp();
 <span class="k">await</span> app.listen({ port, host: <span class="s">"0.0.0.0"</span> });</code></pre>
       </div>
       <p>
-        <span class="mono">buildApp()</span>（<span class="mono">apps/api/src/app.ts:97</span> 起）的装配顺序，每一步都有理由：
+        <span class="mono">buildApp()</span>（<span class="mono">apps/api/src/app.ts:112</span> 起）的装配顺序，每一步都有理由：
       </p>
       <ol>
-        <li><strong>Fastify（Node.js 的 HTTP 服务框架）logger</strong>：级别取 <span class="mono">LOG_LEVEL ?? "info"</span>，<strong>redact（日志脱敏：打日志前把指定字段抹掉）<span class="mono">req.headers.authorization</span> 与 <span class="mono">req.headers.cookie</span></strong>——Bearer token（放在 HTTP 头里的签名身份令牌）永不落日志（<span class="mono">app.ts:100-105</span>）；<span class="mono">genReqId: randomUUID</span> 让每个请求自带请求号。</li>
-        <li><strong><span class="mono">@fastify/swagger</span> 注册</strong>（<span class="mono">app.ts:108-117</span>）：路由 schema 即文档源。</li>
-        <li><strong>onRequest 钩子</strong>回写 <span class="mono">x-request-id</span> 响应头，与错误体里的 <span class="mono">request_id</span> 同值（<span class="mono">app.ts:120-122</span>）。</li>
-        <li><strong>setNotFoundHandler / setErrorHandler 先于一切路由</strong>（<span class="mono">app.ts:126-160</span>）——Fastify 的封装上下文特性决定了晚挂载对已注册子插件不生效（Step 2 修过的坑，注释留档）。</li>
-        <li><strong>loadEnvFile()</strong>（<span class="mono">app.ts:163</span>）：本地直跑时从仓库根 <span class="mono">.env</span> 补缺（已存在的环境变量优先，不覆盖；向上最多找 8 层定位 <span class="mono">pnpm-workspace.yaml</span>，<span class="mono">lib/env.ts:5-14,35</span>）。容器内无 .env，是 no-op（空操作）。</li>
-        <li><strong>@fastify/multipart</strong>（一种把文件放进 HTTP 表单上传的编码格式）硬上限 <span class="mono">{ files: 1, fields: 10, fieldSize: 4096 }</span>（<span class="mono">app.ts:164-167</span>）：在解析层就拒绝滥用，路由内再按业务限额收紧。</li>
+        <li><strong>Fastify（Node.js 的 HTTP 服务框架）logger</strong>：级别取 <span class="mono">LOG_LEVEL ?? "info"</span>，<strong>redact（日志脱敏：打日志前把指定字段抹掉）<span class="mono">req.headers.authorization</span> 与 <span class="mono">req.headers.cookie</span></strong>——Bearer token（放在 HTTP 头里的签名身份令牌）永不落日志（<span class="mono">app.ts:115-121</span>）；<span class="mono">genReqId: randomUUID</span> 让每个请求自带请求号。</li>
+        <li><strong><span class="mono">@fastify/swagger</span> 注册</strong>（<span class="mono">app.ts:123-132</span>）：路由 schema 即文档源。</li>
+        <li><strong>onRequest 钩子</strong>回写 <span class="mono">x-request-id</span> 响应头，与错误体里的 <span class="mono">request_id</span> 同值（<span class="mono">app.ts:135-137</span>）。</li>
+        <li><strong>setNotFoundHandler / setErrorHandler 先于一切路由</strong>（<span class="mono">app.ts:153-187</span>）——Fastify 的封装上下文特性决定了晚挂载对已注册子插件不生效（Step 2 修过的坑，注释留档）。</li>
+        <li><strong>loadEnvFile()</strong>（<span class="mono">app.ts:190</span>）：本地直跑时从仓库根 <span class="mono">.env</span> 补缺（已存在的环境变量优先，不覆盖；向上最多找 8 层定位 <span class="mono">pnpm-workspace.yaml</span>，<span class="mono">lib/env.ts:5-14,35</span>）。容器内无 .env，是 no-op（空操作）。</li>
+        <li><strong>@fastify/multipart</strong>（一种把文件放进 HTTP 表单上传的编码格式）硬上限 <span class="mono">{ files: 1, fields: 10, fieldSize: 4096 }</span>（<span class="mono">app.ts:191-194</span>）：在解析层就拒绝滥用，路由内再按业务限额收紧。</li>
         <li><strong>连接池与 PgPolicyStore</strong>、认证插件、对象存储/ClamAV/索引/缓存/Wiki 依赖、jobDeps（Step 3+ 逐个加入）。</li>
-        <li><strong>路由注册</strong>：health → me → access → admin → documents → governance → query → agent → feedback → wiki（<span class="mono">app.ts:290-336</span>）。</li>
-        <li><strong>/openapi.json 门控</strong>：<span class="mono">ENABLE_OPENAPI !== "1"</span> 时直接 404（缺省 fail closed 关闭，<span class="mono">app.ts:340-351</span>）。</li>
+        <li><strong>路由注册</strong>：health → me → access → documents → governance → admin → identity → query → agent → feedback → wiki → adminEval → telemetry（<span class="mono">app.ts:317-390</span>）。</li>
+        <li><strong>/openapi.json 门控</strong>：<span class="mono">ENABLE_OPENAPI !== "1"</span> 时直接 404（缺省 fail closed 关闭，<span class="mono">app.ts:393-404</span>）。</li>
       </ol>
 
       <h3>/healthz 与 /readyz：两种“活着”</h3>
@@ -715,7 +744,7 @@ x-request-id: 5f0c9b8e-2c1a-4f7d-9e63-1b2c3d4e5f6a
 
       <h3>统一错误信封：一个形状走天下</h3>
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;错误体与状态码映射（app.ts:87-95,136-160）</span></div>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;错误体与状态码映射（app.ts:102-110,163-187）</span></div>
         <pre><code><span class="c">// 所有错误都是这个形状：</span>
 { <span class="s">"error"</span>: { <span class="s">"code"</span>, <span class="s">"message"</span>, <span class="s">"request_id"</span>, <span class="s">"details"</span>? } }
 
@@ -785,12 +814,14 @@ app.setErrorHandler(...);
           <thead><tr><th>参数</th><th>默认值</th><th>读取位置</th><th>调整影响</th></tr></thead>
           <tbody>
             <tr><td class="mono">API_PORT</td><td class="mono">8080</td><td><span class="mono">server.ts:4</span></td><td>宿主机映射在 compose <span class="mono">${API_PORT:-8080}</span></td></tr>
-            <tr><td class="mono">LOG_LEVEL</td><td class="mono">info</td><td><span class="mono">app.ts:102</span></td><td>debug 会放大日志量；redact 不受级别影响</td></tr>
+            <tr><td class="mono">LOG_LEVEL</td><td class="mono">info</td><td><span class="mono">app.ts:117</span></td><td>debug 会放大日志量；redact 不受级别影响</td></tr>
             <tr><td class="mono">HEALTH_TIMEOUT_SEC</td><td class="mono">180</td><td><span class="mono">scripts/health.ts:135</span></td><td>等待全栈健康的最长时间；冷启动机器可调大</td></tr>
             <tr><td class="mono">KEYCLOAK_PORT / ADMIN / ADMIN_PASSWORD</td><td class="mono">8081 / admin / kb-local-dev-keycloak</td><td>compose</td><td>管理凭据仅本地</td></tr>
             <tr><td class="mono">KEYCLOAK_URL</td><td class="mono">http://localhost:8081</td><td><span class="mono">lib/keycloak.ts:20</span></td><td>本地直跑 API 时取 token/推导签发者的对外地址</td></tr>
-            <tr><td class="mono">KEYCLOAK_REALM</td><td class="mono">kb-local</td><td><span class="mono">lib/keycloak.ts:16</span></td><td>与 realm 导入文件一致</td></tr>
+            <tr><td class="mono">KEYCLOAK_REALM</td><td class="mono">kb-local</td><td><span class="mono">lib/keycloak.ts:16</span></td><td>与 realm 模板一致</td></tr>
             <tr><td class="mono">KEYCLOAK_JWKS_URL / DISCOVERY_URL</td><td>—（注释，容器注入）</td><td><span class="mono">lib/keycloak.ts:22</span></td><td>容器网内地址取 JWKS，避开宿主机绕行</td></tr>
+            <tr><td class="mono">KEYCLOAK_IDENTITY_CLIENT_SECRET</td><td>无默认；缺值 compose 拒绝启动</td><td><span class="mono">.env</span>（<span class="mono">make env</span> 自动生成，小写十六进制）</td><td>身份管理服务账号 <span class="mono">kb-identity-mgmt</span> 的密钥，realm 渲染与 API 共用一个值；改了须 <span class="mono">make keycloak-reset</span>；两边不一致 → 身份管理端点 503</td></tr>
+            <tr><td class="mono">KEYCLOAK_ADMIN_URL</td><td>容器内 <span class="mono">http://keycloak:8080</span>；未设置时回落到 <span class="mono">KEYCLOAK_URL</span></td><td>compose / <span class="mono">.env.example</span>（<span class="mono">lib/keycloakAdmin.ts:69</span>）</td><td>身份管理通道的地址；指向未列入出网白名单的公网主机时通道关闭（端点 503）</td></tr>
             <tr><td class="mono">CLAMAV_PORT / CLAMAV_HOST</td><td class="mono">3310 / localhost</td><td><span class="mono">lib/clamd.ts:116-117</span></td><td>本地直跑 API 时 clamd 在宿主机端口</td></tr>
             <tr><td class="mono">CLAMAV_TIMEOUT_MS</td><td class="mono">120000</td><td><span class="mono">lib/clamd.ts:118</span></td><td>大文件扫描耗时上限；调小可能误判超时失败</td></tr>
             <tr><td class="mono">JOB_RUNNER_ENABLED</td><td class="mono">true</td><td><span class="mono">server.ts:9</span></td><td>=false 关进程内任务执行器（测试隔离用）</td></tr>
@@ -827,7 +858,7 @@ app.setErrorHandler(...);
             <tr><td class="mono">GENERATION_MODEL / BASE_URL / API_KEY / TIMEOUT_MS</td><td class="mono">gpt-4o-mini / — / — / 60000</td><td><span class="mono">generationService.ts</span></td><td>思考模型建议 TIMEOUT 120000</td></tr>
             <tr><td class="mono">RERANK_PROVIDER</td><td class="mono">none</td><td><span class="mono">services/queryService.ts:806</span></td><td>none=内置确定性重排；cross-encoder（把“问题+候选”拼在一起整体打分的重排模型）需配齐 URL/KEY/MODEL</td></tr>
             <tr><td class="mono">QUERY_CACHE_TTL_MS / MAX_ENTRIES</td><td class="mono">60000 / 1000</td><td><span class="mono">lib/secureCache.ts:174-175</span></td><td>TTL ≤0 关闭缓存；改小更安全更慢</td></tr>
-            <tr><td class="mono">ENABLE_OPENAPI</td><td class="mono">1（开发）</td><td><span class="mono">app.ts:341</span></td><td>≠1 时 /openapi.json 404（生产默认关）</td></tr>
+            <tr><td class="mono">ENABLE_OPENAPI</td><td class="mono">1（开发）</td><td><span class="mono">app.ts:394</span></td><td>≠1 时 /openapi.json 404（生产默认关）</td></tr>
             <tr><td class="mono">WIKI_COMPILER_MODE</td><td class="mono">mock</td><td><span class="mono">services/wikiService.ts:340</span></td><td>provider（真实编译，缺配置 fail closed）/ off（不编译）</td></tr>
             <tr><td class="mono">WIKI_COMPILER_URL / API_KEY / MODEL / TIMEOUT_MS</td><td>— / — / — / 120000</td><td><span class="mono">wikiService.ts</span></td><td>真实 Wiki 编译 provider</td></tr>
             <tr><td class="mono">AGENT_PROVIDER</td><td class="mono">mock</td><td><span class="mono">services/agentService.ts:790</span></td><td>openai 需三件套齐备</td></tr>
@@ -899,9 +930,10 @@ app.setErrorHandler(...);
       <h2 data-kicker="Code Map">核心代码地图：这一层的关键文件</h2>
       <div class="filetree"><span class="dir">本步关键文件（含后续在同一骨架上长出的部分）</span>
 infra/
-├── compose/docker-compose.yml      <span class="note"># 八个服务：镜像/端口/健康检查/卷/依赖关系（本页主角）</span>
-├── migrations/001…017_*.sql        <span class="note"># 只追加的 SQL 迁移；001–009 属 Step 1</span>
-├── keycloak/realm-kb-local.json    <span class="note"># 测试 realm：用户/组/客户端（Step 2 详讲）</span>
+├── compose/docker-compose.yml      <span class="note"># 九个服务：镜像/端口/健康检查/卷/依赖关系（本页主角）</span>
+├── migrations/001…020_*.sql        <span class="note"># 只追加的 SQL 迁移；001–009 属 Step 1</span>
+├── keycloak/realm-kb-local.json.tpl <span class="note"># 测试 realm 模板：用户/组/客户端/服务账号（密钥用占位符；Step 2 详讲）</span>
+├── keycloak/render-realm.sh         <span class="note"># 首启导入前渲染模板（一次性容器执行）</span>
 └── opensearch/                     <span class="note"># 空目录：索引模板由代码在建索引时下发（Step 5）</span>
 apps/api/src/
 ├── server.ts                       <span class="note"># 入口：端口/任务执行器/优雅退出/监听</span>
@@ -910,7 +942,7 @@ apps/api/src/
 ├── lib/checks.ts                   <span class="note"># 各依赖检查实现与双层超时预算</span>
 ├── lib/db.ts                       <span class="note"># 进程级连接池（max 10；缺 DATABASE_URL 即抛错）</span>
 ├── lib/env.ts                      <span class="note"># 向上找仓库根读 .env（只补缺）；requiredEnv fail closed</span>
-├── lib/keycloak.ts · lib/clamd.ts · lib/objectStore.ts   <span class="note"># 身份/扫描/对象存储配置与客户端</span>
+├── lib/keycloak.ts · lib/keycloakAdmin.ts · lib/clamd.ts · lib/objectStore.ts   <span class="note"># 令牌验证 / 身份管理通道 / 扫描 / 对象存储</span>
 └── scripts/migrate-lib.ts · health.ts   <span class="note"># 迁移执行器（checksum 防篡改）与健康汇总脚本</span>
 packages/contracts/
 ├── schemas/*.json                  <span class="note"># 运行时契约副本（document-ir / health / api-error）</span>
@@ -1013,8 +1045,9 @@ $ make typecheck        <span class="c"># exit 0</span></code></pre>
 
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">017e2c6 step(1): 基础设施、数据库迁移与 API 骨架</span>。</p>
-        <p><b>关键文件：</b><span class="mono">infra/compose/docker-compose.yml</span>、<span class="mono">infra/migrations/001–017</span>、<span class="mono">apps/api/src/app.ts</span>、<span class="mono">apps/api/src/lib/checks.ts</span>、<span class="mono">apps/api/src/scripts/migrate-lib.ts</span>、<span class="mono">docs/adr/0002-object-storage-rustfs.md</span>。</p>
-        <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。</p>
+        <p><b>关键文件：</b><span class="mono">infra/compose/docker-compose.yml</span>、<span class="mono">infra/migrations/001–020</span>、<span class="mono">apps/api/src/app.ts</span>、<span class="mono">apps/api/src/lib/checks.ts</span>、<span class="mono">apps/api/src/scripts/migrate-lib.ts</span>、<span class="mono">docs/adr/0002-object-storage-rustfs.md</span>。</p>
+        <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。
+        2026-11-24 勘误：Keycloak realm 改为首启导入 + 命名卷持久化，新增一次性渲染容器 keycloak-realm-render（ADR-0006 §6，见 <a href="#sec-realm-persist">realm 持久化</a>）；迁移表补 018–020；服务数、迁移数与 <span class="mono">docker-compose.yml</span> / <span class="mono">app.ts</span> 的行号锚点按当前代码校正。</p>
       </div>
     </div>
   </main>

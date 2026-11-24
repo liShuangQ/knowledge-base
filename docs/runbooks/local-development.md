@@ -80,6 +80,25 @@ pnpm --filter @kb/api run dev   # 本地热重载跑 API（调试用，勿与容
   （管理台或控制台新建的用户/组、改过的组成员）全部丢失；任一步失败会立即报错中止，不会静默跳过。
 - 在管理台/控制台做的身份变更不在业务备份范围内（见 `backup-restore.md` §4）。
 
+### 控制台管人（产品化 P0-1，ADR-0006）
+
+管理员（`admin` / `admin-b`）登录 Web 后，侧边栏「平台」组里有两个入口：
+
+| 页面 | 路径 | 能做什么 |
+|---|---|---|
+| 身份与权限 | `/admin/identity` | 用户：搜索、新建、编辑资料、禁用/启用、重置密码。用户组：新建、改名、成员管理、删除 |
+| 授权矩阵 | `/admin/access` | 文档 × 用户组（可加用户列）的规则一览；单元格即改即存，可勾选多篇批量应用 |
+
+- **初始/重置密码只显示一次**（`Kb-` 开头 25 位），系统不保存，请当场转交。
+- 经控制台**改组成员、禁用、重置密码、改组名**会当场生效：相关用户此前签发的登录凭证全部失效，
+  会话被注销，需要重新登录。不需要手工 bump 代际，也不需要重启 Keycloak。
+- **直接在 Keycloak 管理台里改**则没有这道即时生效的保证：旧 token 仍可用到过期（≤900 秒），
+  且需要调用 `POST /admin/authz/bump` 提升代际才能让查询缓存失效。口径见 `security-incident.md` §6。
+- 用户归属与可写字段全部由服务端决定：控制台建的用户恒属于当前租户，不能授予 `kb-admin`。
+  角色仍由 realm 模板或 Keycloak 管理。
+- 身份管理通道不可用时（`KEYCLOAK_IDENTITY_CLIENT_SECRET` 缺失或与 realm 不一致、Keycloak 不可达），
+  这两个页面的管理操作返回 503，其它功能不受影响。
+
 获取 token（密码模式，公共客户端 `kb-test`，token 受众为 `kb-api`）：
 
 ```bash
@@ -92,8 +111,21 @@ curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
 前端传入的 `user_id` / `tenant_id` / `group_ids` 头一律无效；ACL 决策由 `@kb/policy`
 的 PDP 纯函数执行（deny 优先、未知资源 fail closed），不依赖模型或前端。
 
-组成员在 Keycloak 中变化后，需调用 `POST /admin/authz/bump`（`group_id` 或
-`principal_ids`）提升 `authz_generation`，使基于代际的缓存失效。
+组成员在 Keycloak 中变化后，基于代际的缓存必须失效才能反映新权限：经控制台操作会自动完成；
+直接改 Keycloak 时需调用 `POST /admin/authz/bump`（`group_id` 或 `principal_ids`）手动提升 `authz_generation`。
+
+### Web 登录态（会话续期）
+
+登录态是否有效以 API 是否仍接受当前 access token 为准。凭证失效时（过期，或被控制台改组/禁用），
+页面会重定向到 `GET /api/auth/renew`：能续期就静默续期并回到原页面；续不上（会话已注销）就清登录态回登录页。
+Keycloak 连不上时登录态保留，页面停在「登录服务暂时不可用」并给重试链接。
+原因与结构见 `docs/html/step-7.html` 的「页面请求的会话校验与续期」一节（Next 15 只允许在 Route Handler 里写 Cookie）。
+
+### E2E 留下的固定身份
+
+`tests/e2e/identity.spec.ts` 使用固定名的 `e2e-identity-user`（tenant:a）和文档资源 `doc:e2e-identity`，
+跨次运行复用、不累积；用户组 `e2e-identity-group` 每次运行结束即删除。`make keycloak-reset` 会把这个用户一并清掉，
+下次运行 E2E 时自动重建。
 
 ## 故障排查
 
@@ -106,6 +138,8 @@ curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
 | rustfs 起不来（permission denied） | compose 内 `rustfs-perm` 服务负责把命名卷 chown 给 10001；若失败手动执行 `docker compose --env-file .env -f infra/compose/docker-compose.yml up rustfs-perm` |
 | Keycloak realm 未导入 / 404 | 先看渲染容器是否成功：`docker compose ... ps -a` 中 `keycloak-realm-render` 应为 `Exited (0)`，`logs keycloak-realm-render` 应有一行 `realm template rendered`；再看 `logs keycloak` 的导入日志 |
 | 改了 realm 模板但不生效 | 数据卷里已有 realm 时启动日志是 `Import skipped`，不会重导；执行 `make keycloak-reset`（会丢失卷内身份变更） |
+| 身份与权限页面保存时报 503 | 身份管理通道不可用：核对 `.env` 的 `KEYCLOAK_IDENTITY_CLIENT_SECRET` 与 realm 里的是否一致（改过密钥要 `make keycloak-reset`）；API 日志里搜 `identity admin channel failure` 看错误类别 |
+| 页面停在「登录服务暂时不可用」 | Keycloak 连不上（不是登录态失效）。登录态已保留，等 Keycloak 恢复后点「重试」 |
 | API 容器反复重启 | `docker compose --env-file .env -f infra/compose/docker-compose.yml logs api`；多为依赖未就绪，等待后重试 |
 | 迁移报「文件已被修改」 | 不要改历史迁移；写新迁移。确需重置本地库：`down -v` 后重来 |
 

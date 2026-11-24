@@ -129,7 +129,7 @@
           <span class="arrow">→</span>
           <span class="node purple" data-note="把声明构造成主体身份：缺 sub 或 kb_tenant 立刻 401，绝不猜测默认租户；组路径规范化为 group:xxx。"><b>④ buildPrincipalFromClaims</b><span>缺声明即 401</span></span>
           <span class="arrow">→</span>
-          <span class="node amber" data-note="查数据库确认租户存在且 active，落档最近一次组快照，读出服务端授权代际；租户不可用返回 403。"><b>⑤ resolvePrincipal</b><span>租户 active 校验</span></span>
+          <span class="node amber" data-note="查数据库确认租户存在且 active，并检查身份变更栅栏：token 签发早于栅栏即拒绝；落档最近一次组快照，读出服务端授权代际；租户不可用返回 403，栅栏拒绝返回 401。"><b>⑤ resolvePrincipal</b><span>租户 active 校验</span></span>
           <span class="arrow">→</span>
           <span class="node dark" data-note="完整身份对象挂到 req.principal，后续所有路由、PDP、检索、索引都只认它，前端伪造的请求头完全不读。"><b>⑥ 注入请求</b><span>req.principal</span></span>
         </div>
@@ -156,18 +156,18 @@
         </div>
         <div class="timeline-item warn">
           <b>⑤ resolvePrincipal：租户与代际是服务端说了算</b>
-          <span><strong>做什么：</strong>查 <span class="mono">tenant</span> 表，<span class="mono">status</span> 必须是 <span class="mono">active</span>；把本次看到的组列表 upsert（存在则更新、不存在则插入）进 <span class="mono">principal_authz_state.group_ids</span> 作为“最近一次认证快照”；再读出该主体的 <span class="mono">authz_generation</span>（无记录时基线 1）。<strong>数据：</strong>完整的 <span class="mono">PrincipalContext</span>。<strong>代码：</strong><span class="mono">packages/policy/src/store.ts:216-243</span>。<strong>失败：</strong>租户不存在或非 active → <span class="mono">TenantUnavailableError</span> → 403「主体所属租户不可用」。注意种子数据只建了 <span class="mono">tenant:a</span> / <span class="mono">tenant:b</span>（<span class="mono">infra/migrations/009_seed_test_tenants.sql</span>），令牌里出现未知租户时 fail closed（无法确认安全时选择拒绝，绝不带着不确定继续跑），系统不会自动建租户——防止用伪造租户声明自举。</span>
+          <span><strong>做什么：</strong>查 <span class="mono">tenant</span> 表，<span class="mono">status</span> 必须是 <span class="mono">active</span>；检查<strong>身份变更栅栏</strong>（产品化 P0-1）——<span class="mono">principal_authz_state.token_not_before</span> 存在且 token 的签发时刻 <span class="mono">iat</span> 早于它就拒绝；把本次看到的组列表 upsert（存在则更新、不存在则插入）进 <span class="mono">principal_authz_state.group_ids</span> 作为“最近一次认证快照”；再读出该主体的 <span class="mono">authz_generation</span>（无记录时基线 1）。<strong>数据：</strong>完整的 <span class="mono">PrincipalContext</span>。<strong>代码：</strong><span class="mono">packages/policy/src/store.ts:235-281</span>，判定是纯函数 <span class="mono">principal.ts:62</span>。<strong>失败：</strong>租户不存在或非 active → <span class="mono">TenantUnavailableError</span> → 403「主体所属租户不可用」；早于栅栏 → <span class="mono">IdentityFenceError</span> → 401「access token 无效」（<span class="mono">plugins/auth.ts:80-89</span>）。栅栏检查在组关系落档<strong>之前</strong>：被拒的 token 不算一次成功认证，不能用它携带的旧组覆盖快照。注意种子数据只建了 <span class="mono">tenant:a</span> / <span class="mono">tenant:b</span>（<span class="mono">infra/migrations/009_seed_test_tenants.sql</span>），令牌里出现未知租户时 fail closed（无法确认安全时选择拒绝，绝不带着不确定继续跑），系统不会自动建租户——防止用伪造租户声明自举。</span>
         </div>
         <div class="timeline-item ok">
           <b>⑥ 注入请求：之后只认 req.principal</b>
-          <span><strong>做什么：</strong><span class="mono">req.principal = 完整 PrincipalContext</span>（<span class="mono">apps/api/src/plugins/auth.ts:70-77</span>），业务路由、PDP、检索、索引全部从这个对象取身份。<strong>为什么安全：</strong>认证插件只读 <span class="mono">authorization</span> 头，前端伪造的 <span class="mono">x-user-id</span> / <span class="mono">x-tenant-id</span> / <span class="mono">x-group-ids</span> / <span class="mono">x-principal</span> 头从头到尾没人看——测试 <span class="mono">security.test.ts:100-120</span> 直接发伪造头，断言 <span class="mono">/me</span> 仍返回令牌内身份。</span>
+          <span><strong>做什么：</strong><span class="mono">req.principal = 完整 PrincipalContext</span>（<span class="mono">apps/api/src/plugins/auth.ts:71-91</span>），业务路由、PDP、检索、索引全部从这个对象取身份。<strong>为什么安全：</strong>认证插件只读 <span class="mono">authorization</span> 头，前端伪造的 <span class="mono">x-user-id</span> / <span class="mono">x-tenant-id</span> / <span class="mono">x-group-ids</span> / <span class="mono">x-principal</span> 头从头到尾没人看——测试 <span class="mono">security.test.ts:100-120</span> 直接发伪造头，断言 <span class="mono">/me</span> 仍返回令牌内身份。</span>
         </div>
       </div>
 
       <div class="callout decision">
         <div class="callout-title">设计决策：验签失败为什么“一句话回绝”</div>
         <p>
-          401 响应统一是「access token 无效」，不告诉你到底是签名错、过期还是 audience 不匹配（<span class="mono">auth.ts:52-56</span>）。
+          401 响应统一是「access token 无效」，不告诉你到底是签名错、过期还是 audience 不匹配（<span class="mono">auth.ts:52-56</span>）；被身份变更栅栏拒绝也是同一句话（<span class="mono">auth.ts:88</span>）。
           如果区分细节，攻击者就能据此探测“这个服务在验什么”：例如换成 HS256 试探是否接受对称签名、
           换 issuer 试探信任范围。信息越少，探测面越小。
         </p>
@@ -190,15 +190,15 @@
         <span class="mono">kc.sh start-dev --import-realm</span>：
       </p>
       <div class="stack">
-        <div class="stack-row"><b>导入 realm</b><span>读取 <span class="mono">/opt/keycloak/data/import/realm-kb-local.json</span>，创建 realm（Keycloak 里隔离的一套用户/客户端口径）、客户端、组、用户、协议映射。</span><span class="tag badge">启动</span></div>
+        <div class="stack-row"><b>导入 realm</b><span>读取 <span class="mono">/opt/keycloak/data/import/realm-kb-local.json</span>，创建 realm（Keycloak 里隔离的一套用户/客户端口径）、客户端、组、用户、协议映射、用户配置。<strong>只在首次启动导入</strong>；数据卷里已有 realm 时日志为 <span class="mono">Realm 'kb-local' already exists. Import skipped</span>（见 Step 1「realm 持久化」）。</span><span class="tag badge">启动</span></div>
         <div class="stack-row"><b>启动 HTTP</b><span>8080 端口提供 OIDC 发现、授权、token、JWKS、管理台。</span><span class="tag badge">服务</span></div>
         <div class="stack-row"><b>签发 JWT</b><span>用 realm 私钥对 access token 做 RS256 签名；公钥经 JWKS 暴露。</span><span class="tag badge">令牌</span></div>
         <div class="stack-row"><b>会话与刷新</b><span>access token 有效期 900 秒（15 分钟）；refresh token 不可重用（refreshTokenMaxReuse = 0）；登出可吊销。</span><span class="tag badge">生命周期</span></div>
       </div>
 
-      <h3>Realm 里到底定义了什么：五用户权限矩阵</h3>
+      <h3>Realm 里到底定义了什么：六用户权限矩阵</h3>
       <p>
-        <span class="mono">infra/keycloak/realm-kb-local.json</span> 是本地测试环境的“身份剧本”。
+        <span class="mono">infra/keycloak/realm-kb-local.json.tpl</span> 是本地测试环境的“身份剧本”（产品化 P0-1 起是模板：身份管理服务账号的密钥用占位符，导入前渲染；Step 1）。
         它不是随便造几个用户，而是刻意构造了能覆盖权限矩阵的角色：
       </p>
 
@@ -207,6 +207,7 @@
           <thead><tr><th>用户</th><th>密码</th><th>租户</th><th>组</th><th>角色</th><th>用来验证什么</th></tr></thead>
           <tbody>
             <tr><td><b>admin</b></td><td class="mono">admin-local-dev</td><td class="mono">tenant:a</td><td>—</td><td class="mono">kb-admin</td><td>管理 API、治理操作</td></tr>
+            <tr><td><b>admin-b</b></td><td class="mono">adminb-local-dev</td><td class="mono">tenant:b</td><td>—</td><td class="mono">kb-admin</td><td>管理面跨租户负例对照（H1 加固）</td></tr>
             <tr><td><b>alice</b></td><td class="mono">alice-local-dev</td><td class="mono">tenant:a</td><td class="mono">/finance</td><td>—</td><td>可见 finance 资源</td></tr>
             <tr><td><b>bob</b></td><td class="mono">bob-local-dev</td><td class="mono">tenant:a</td><td class="mono">/hr</td><td>—</td><td>不可见 finance 资源</td></tr>
             <tr><td><b>carol</b></td><td class="mono">carol-local-dev</td><td class="mono">tenant:a</td><td class="mono">/finance + /hr</td><td>—</td><td>多组与 deny 优先</td></tr>
@@ -215,7 +216,7 @@
         </table>
       </div>
 
-      <h3>两个客户端与四个 token mapper</h3>
+      <h3>三个客户端与 token mapper</h3>
       <div class="grid grid-2">
         <div class="card accent">
           <div class="card-kicker">kb-api</div>
@@ -228,6 +229,13 @@
           <h4>公共测试客户端</h4>
           <p>开启 direct access grant（password grant——OAuth 里“用户名+密码直接换令牌”的流程，测试用，生产不推荐），
           只用于本地测试/E2E（端到端测试：从真实入口一路打到真实后端）取 token。生产应使用标准 OIDC 授权码 + PKCE（授权码流程的防截获扩展：一次性验证码绑定回调）。</p>
+        </div>
+        <div class="card accent">
+          <div class="card-kicker">kb-identity-mgmt（产品化 P0-1）</div>
+          <h4>身份管理服务账号</h4>
+          <p>机密客户端，只有服务账号（<span class="mono">client_credentials</span>），在 realm 里仅 <span class="mono">realm-management/manage-users</span> 一个角色。
+          API 用它经 Keycloak 管理接口管用户与组；密钥不入库（模板里是占位符，导入前由 <span class="mono">KEYCLOAK_IDENTITY_CLIENT_SECRET</span> 填入）。
+          <span class="mono">fullScopeAllowed=true</span> 不能省：否则这个角色不进 token，调用返回 403。</p>
         </div>
       </div>
       <p>
@@ -246,6 +254,7 @@
         </table>
       </div>
       <p class="table-note">另有 kb-clearance mapper 写入 <span class="mono">kb_clearance</span>（密级，缺省 internal）；五个声明正好对应认证链路第③步取的子集。</p>
+      <p class="table-note">产品化 P0-1：用户属性 <span class="mono">kb_tenant</span> / <span class="mono">kb_roles</span> / <span class="mono">kb_clearance</span> 在 realm 的用户配置（<span class="mono">components</span> 下的 <span class="mono">UserProfileProvider</span>）里声明为<strong>托管属性</strong>，仅管理侧可读写并带格式校验。不声明的话，经管理接口建用户时这些属性会被 Keycloak <strong>静默丢弃</strong>——签出的 token 没有 <span class="mono">kb_tenant</span>，这正是 MVP 期「用户只能靠导入文件」的根因。</p>
 
       <h3>取一个令牌看看（password grant，仅测试）</h3>
       <div class="code-block">
@@ -334,7 +343,8 @@
           <tbody>
             <tr><td>缺 <span class="mono">sub</span> 或 <span class="mono">kb_tenant</span> 直接拒绝</td><td><span class="mono">PrincipalBuildError</span> → 401（<span class="mono">principal.ts:57-62</span>）</td><td>绝不猜测默认租户</td></tr>
             <tr><td>组路径规范化</td><td><span class="mono">/finance</span> → <span class="mono">group:finance</span>；去重排序（<span class="mono">principal.ts:28-33, 63-70</span>）</td><td>ACL 规则与 token 用同一套字符串</td></tr>
-            <tr><td>未知租户拒绝</td><td><span class="mono">resolvePrincipal</span> 查 tenant 表，非 active 抛错 → 403（<span class="mono">store.ts:216-243</span>）</td><td>租户停用后旧 token 也进不来</td></tr>
+            <tr><td>未知租户拒绝</td><td><span class="mono">resolvePrincipal</span> 查 tenant 表，非 active 抛错 → 403（<span class="mono">store.ts:235-281</span>）</td><td>租户停用后旧 token 也进不来</td></tr>
+            <tr><td>身份变更栅栏</td><td><span class="mono">principal_authz_state.token_not_before</span>（NULL = 无栅栏）；<span class="mono">iat &lt; token_not_before</span> 即拒绝（<span class="mono">principal.ts:62</span>、<span class="mono">store.ts:235-281</span>；写入 <span class="mono">store.ts:284-307</span>，只升不降）</td><td>控制台改组/禁用/重置密码后，变更前签发的 token 立即失效；栅栏已设而 token 无 iat 同样拒绝（产品化 P0-1）</td></tr>
             <tr><td>授权代际来自数据库</td><td><span class="mono">principal_authz_state.authz_generation</span>，无记录基线 1</td><td>token 里的值不可信；代际用于缓存失效</td></tr>
           </tbody>
         </table>
@@ -397,7 +407,7 @@
       <h3>规则怎么写进去：replaceAcl 与上传者 ACL</h3>
       <p>
         ACL 的写入口只有两个。<strong>其一</strong>是管理 API 的 <span class="mono">replaceAcl</span>
-        （<span class="mono">packages/policy/src/store.ts:88-129</span>）：
+        （<span class="mono">packages/policy/src/store.ts:92-147</span>）：
         同一数据库事务（transaction：一组要么全成功要么全回滚的数据库操作）里先
         <span class="mono">DELETE</span> 该文档全部旧规则、再逐条 <span class="mono">INSERT</span> 新规则，
         标记 <span class="mono">acl_source='local-admin-api'</span>——整体替换、无半更新状态。
@@ -509,7 +519,7 @@
       <p>
         批量场景用 <span class="mono">decideBatch</span>（<span class="mono">pdp.ts:100-106</span>）：
         对每个资源独立调用 <span class="mono">decide</span>；数据底座是
-        <span class="mono">resourceFactsBatch</span>（<span class="mono">store.ts:173-210</span>），
+        <span class="mono">resourceFactsBatch</span>（<span class="mono">store.ts:191-228</span>），
         只用 3 条 SQL 拿齐租户状态、文档存在集、全部规则（<span class="mono">WHERE doc_id = ANY($2)</span>），
         供文档列表“先取 200 条候选再逐条过滤”的路径使用。
       </p>
@@ -608,23 +618,25 @@
         表头注释明确写着：代际是缓存键成分，变更后必须提升。
       </p>
 
-      <h3>什么时候 bump：五个触发点</h3>
+      <h3>什么时候 bump：七个触发点</h3>
       <div class="table-wrap">
         <table>
           <thead><tr><th>触发操作</th><th>提升方式</th><th>代码</th></tr></thead>
           <tbody>
-            <tr><td>手动提升（按 principal 或按组）</td><td class="mono">POST /admin/authz/bump</td><td><span class="mono">apps/api/src/routes/admin.ts:235</span></td></tr>
-            <tr><td>PUT ACL（整体替换规则集）</td><td>全租户 <span class="mono">bumpTenantAuthzGeneration</span></td><td><span class="mono">apps/api/src/routes/governance.ts:201</span></td></tr>
-            <tr><td>治理字段更新（业务域/密级等）</td><td>全租户</td><td><span class="mono">governance.ts:145</span></td></tr>
-            <tr><td>删除文档</td><td>全租户</td><td><span class="mono">governance.ts:497</span></td></tr>
-            <tr><td>撤版（retire version）</td><td>全租户</td><td><span class="mono">governance.ts:548</span></td></tr>
+            <tr><td>手动提升（按 principal 或按组）</td><td class="mono">POST /admin/authz/bump</td><td><span class="mono">apps/api/src/routes/admin.ts:262</span></td></tr>
+            <tr><td>改文档 ACL（<span class="mono">PUT /documents/:docId/acl</span>、<span class="mono">POST /admin/acl</span>、<span class="mono">POST /admin/acl/batch</span>）</td><td>全租户 <span class="mono">bumpTenantAuthzGeneration</span>（规则与事件提交之后）</td><td><span class="mono">apps/api/src/services/aclService.ts:34-72</span></td></tr>
+            <tr><td>身份变更（改组成员、禁用、重置密码）</td><td>只提升受影响的主体 <span class="mono">bumpAuthzGeneration</span></td><td><span class="mono">apps/api/src/services/identityService.ts:222</span></td></tr>
+            <tr><td>组改名 / 删组（引用它的规则随之迁移或清理）</td><td>全租户（仅当有文档受影响）</td><td><span class="mono">identityService.ts:645</span>、<span class="mono">:726</span></td></tr>
+            <tr><td>治理字段更新（业务域/密级等）</td><td>全租户</td><td><span class="mono">governance.ts:155</span></td></tr>
+            <tr><td>删除文档</td><td>全租户</td><td><span class="mono">governance.ts:622</span></td></tr>
+            <tr><td>撤版（retire version）</td><td>全租户</td><td><span class="mono">governance.ts:673</span></td></tr>
           </tbody>
         </table>
       </div>
       <p>
         按组提升走 <span class="mono">group_ids @&gt; ARRAY[...]::text[]</span> 的 GIN 索引查询
         （GIN 是 PostgreSQL 的一种数组索引类型，能高效回答“数组里包含某个元素吗”），
-        依赖 <span class="mono">resolvePrincipal</span> 平时落档的组快照（<span class="mono">store.ts:249-272</span>）。
+        依赖 <span class="mono">resolvePrincipal</span> 平时落档的组快照（<span class="mono">store.ts:310-334</span>）。
       </p>
 
       <h3>撤权后会发生什么：完整时序</h3>
@@ -632,11 +644,11 @@
 
       <div class="diagram" data-anim>
         <div class="flow flow-col">
-          <span class="node accent" data-note="管理员整体替换该文档 ACL，去掉 bob 的 allow。同一事务先删后插，无半更新状态。"><b>① PUT /admin/acl</b><span>replaceAcl 同事务</span></span>
+          <span class="node accent" data-note="管理员整体替换该文档 ACL，去掉 bob 的 allow。同一事务内先删后插规则，并写入 acl.replaced 事件（产品化 P0-1 收成一条写入路径），无半更新状态。"><b>① PUT /admin/acl</b><span>replaceAcl 同事务</span></span>
           <span class="arrow">↓</span>
-          <span class="node teal" data-note="提升全租户授权代际：每个主体的 authz_generation 加一，旧代际从此作废。"><b>② bump 代际</b><span>bumpTenantAuthzGeneration</span></span>
+          <span class="node teal" data-note="事务提交后提升全租户授权代际：每个主体的 authz_generation 加一，旧代际从此作废。"><b>② bump 代际</b><span>bumpTenantAuthzGeneration</span></span>
           <span class="arrow">↓</span>
-          <span class="node amber" data-note="同事务投递 outbox（事务型发件箱）事件 acl.replaced，优先级 2，保证「规则已变」这个事实不会丢。"><b>③ outbox acl.replaced</b><span>prio 2</span></span>
+          <span class="node amber" data-note="与规则同一事务写入的 outbox（事务型发件箱）事件 acl.replaced，优先级 2，随规则一起提交——「规则已变」这个事实不会丢。"><b>③ outbox acl.replaced</b><span>prio 2</span></span>
           <span class="arrow">↓</span>
           <span class="node purple" data-note="消费者对文档执行 reindexDocAcl：还有 allow 规则就重写索引 token；一条 allow 都不剩就把版本全部 retired 并清空 token。"><b>④ 索引 token 重算</b><span>reindexDocAcl</span></span>
           <span class="arrow">↓</span>
@@ -682,6 +694,99 @@
         </p>
       </div>
 
+      <h2 data-kicker="Identity" id="sec-identity">身份变更栅栏与身份管理通道（产品化 P0-1，ADR-0006）</h2>
+      <p>
+        <strong>为什么需要：</strong>组关系写在 access token 里，token 在寿命内（900 秒）一直有效。
+        上一节的代际只管「缓存不拿旧权限冒充新权限」，管不了「人已经被移出组，手里的旧 token 还带着旧组」。
+        MVP 期这件事靠 token 自然过期（最长 15 分钟）。有了控制台之后，管理员期望「移出组」当场生效，
+        所以补了两样东西：一道拒绝旧 token 的<strong>栅栏</strong>，和一条让控制台能改 Keycloak 的<strong>管理通道</strong>。
+      </p>
+
+      <h3>一次「移出组」从点击到生效</h3>
+      <p>每步仍是五要素：触发 → 做什么 → 数据/状态 → 代码在哪 → 失败会怎样。</p>
+      <div class="timeline">
+        <div class="timeline-item"><b>① 管理员提交新成员名单</b><span><strong>触发：</strong>控制台 <span class="mono">PUT /admin/identity/groups/:id/members</span>。<strong>做什么：</strong>整体替换该组的本租户成员；组与每个目标成员都从 Keycloak 取回后逐个复核租户归属。<strong>代码：</strong><span class="mono">apps/api/src/routes/adminIdentity.ts</span>、<span class="mono">services/identityService.ts:767</span>。<strong>失败：</strong>组或任一目标成员不属于调用方租户 → 404，不透露存在性。</span></div>
+        <div class="timeline-item"><b>② 在 Keycloak 完成变更</b><span><strong>做什么：</strong>对差集逐个调成员增删接口。<strong>数据：</strong>Keycloak 里该用户已不在组内。<strong>失败：</strong>中途失败 → 已变更的那部分成员照样落栅栏，再把错误返回给管理员重试（操作幂等）。</span></div>
+        <div class="timeline-item ok"><b>③ 取签发方时钟，落栅栏</b><span><strong>做什么：</strong>现签一枚服务账号 token，取它的 <span class="mono">iat + 1</span> 写入 <span class="mono">principal_authz_state.token_not_before</span>（只升不降）。<strong>数据：</strong>该主体的行多一个栅栏值。<strong>代码：</strong><span class="mono">identityService.ts:236</span>、<span class="mono">packages/policy/src/store.ts:284-307</span>。<strong>失败：</strong>取不到时钟或写入失败 → 直接报错；Keycloak 侧已变更而旧 token 尚未失效，管理员重试即可补上。</span></div>
+        <div class="timeline-item"><b>④ 注销会话</b><span><strong>做什么：</strong><span class="mono">POST …/admin/realms/{realm}/users/{id}/logout</span>。<strong>数据：</strong>refresh token 作废，窗口不会被续期。<strong>代码：</strong><span class="mono">lib/keycloakAdmin.ts:408</span>。<strong>失败：</strong>只记日志——栅栏已经让旧 token 不可用。</span></div>
+        <div class="timeline-item"><b>⑤ 提升授权代际</b><span><strong>做什么：</strong>按主体 <span class="mono">bumpAuthzGeneration</span>。<strong>数据：</strong>该用户的查询缓存立即失效。<strong>失败：</strong>只记日志。</span></div>
+        <div class="timeline-item ok"><b>⑥ 用户下一次请求</b><span><strong>做什么：</strong>认证第⑤步发现 <span class="mono">iat &lt; token_not_before</span> → 401「access token 无效」；Web 端续不上期就回登录页。重新登录后 token 带新组关系，按新规则裁决（见 Step 7）。</span></div>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">设计决策：栅栏为什么取 Keycloak 的时钟，而且不做容差</div>
+        <p>
+          被拒条件是 <span class="mono">iat &lt; token_not_before</span>。如果用数据库的时钟记「现在」再加 5 秒容差，
+          被撤权的人只要持续刷新 token，手里就总有一张落在容差窗口内、仍带旧组的 token，能一直用到过期。
+          栅栏值取自「变更完成之后」Keycloak 自己签的一枚 token，与被检 token 的 <span class="mono">iat</span> 同源，所以不需要容差。
+          <span class="mono">+1</span> 是因为 <span class="mono">iat</span> 只到秒：变更所在那一秒内「变更之前」签发的 token 必须拒，
+          代价是那一秒内刚登录的人要再登录一次（Web 端会等到下一秒自动续一次）。
+        </p>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：换工牌</div>
+        <p>
+          代际像给门禁系统换了一版权限表——旧权限表里的记录立刻不算数；可如果员工手里的旧工牌本身还在有效期内，
+          刷卡时系统读的还是工牌上印的旧部门。栅栏相当于在门口贴一条「X 点之前签发的工牌一律作废」：
+          旧工牌当场刷不开，必须去补办一张（重新登录），新工牌上印的才是新部门。
+        </p>
+      </div>
+
+      <h3>数据长什么样</h3>
+      <p>移出成员的响应（示意样例，字段以 <span class="mono">routes/adminIdentity.ts</span> 为准）。<span class="mono">effect</span> 把「这次变更到底生效到什么程度」原样交给界面去讲：</p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;PUT /admin/identity/groups/:id/members → 200</span></div>
+        <pre><code>{
+  <span class="s">"added"</span>: <span class="n">0</span>,
+  <span class="s">"removed"</span>: <span class="n">1</span>,
+  <span class="s">"group"</span>: { <span class="s">"id"</span>: <span class="s">"group-finance"</span>, <span class="s">"principal_id"</span>: <span class="s">"group:finance"</span>,
+              <span class="s">"name"</span>: <span class="s">"finance"</span>, <span class="s">"member_count"</span>: <span class="n">2</span> },
+  <span class="s">"effect"</span>: { <span class="s">"token_not_before"</span>: <span class="n">1795491214</span>,   <span class="c">// 此刻之前签发的 token 一律被拒</span>
+                <span class="s">"principals"</span>: <span class="n">1</span>,               <span class="c">// 多少人需要重新登录</span>
+                <span class="s">"sessions_revoked"</span>: <span class="n">1</span>,       <span class="c">// 会话注销成功的人数</span>
+                <span class="s">"generation_bumped"</span>: <span class="n">1</span> },     <span class="c">// 查询缓存被失效的人数</span>
+  <span class="s">"request_id"</span>: <span class="s">"..."</span>
+}</code></pre>
+      </div>
+      <p class="table-note">身份管理端点的错误体里<strong>不会</strong>出现 Keycloak 的原始报错（它可能回显提交的姓名/邮箱），只有固定文案；审计只记主体 id、动作、对象 id 与原因码。</p>
+
+      <h3>权限纪律：三件事都在服务端代码里，不交给界面</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>风险</th><th>服务端怎么做</th><th>代码</th></tr></thead>
+          <tbody>
+            <tr><td>身份管理服务账号在 realm 内读写不分租户</td><td>每个对象从 Keycloak 取回后逐个比对 <span class="mono">kb_tenant</span>，不等于调用方租户一律 404；成员管理只针对本租户成员</td><td><span class="mono">identityService.ts:132</span>、<span class="mono">:144</span></td></tr>
+            <tr><td>服务账号技术上能写 <span class="mono">kb_roles</span>（含 <span class="mono">kb-admin</span>）</td><td>字段白名单：写给 Keycloak 的属性全部由服务层构造，<span class="mono">kb_tenant</span> 恒取调用方租户，<span class="mono">kb_roles</span> 永不由控制台写入</td><td><span class="mono">identityService.ts:406</span></td></tr>
+            <tr><td>通道未配置或 Keycloak 不可达</td><td>身份管理端点整体 503，其它端点不受影响；未认证方看到的仍是 401</td><td><span class="mono">adminIdentity.ts:116</span></td></tr>
+            <tr><td>改组名后规则指向旧标识</td><td>先把本租户规则从 <span class="mono">group:旧名</span> 迁到 <span class="mono">group:新名</span>，再改 Keycloak（失败则迁回）；删组先清规则</td><td><span class="mono">aclService.ts:108</span>、<span class="mono">identityService.ts:645</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>验收证据（2026-11-24，真实命令输出）</h3>
+      <div class="grid grid-2">
+        <div class="card accent"><div class="card-kicker">identity-admin · 14/14</div><h4>身份管理集成测试</h4><p>全流程演练（建组→拉人→授权→可见面变化→撤权→传播）、栅栏（旧 token 401、refresh 作废、重新登录后不可见）、禁用、重置密码、字段白名单、改名迁移、删组、审计不含个人信息、跨租户负例、通道关闭 503。</p></div>
+        <div class="card teal"><div class="card-kicker">e2e · 14/14</div><h4>界面全流程</h4><p>原 11 条 + 身份流程 3 条（Step 7）。三档宽度（1440/768/390）横向溢出均为 0。</p></div>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;身份相关测试（apps/api 下）</span></div>
+        <pre><code>$ pnpm exec vitest run test/identity-admin.test.ts
+  <span class="c"># Tests  14 passed (14)</span>
+
+$ pnpm run test:acl-matrix      <span class="c"># 含 2 条管理面收口负例</span>
+  <span class="c"># Tests  20 passed (20)</span>
+
+$ pnpm run test:security
+  <span class="c"># Tests  10 passed (10)</span>
+
+$ pnpm --filter @kb/policy exec vitest run     <span class="c"># 含栅栏纯函数 5 条</span>
+  <span class="c"># Tests  29 passed (29)</span>
+
+$ make ci                       <span class="c"># eval-ci 6 门禁 + eval-security 4 门禁 + lint + typecheck</span>
+  <span class="c"># EXIT=0</span></code></pre>
+      </div>
+
       <h2 data-kicker="Pipeline" id="sec-pipeline">权限如何贯穿每一步：十道门清单</h2>
       <p>
         这是本页最重要的落地视角：Step 2 建好的 PDP 与 ACL 不是“登录时用一次”，
@@ -720,23 +825,28 @@
       <div class="filetree">
         <div class="dir">packages/policy/src/ — 策略包（无框架依赖，可独立测试）</div>
         <div class="note">pdp.ts — PDP 纯函数：六步求值顺序、decideBatch、决策类型定义</div>
-        <div class="note">principal.ts — PrincipalContext 结构、buildPrincipalFromClaims、组路径规范化</div>
-        <div class="note">store.ts — PgPolicyStore：ACL 增删查、租户校验、resolvePrincipal、代际提升</div>
+        <div class="note">principal.ts — PrincipalContext 结构、buildPrincipalFromClaims、组路径规范化、身份变更栅栏判定 isTokenBeforeFence</div>
+        <div class="note">store.ts — PgPolicyStore：ACL 增删查、租户校验、resolvePrincipal（含栅栏检查）、setIdentityFence、代际提升</div>
         <div class="dir">apps/api/src/ — API 侧</div>
-        <div class="note">plugins/auth.ts — authenticate / requireAdmin 装饰器：六步认证链路的宿主</div>
+        <div class="note">plugins/auth.ts — authenticate / requireAdmin 装饰器：六步认证链路的宿主（栅栏拒绝映射为 401）</div>
+        <div class="note">lib/keycloakAdmin.ts — 身份管理通道：服务账号客户端（仅 manage-users），固定文案的错误映射</div>
         <div class="note">lib/keycloak.ts — 验签配置与 JWKS 缓存：RS256-only、clockTolerance 5s</div>
         <div class="note">lib/secureCache.ts — 安全查询缓存：键成分、LRU/TTL、深拷贝防篡改</div>
         <div class="note">routes/admin.ts — /admin/tenants、/admin/resources、/admin/acl、/admin/authz/bump</div>
         <div class="note">routes/me.ts — /me 回显 PrincipalContext（验证认证链路与伪造头无效）</div>
         <div class="note">routes/access.ts — /resources/:docId/access 单资源 PDP 出口（deny 403 不解释）</div>
         <div class="note">routes/documents.ts — 文档列表/详情的元数据出口：admin 豁免与逐文档过滤</div>
-        <div class="note">routes/governance.ts — ACL/治理/删除/撤版的 bump 触发点</div>
+        <div class="note">routes/governance.ts — ACL/治理/删除/撤版的 bump 触发点；授权矩阵的批量读写 /admin/acl/lookup、/admin/acl/batch</div>
+        <div class="note">services/aclService.ts — ACL 写入的统一路径：规则与 acl.replaced 同事务；组改名/删组的规则迁移</div>
+        <div class="note">services/identityService.ts — 身份与组管理：租户复核、字段白名单、变更即时生效</div>
+        <div class="note">routes/adminIdentity.ts — /admin/identity/*：用户与组管理端点（kb-admin，请求里没有 tenant 参数）</div>
         <div class="note">services/uploadService.ts — 上传者 allow ACL 的确定性写入</div>
         <div class="dir">infra/ — 基础设施定义</div>
         <div class="note">migrations/004_source_acl.sql — ACL 表 DDL（CHECK 约束 + UNIQUE + 反查索引）</div>
         <div class="note">migrations/008_principal_authz_state.sql — 组快照 + authz_generation + GIN 索引</div>
+        <div class="note">migrations/020_identity_fence.sql — 给 principal_authz_state 加 token_not_before（身份变更栅栏）</div>
         <div class="note">migrations/009_seed_test_tenants.sql — 种子租户 tenant:a / tenant:b</div>
-        <div class="note">keycloak/realm-kb-local.json — realm 剧本：用户/组/角色/客户端/mapper</div>
+        <div class="note">keycloak/realm-kb-local.json.tpl — realm 模板：用户/组/角色/客户端/mapper/托管属性/身份管理服务账号</div>
       </div>
 
       <h2 data-kicker="Params" id="sec-params">参数与配置：当前值、在哪改、改了会怎样</h2>
@@ -744,7 +854,7 @@
         <table>
           <thead><tr><th>参数</th><th>默认值</th><th>在哪改</th><th>调整影响</th></tr></thead>
           <tbody>
-            <tr><td class="mono">KEYCLOAK_REALM</td><td class="mono">kb-local</td><td>env（<span class="mono">apps/api/src/lib/keycloak.ts:16</span>）</td><td>换 realm 必须同步改 realm 导入文件与 token 端点地址，否则全量 401</td></tr>
+            <tr><td class="mono">KEYCLOAK_REALM</td><td class="mono">kb-local</td><td>env（<span class="mono">apps/api/src/lib/keycloak.ts:16</span>）</td><td>换 realm 必须同步改 realm 模板与 token 端点地址，否则全量 401</td></tr>
             <tr><td class="mono">KEYCLOAK_AUDIENCE</td><td class="mono">kb-api</td><td>env（<span class="mono">keycloak.ts:17</span>）</td><td>必须与 kb-api 客户端 mapper 写入的 aud 一致；改错一律 401</td></tr>
             <tr><td class="mono">KEYCLOAK_ISSUER</td><td class="mono">KEYCLOAK_URL（默认 http://localhost:8081）/realms/{realm}</td><td>env（<span class="mono">keycloak.ts:18-20</span>）</td><td>与令牌 iss 不一致 → 验签通过也 401；容器网内注入 keycloak:8080 地址</td></tr>
             <tr><td class="mono">KEYCLOAK_JWKS_URL</td><td class="mono">{issuer}/protocol/openid-connect/certs</td><td>env（<span class="mono">keycloak.ts:21-23</span>）</td><td>指向错误则取不到公钥，所有请求 401</td></tr>
@@ -752,9 +862,13 @@
             <tr><td class="mono">clockTolerance</td><td>5 秒</td><td><span class="mono">keycloak.ts:53</span></td><td>调大容忍多机时钟漂移，但等比扩大过期令牌重放窗口；调小则时钟不同步会间歇性 401</td></tr>
             <tr><td>JWKS cooldown</td><td class="mono">30_000 ms</td><td><span class="mono">keycloak.ts:33</span></td><td>取钥失败后的冷却期：调长可减少对 Keycloak 的压力，调短在密钥轮换后恢复更快</td></tr>
             <tr><td>JWKS cacheMaxAge</td><td>10 分钟</td><td><span class="mono">keycloak.ts:34</span></td><td>公钥最长缓存时间：密钥轮换后最长 10 分钟才感知新钥</td></tr>
-            <tr><td class="mono">accessTokenLifespan</td><td>900 秒</td><td><span class="mono">infra/keycloak/realm-kb-local.json:10</span></td><td>调长减少刷新次数但放大令牌失窃窗口；调短增加 Keycloak 压力</td></tr>
-            <tr><td class="mono">refreshTokenMaxReuse</td><td>0（一次作废）</td><td>realm JSON :11</td><td>refresh token 用过即作废，防重放；已是收紧值</td></tr>
+            <tr><td class="mono">accessTokenLifespan</td><td>900 秒</td><td><span class="mono">infra/keycloak/realm-kb-local.json.tpl:10</span></td><td>调长减少刷新次数但放大令牌失窃窗口；调短增加 Keycloak 压力</td></tr>
+            <tr><td class="mono">refreshTokenMaxReuse</td><td>0（一次作废）</td><td><span class="mono">realm-kb-local.json.tpl:11</span></td><td>refresh token 用过即作废，防重放；已是收紧值</td></tr>
             <tr><td class="mono">authz_generation</td><td>基线 1</td><td><span class="mono">infra/migrations/008_principal_authz_state.sql</span></td><td>从没见过策略变更的主体用基线；只有 bump 会加一</td></tr>
+            <tr><td class="mono">token_not_before</td><td>NULL（无栅栏）；比对无容差</td><td><span class="mono">infra/migrations/020_identity_fence.sql</span>、<span class="mono">packages/policy/src/principal.ts:62</span></td><td>取 Keycloak 签发方时钟（服务账号 token 的 iat + 1）。加容差会让持续刷新 token 的被撤权者保住一张旧组 token；栅栏只升不降</td></tr>
+            <tr><td class="mono">KEYCLOAK_IDENTITY_CLIENT_SECRET</td><td>无默认；缺值 compose 拒绝启动</td><td><span class="mono">.env</span>（<span class="mono">make env</span> 自动生成）</td><td>身份管理服务账号密钥；与 realm 里不一致 → 通道未授权，身份管理端点 503；改了须 <span class="mono">make keycloak-reset</span></td></tr>
+            <tr><td class="mono">KEYCLOAK_ADMIN_URL</td><td>容器内 <span class="mono">http://keycloak:8080</span>；未设置回落 <span class="mono">KEYCLOAK_URL</span></td><td>compose / <span class="mono">apps/api/src/lib/keycloakAdmin.ts:69</span></td><td>身份管理通道地址；公网主机须列入 <span class="mono">EGRESS_ALLOWED_HOSTS</span>，否则通道关闭（503）</td></tr>
+            <tr><td>控制台生成的初始/重置密码</td><td><span class="mono">Kb-</span> + 20 位随机 + <span class="mono">9a</span>（25 位）</td><td><span class="mono">apps/api/src/services/identityService.ts</span> 的 <span class="mono">generatePassword</span></td><td>固定前后缀保证同时含大写、小写、数字、符号，满足将来的口令复杂度策略；只在响应里出现一次，不落库</td></tr>
             <tr><td class="mono">QUERY_CACHE_TTL_MS</td><td>60_000（&lt;=0 关闭）</td><td>env（<span class="mono">secureCache.ts:174-181</span>）</td><td>调长命中率高但更依赖代际失效机制；设 0 可排查“缓存是否引入异常”</td></tr>
             <tr><td class="mono">QUERY_CACHE_MAX_ENTRIES</td><td>1000 条</td><td>env（同上）</td><td>LRU 容量：调大占内存，调小命中率下降</td></tr>
             <tr><td>普通用户列表候选集</td><td>200 条</td><td><span class="mono">apps/api/src/routes/documents.ts:260</span></td><td>普通用户列表先取 200 条再 PDP 过滤；超出部分的文档不出现在列表（详情页仍受 PDP 保护）</td></tr>
@@ -765,7 +879,7 @@
       <h2 data-kicker="API">管理 API：最小但完整</h2>
       <p>
         Step 2 不实现上传，但需要能创建“测试文档资源”来挂 ACL。管理 API 全部要求
-        <span class="mono">kb-admin</span> 角色（<span class="mono">requireAdmin</span>，<span class="mono">auth.ts:82-88</span>），
+        <span class="mono">kb-admin</span> 角色（<span class="mono">requireAdmin</span>，<span class="mono">auth.ts:96-104</span>），
         普通用户不能自行提权。
       </p>
 
@@ -802,10 +916,10 @@ HTTP/1.1 403 Forbidden
       <h2 data-kicker="Verification">验收：权限矩阵到底测了什么</h2>
       <p>
         Step 2 有两套测试：<span class="mono">test-security</span> 测认证与主体边界，
-        <span class="mono">test-acl-matrix</span> 测策略决策矩阵（14 条断言里包括：
+        <span class="mono">test-acl-matrix</span> 测策略决策矩阵（现为 20 条，其中 14 条是 Step 2 的原始断言：
         组继承、bob 403、user 直授权不扩散、deny 覆盖 allow、租户 allow 被组 deny 覆盖、
         erin 跨租户 403、双租户同名文档各自授权、<strong>未知资源对任何用户（含 admin）一律 403 而非 404</strong>、
-        bob 写 ACL 403、审计视图、ACL 变更即刻生效、按组 bump、按 principal bump）。
+        bob 写 ACL 403、审计视图、ACL 变更即刻生效、按组 bump、按 principal bump；另 4 条是 H1 的管理面租户收口负例、2 条是产品化 P0-1 的授权矩阵与身份管理端点收口负例）。
       </p>
 
       <div class="grid grid-2">
@@ -823,7 +937,7 @@ HTTP/1.1 403 Forbidden
           </ul>
         </div>
         <div class="card purple">
-          <div class="card-kicker">test-acl-matrix · 14/14</div>
+          <div class="card-kicker">test-acl-matrix · 20/20</div>
           <h4>策略矩阵</h4>
           <ul>
             <li>跨租户一律拒绝</li>
@@ -847,9 +961,9 @@ $ make test-security
 # 10/10 通过
 
 $ make test-acl-matrix
-# 14/14 通过
+# 20/20 通过（2026-11-24；Step 2 当时为 14/14）
 
-$ make test          # 回归 29/29
+$ make test          # 回归 315/315（2026-11-24；Step 2 当时为 29/29）
 $ make lint          # exit 0
 $ make typecheck     # exit 0</code></pre>
       </div>
@@ -869,11 +983,17 @@ $ make typecheck     # exit 0</code></pre>
           <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
           <tbody>
             <tr><td>Keycloak 镜像拉取超时</td><td>quay.io CDN 在本网络不可达</td><td>经人工代理域名拉取后重 tag；digest 一致（<span class="mono">5b0b5e6bc3b9</span>）</td></tr>
-            <tr><td>改了 realm 文件但不生效</td><td>Keycloak 对已存在 realm 默认 <span class="mono">IGNORE_EXISTING</span></td><td>需 <span class="mono">force-recreate</span> 重放导入，而不是 restart</td></tr>
+            <tr><td>改了 realm 模板但不生效</td><td>数据卷里已有 realm，<span class="mono">--import-realm</span> 只在 realm 不存在时导入（日志 <span class="mono">Import skipped</span>）</td><td><span class="mono">make keycloak-reset</span>（删卷重导，卷内身份变更全部丢失；任一步失败会报错中止）。restart 不会重导</td></tr>
             <tr><td>token 正常但 API 401</td><td>issuer/audience/JWKS 地址不一致</td><td>解 token 看 iss/aud；核对三个环境变量</td></tr>
             <tr><td>健康检查一直不通过</td><td>镜像无 curl</td><td>用 bash <span class="mono">/dev/tcp</span> 请求 OIDC 发现端点</td></tr>
-            <tr><td>组变更后旧缓存仍放行</td><td>没有提升 authz_generation</td><td>调用 <span class="mono">/admin/authz/bump</span>；生产应接目录事件自动提升</td></tr>
-            <tr><td>上传者“看不到自己刚传的文档”</td><td>列表候选集 200 条之外</td><td>上传者 ACL 本身已写入；列表翻页或直接访问详情</td></tr>
+            <tr><td>组变更后旧缓存仍放行</td><td>没有提升 authz_generation</td><td>经控制台改组会自动提升代际并落栅栏；直接在 Keycloak 里改则要调用 <span class="mono">/admin/authz/bump</span>，且旧 token 仍可用到过期（≤900s）</td></tr>
+            <tr><td>注销会话的接口返回 404、refresh 仍然有效</td><td>用成了 <span class="mono">DELETE /users/{id}/logout</span>——该方法不存在，也不注销任何会话</td><td>必须 <span class="mono">POST</span>（<span class="mono">keycloakAdmin.ts:408</span>）</td></tr>
+            <tr><td>按租户过滤组成员，结果全空</td><td>组成员接口用简略表示（<span class="mono">briefRepresentation</span>）时不带属性，逐条复核归属时全被判成「无主」</td><td>请求 <span class="mono">briefRepresentation=false</span>；另外该接口会<strong>静默忽略</strong> <span class="mono">q</span> 参数，过滤只能自己做</td></tr>
+            <tr><td>以为请求体里的多余字段会被 400 拒绝</td><td>Fastify 默认校验配置会<strong>静默剥掉</strong>未声明的字段（全仓库一致），请求照样 201</td><td>字段白名单必须在服务层做：属性由服务层构造，不透传请求体（<span class="mono">identityService.ts:406</span>）</td></tr>
+            <tr><td>管理接口建的用户登录报 <span class="mono">Account is not fully set up</span></td><td>Keycloak 26 要求姓、名、邮箱三者齐全才能走密码登录</td><td>建用户接口把这三项设为必填</td></tr>
+            <tr><td>改了组名，全组成员突然失去访问</td><td>规则里引用的是 <span class="mono">group:组名</span>，只改 Keycloak 不迁规则就留下无人能匹配的孤儿规则</td><td>改名与规则迁移是同一个操作，且先改 PG 再改 Keycloak（<span class="mono">identityService.ts:645</span>）</td></tr>
+            <tr><td>身份变更后那一秒内登录仍被拒</td><td>栅栏按秒取整，变更所在那一秒内签发的 token 一律拒绝（fail closed）</td><td>属预期；Web 端会等到下一秒自动续一次</td></tr>
+            <tr><td>上传者“看不到自己刚传的文档”</td><td>列表候选集 200 条之外（H2 起已改为循环取全量候选，封顶 2000）</td><td>上传者 ACL 本身已写入；列表翻页或直接访问详情</td></tr>
           </tbody>
         </table>
       </div>
@@ -891,18 +1011,19 @@ $ make typecheck     # exit 0</code></pre>
       <ol>
         <li><strong>建策略包</strong>：先写 <span class="mono">decide()</span> 纯函数与六步求值顺序，配完整矩阵单测（此时还没有任何 IO，测试最快）。</li>
         <li><strong>建表</strong>：<span class="mono">tenant</span>（含 status）→ <span class="mono">source_document</span> → <span class="mono">source_acl</span>（CHECK + UNIQUE + 反查索引）→ <span class="mono">principal_authz_state</span>（group_ids 数组 + GIN + 代际 BIGINT 默认 1）。</li>
-        <li><strong>接 IdP</strong>：realm 导入文件定义用户/组/角色/两个客户端与 mapper；API 侧实现 <span class="mono">verifyAccessToken</span>（RS256-only、issuer、audience、clockTolerance）与 JWKS 缓存。</li>
-        <li><strong>写认证插件</strong>：Bearer 提取 → 验签 → <span class="mono">buildPrincipalFromClaims</span>（缺声明即 401）→ <span class="mono">resolvePrincipal</span>（租户 active + 组快照 + 代际）→ 注入 <span class="mono">req.principal</span>。</li>
+        <li><strong>接 IdP</strong>：realm 模板定义用户/组/角色/客户端与 mapper；API 侧实现 <span class="mono">verifyAccessToken</span>（RS256-only、issuer、audience、clockTolerance）与 JWKS 缓存。</li>
+        <li><strong>写认证插件</strong>：Bearer 提取 → 验签 → <span class="mono">buildPrincipalFromClaims</span>（缺声明即 401）→ <span class="mono">resolvePrincipal</span>（租户 active + 身份变更栅栏 + 组快照 + 代际）→ 注入 <span class="mono">req.principal</span>。</li>
         <li><strong>守卫先行</strong>：所有业务路由默认挂 <span class="mono">authenticate</span>；管理路由再挂 <span class="mono">requireAdmin</span>。不要存在“匿名路由”例外。</li>
         <li><strong>暴露验证出口</strong>：<span class="mono">/me</span> 回显身份、<span class="mono">/resources/:id/access</span> 回显单条决策，方便联调与测试断言。</li>
-        <li><strong>自测</strong>：伪造头用例、alg=none 用例、五个用户的矩阵用例、bump 后缓存失效用例，一个都不能少。</li>
+        <li><strong>自测</strong>：伪造头用例、alg=none 用例、六个用户的矩阵用例、bump 后缓存失效用例，一个都不能少。</li>
+        <li><strong>要让身份变更当场生效</strong>：加 <span class="mono">token_not_before</span> 栅栏 + 一条只有 <span class="mono">manage-users</span> 的管理通道（顺序：先改 Keycloak → 取签发方时钟落栅栏 → 注销会话 → 提升代际），见 <a href="#sec-identity">身份变更栅栏</a>一节。</li>
       </ol>
 
       <h3>日常上手：新增一个组或用户</h3>
       <ol>
-        <li>改 <span class="mono">infra/keycloak/realm-kb-local.json</span>：加 group、user、attributes、credentials。</li>
-        <li>如果用了新的 claim，确认 <span class="mono">kb-test</span> 客户端的 protocol mapper 覆盖它。</li>
-        <li><span class="mono">docker compose ... up -d --force-recreate keycloak</span> 重放导入（restart 不会重导）。</li>
+        <li><strong>日常用控制台</strong>（产品化 P0-1）：管理员登录后进「平台 → 身份与权限」（<span class="mono">/admin/identity</span>）建组、建用户、拉人；在「授权矩阵」（<span class="mono">/admin/access</span>）给组授权。改组、禁用当场生效，不需要手工 bump，也不需要重启 Keycloak。</li>
+        <li><strong>只有改固定测试身份时才动模板</strong>：改 <span class="mono">infra/keycloak/realm-kb-local.json.tpl</span>，然后 <span class="mono">make keycloak-reset</span> 重导（会丢失卷内全部身份变更）。</li>
+        <li>如果用了新的 claim，确认 <span class="mono">kb-test</span> 客户端的 protocol mapper 覆盖它，且对应属性已在用户配置里声明为托管属性。</li>
         <li>用新用户取 token，调 <span class="mono">/me</span> 确认租户/组/角色。</li>
         <li>写 ACL 规则，跑 <span class="mono">make test-acl-matrix</span>；至少补一条“该用户可见/不可见”的矩阵用例。</li>
       </ol>
@@ -914,8 +1035,9 @@ $ make typecheck     # exit 0</code></pre>
 
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">6a84683 step(2): IdP、租户、ACL 与 PDP</span>。</p>
-        <p><b>关键文件：</b><span class="mono">infra/keycloak/realm-kb-local.json</span>、<span class="mono">packages/policy/src/{pdp,principal,store}.ts</span>、<span class="mono">apps/api/src/plugins/auth.ts</span>、<span class="mono">apps/api/src/lib/keycloak.ts</span>、<span class="mono">apps/api/src/routes/{admin,me,access}.ts</span>。</p>
-        <p>本页事实来源：真实代码勘误（2026-11）。</p>
+        <p><b>关键文件：</b><span class="mono">infra/keycloak/realm-kb-local.json.tpl</span>、<span class="mono">packages/policy/src/{pdp,principal,store}.ts</span>、<span class="mono">apps/api/src/services/{aclService,identityService}.ts</span>、<span class="mono">apps/api/src/plugins/auth.ts</span>、<span class="mono">apps/api/src/lib/keycloak.ts</span>、<span class="mono">apps/api/src/routes/{admin,me,access}.ts</span>。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。
+        2026-11-24 勘误：认证第⑤步加入身份变更栅栏，新增「<a href="#sec-identity">身份变更栅栏与身份管理通道</a>」一节（ADR-0006）；realm 改为首启导入 + 模板渲染；身份表补 admin-b，客户端补 kb-identity-mgmt；ACL 写入收成一条路径（规则与事件同事务）；代际触发点、acl-matrix 计数与 <span class="mono">store.ts</span> / <span class="mono">auth.ts</span> / <span class="mono">governance.ts</span> 的行号锚点按当前代码校正。</p>
       </div>
     </div>
   </main>

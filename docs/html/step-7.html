@@ -116,7 +116,7 @@
           <span class="arrow">→</span>
           <span class="node accent" data-note="BFF 服务端用公共客户端 kb-test 走 password grant（用户名+密码直接换令牌，测试用流程），向 Keycloak token 端点换取 access/refresh token。"><b>② password grant</b><span>client_id=kb-test</span></span>
           <span class="arrow">→</span>
-          <span class="node teal" data-note="拿到的令牌先调 GET /me 完整走一遍认证链路：租户不可用直接拒绝登录，防止给死租户发会话。"><b>③ fetchMe 校验</b><span>失败即拒绝</span></span>
+          <span class="node teal" data-note="拿到的令牌先调 GET /me 完整走一遍认证链路：租户不可用直接拒绝登录，防止给死租户发会话；令牌不被接受时等到下一秒换一张再试一次（身份变更栅栏按秒取整）。"><b>③ verifyFreshToken 校验</b><span>失败即拒绝</span></span>
           <span class="arrow">→</span>
           <span class="node purple" data-note="写 kbweb_session Cookie：值是 base64url(载荷).HMAC-SHA256 签名，httpOnly、sameSite=lax、最长 8 小时。"><b>④ 写会话 Cookie</b><span>签名不加密</span></span>
           <span class="arrow">→</span>
@@ -133,11 +133,11 @@
         </div>
         <div class="timeline-item">
           <b>② password grant 换令牌</b>
-          <span><strong>做什么：</strong>服务端 <span class="mono">passwordGrant(username, password)</span> 向 <span class="mono">KEYCLOAK_TOKEN_URL</span>（默认 <span class="mono">http://localhost:8081/realms/kb-local/protocol/openid-connect/token</span>）POST 表单 <span class="mono">grant_type=password &amp; client_id=kb-test</span>，15 秒超时。<strong>数据：</strong>得到 access_token / refresh_token（用来换取新 access token 的续期凭证）/ expires_in（900 秒）。<strong>代码：</strong><span class="mono">apps/web/src/lib/keycloak.ts:27-37</span>。<strong>失败：</strong>端点非 200 或缺 access_token → 统一 401「登录失败：用户名或密码错误」——同样不区分细节，防探测。</span>
+          <span><strong>做什么：</strong>服务端 <span class="mono">passwordGrant(username, password)</span> 向 <span class="mono">KEYCLOAK_TOKEN_URL</span>（默认 <span class="mono">http://localhost:8081/realms/kb-local/protocol/openid-connect/token</span>）POST 表单 <span class="mono">grant_type=password &amp; client_id=kb-test</span>，15 秒超时。<strong>数据：</strong>得到 access_token / refresh_token（用来换取新 access token 的续期凭证）/ expires_in（900 秒）。<strong>代码：</strong><span class="mono">apps/web/src/lib/keycloak.ts:36-44</span>。<strong>失败：</strong>端点非 200 或缺 access_token → 统一 401「登录失败：用户名或密码错误」——同样不区分细节，防探测。</span>
         </div>
         <div class="timeline-item warn">
-          <b>③ fetchMe 校验：会话发出去之前先验货</b>
-          <span><strong>做什么：</strong>拿新 token 调 <span class="mono">GET /me</span>（<span class="mono">apps/web/src/lib/auth.ts</span> 的 <span class="mono">fetchMe</span>），让 API 完整走一遍 Step 2 的认证链路（验签 → 声明 → 租户 active）。<strong>数据：</strong>拿到 PrincipalContext 的回显（租户/组/角色/代际）。<strong>失败：</strong>401 返回 null → 403「所属租户不可用，请联系管理员」；不给"令牌有效但租户已死"的用户发会话。</span>
+          <b>③ verifyFreshToken 校验：会话发出去之前先验货</b>
+          <span><strong>做什么：</strong>拿新 token 调 <span class="mono">GET /me</span>（<span class="mono">apps/web/src/lib/auth.ts:193</span> 的 <span class="mono">verifyFreshToken</span>），让 API 完整走一遍 Step 2 的认证链路（验签 → 声明 → 租户 active → 身份变更栅栏）。<strong>数据：</strong>拿到 PrincipalContext 的回显（租户/组/角色/代际）。<strong>失败：</strong>token 不被接受 → 先等到下一秒、用 refresh token 换一张再试一次（刚被改组或重置密码的人登录，会正好落在栅栏按秒取整的那一秒里）；仍不被接受 → 403「所属租户不可用，请联系管理员」；不给"令牌有效但租户已死"的用户发会话。</span>
         </div>
         <div class="timeline-item ok">
           <b>④ 写 kbweb_session Cookie</b>
@@ -181,6 +181,37 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
           因为要跑无浏览器的 E2E。生产应使用标准 OIDC 授权码 + PKCE（授权码流程的防截获扩展：一次性验证码绑定回调），
           由 BFF 完成回调，并注入强随机 <span class="mono">WEB_SESSION_SECRET</span>、启用 HTTPS/Secure Cookie。
           台账把这一点列为限制项。
+        </p>
+      </div>
+
+      <h2 data-kicker="Session" id="sec-session">页面请求的会话校验与续期（产品化 P0-1）</h2>
+      <p>
+        <strong>为什么加这一节：</strong>登录态此前只按 Cookie 里记的到期时间判断。access token 在到期之前失效时
+        （身份变更栅栏，见 Step 2；或 Keycloak 重导 realm），用户刷新页面会停在「会话已过期」而侧边栏仍是旧的登录身份。
+        现在登录态是否有效，<strong>以 API 是否仍接受当前 token 为准</strong>。
+      </p>
+      <p>
+        一条硬约束决定了结构：<strong>Next 15 只允许在 Route Handler / Server Action 里写 Cookie</strong>，
+        服务端组件渲染期间写会直接抛错（<span class="mono">Cookies can only be modified in a Server Action or Route Handler</span>，
+        页面表现为「Application error」）。所以页面渲染只做判定，续期和清登录态都交给一个 Route Handler。
+      </p>
+      <div class="timeline">
+        <div class="timeline-item"><b>① 页面渲染：只读地确认登录态</b><span><strong>触发：</strong>任何受保护页面的请求。<strong>做什么：</strong><span class="mono">requireSession</span> → <span class="mono">peekSession</span>：读 Cookie，用 access token 调 <span class="mono">GET /me</span>。<strong>数据：</strong>不改任何 Cookie；同一次渲染内布局与页面共用一次结果。<strong>代码：</strong><span class="mono">apps/web/src/lib/auth.ts:233</span>、<span class="mono">:251</span>。<strong>失败：</strong>没有会话 → redirect <span class="mono">/login</span>；token 不被接受 → 进入第②步。</span></div>
+        <div class="timeline-item"><b>② 重定向到续期入口</b><span><strong>做什么：</strong><span class="mono">redirect /api/auth/renew?next=&lt;当前路径&gt;</span>。当前路径由 middleware 放进请求头 <span class="mono">x-pathname</span>（服务端组件拿不到 URL）；middleware 只做这一件事，不做任何鉴权。<strong>代码：</strong><span class="mono">apps/web/src/middleware.ts:11</span>。<strong>安全：</strong><span class="mono">next</span> 只接受站内路径，<span class="mono">//evil.example.com</span> 这类会被挡回 <span class="mono">/</span>。</span></div>
+        <div class="timeline-item ok"><b>③ 续期路由：能续就续</b><span><strong>做什么：</strong><span class="mono">renewSession</span> 用 refresh token 换新 token，写回 Cookie，并带上最新的 <span class="mono">/me</span>。<strong>数据：</strong>Cookie 被重写。<strong>代码：</strong><span class="mono">app/api/auth/renew/route.ts:15</span>、<span class="mono">lib/auth.ts:108</span>。<strong>注意：</strong>跳转用<strong>相对地址</strong>——请求里的 origin 是容器内部地址（端口/主机名与浏览器不同），拼成绝对 URL 浏览器会打不开。</span></div>
+        <div class="timeline-item"><b>④ 续不上：清登录态</b><span><strong>做什么：</strong>token 端点明确拒绝（会话已注销，如被移出组、被禁用）或租户不可用 → 清 Cookie → 回 <span class="mono">/login</span>。<strong>对比：</strong>token 端点<strong>连不上</strong>（网络、超时、5xx）不算拒绝——保留登录态，停在一页「登录服务暂时不可用」并给重试链接，不因为抖动把人踢出去。</span></div>
+        <div class="timeline-item ok"><b>⑤ 回到原页面</b><span><strong>做什么：</strong>303 回到 <span class="mono">next</span>（含查询参数），页面重新渲染，这一次 token 被接受。<strong>实测：</strong>把 Cookie 里的 access token 弄坏后访问 <span class="mono">/documents?q=travel</span>：307 → 续期 → 303 回 <span class="mono">/documents?q=travel</span> → 200。</span></div>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">设计决策：/me 探测只缓存「被拒」的结论</div>
+        <p>
+          每次页面渲染都要调一次 <span class="mono">/me</span>，而一次导航不止一次渲染：Next 对页面上每个被预取的链接，
+          会先回外壳、再在后台把布局渲染一遍，且不带任何可辨识的预取信号（Next 在服务端组件读 <span class="mono">headers()</span>
+          之前会剥掉自己的内部请求头）。链接密集的页面一次预取十几个路由，不处理的话每次导航凭空多出十几次 <span class="mono">/me</span>。
+          现在同一 token 的并发探测合并成一次，并且<strong>只缓存被拒的结论</strong>（30 秒）：token 不可变，被拒后不会复原；
+          「有效」的结论随时可能因为一次撤权作废，复用它会让被撤权的人晚几秒才被送去续期。
+          实测：登录 + 工作台（含全部链接预取）共 3 次 <span class="mono">/me</span>；连续 4 次页面导航共 4 次，即每次导航 1 次。
         </p>
       </div>
 
@@ -234,7 +265,7 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         </div>
         <div class="timeline-item ok">
           <b>会话生命周期闭环</b>
-          <span><span class="mono">requireSession</span>（未登录 redirect /login）、<span class="mono">ensureSession</span>（临期先刷新）、<span class="mono">destroySession</span>（登出时先向 Keycloak 吊销 refresh token、失败不阻断，再清 Cookie）。<strong>代码：</strong><span class="mono">apps/web/src/lib/auth.ts</span>；登出路由 <span class="mono">app/api/auth/logout/route.ts</span>（POST 后前端 push /login）。</span>
+          <span><strong>页面</strong>用 <span class="mono">requireSession</span>（未登录 redirect /login；凭证已失效 redirect 到续期入口），它内部只读、不写 Cookie；<strong>Route Handler</strong> 用 <span class="mono">renewSession</span> / <span class="mono">ensureSession</span>（确认登录态，必要时续期或清登录态）；<span class="mono">destroySession</span>（登出时先向 Keycloak 吊销 refresh token、失败不阻断，再清 Cookie）。<strong>代码：</strong><span class="mono">apps/web/src/lib/auth.ts</span>；登出路由 <span class="mono">app/api/auth/logout/route.ts</span>（POST 后前端 push /login）。</span>
         </div>
       </div>
 
@@ -433,6 +464,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
             <tr><td class="mono">WEB_SESSION_SECRET</td><td class="mono">kb-local-dev-web-session-secret</td><td>env（同上）</td><td>Cookie 签名密钥；<strong>生产必须换强随机值</strong>，否则会话可被离线伪造；轮换密钥会使全部既有会话失效（等价强制全站重新登录）</td></tr>
             <tr><td>Cookie 最长时长</td><td>8 小时（<span class="mono">8 * 60 * 60</span>）</td><td><span class="mono">session.ts</span> 的 <span class="mono">MAX_AGE_SECONDS</span></td><td>调长减少重复登录但拉长登出前的暴露窗口；调短更安全更烦人</td></tr>
             <tr><td>刷新提前量</td><td>30 秒（<span class="mono">expires_at = now + expires_in - 30</span>）</td><td><span class="mono">login/route.ts</span> 与 <span class="mono">lib/auth.ts</span></td><td>太小可能拿着刚过期的 token 打 API（多一次 401 往返）；太大则每次会话提前结束 30 秒的可用期</td></tr>
+            <tr><td>登录态判定</td><td>以 <span class="mono">GET /me</span> 是否接受当前 token 为准（不看 Cookie 里的到期时间）</td><td><span class="mono">apps/web/src/lib/auth.ts:233</span></td><td>token 在到期前失效（身份变更栅栏、realm 重导）时，才能把人正确送去续期或登录页</td></tr>
+            <tr><td>/me 探测的拒绝结论缓存</td><td>30 秒；并发探测合并；「有效」结论不缓存</td><td><span class="mono">apps/web/src/lib/auth.ts</span> 的 <span class="mono">REJECTED_TTL_MS</span></td><td>调长减少重复探测；若把「有效」结论也缓存，撤权后界面最多晚这么久才引导登录（API 侧的拒绝不受影响）</td></tr>
+            <tr><td>续期后回到哪一页</td><td>请求头 <span class="mono">x-pathname</span>（middleware 写入），仅站内路径</td><td><span class="mono">apps/web/src/middleware.ts</span>、<span class="mono">app/api/auth/renew/route.ts</span></td><td>缺省回 <span class="mono">/</span>；以 <span class="mono">//</span> 开头的外部地址被挡回 <span class="mono">/</span>，防开放重定向</td></tr>
             <tr><td>服务端取数超时</td><td>30 秒</td><td><span class="mono">apps/web/src/lib/api.ts</span>（<span class="mono">AbortSignal.timeout(30_000)</span>）</td><td>调大容忍慢 API 但页面等待久；调小快速失败体验好但易误伤慢查询</td></tr>
             <tr><td>代理超时</td><td>180 秒</td><td><span class="mono">app/api/proxy/[...path]/route.ts</span></td><td>必须覆盖最慢链路（上传+问答）；调小会让长请求在代理层被掐断</td></tr>
             <tr><td>token 端点超时</td><td>15 秒（吊销 8 秒）</td><td><span class="mono">apps/web/src/lib/keycloak.ts</span></td><td>登录/刷新的等待上限；Keycloak 慢时调大，但登录按钮转圈时间变长</td></tr>
@@ -447,7 +481,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="note">env.ts — API 地址 / token 端点 / 客户端 id / 会话密钥的环境解析</div>
         <div class="note">session.ts — kbweb_session 编解码（HMAC 签名、timingSafeEqual）、写/清 Cookie</div>
         <div class="note">keycloak.ts — passwordGrant / refreshGrant / revokeRefreshToken 的 token 端点封装</div>
-        <div class="note">auth.ts — fetchMe / tryRefresh / ensureSession / requireSession / destroySession</div>
+        <div class="note">auth.ts — probeToken / renewSession / ensureSession / tryRefresh / verifyFreshToken / peekSession / requireSession / destroySession（页面只读，写 Cookie 只在 Route Handler）</div>
+        <div class="note">app/api/auth/renew/route.ts — 续期入口：续期或清登录态后回到原页面（相对地址跳转）</div>
+        <div class="note">middleware.ts — 把当前路径放进请求头 x-pathname；不做鉴权</div>
         <div class="note">api.ts — apiJson：服务端组件直调 API 的客户端（30s 超时、ApiError）</div>
         <div class="note">client.ts — 浏览器 apiCall：统一走 /api/proxy、401 一律跳 /login</div>
         <div class="dir">apps/web/src/app/api/ — route handlers（会话只允许在这里写 Cookie）</div>
@@ -546,7 +582,7 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="timeline-item"><b>bob 对照</b><span>列表/详情 404；问答零泄露；管理页 403。</span></div>
         <div class="timeline-item"><b>admin 反馈队列</b><span>看到有效反馈与脱敏摘要；不包含证据原文数值。</span></div>
         <div class="timeline-item bad"><b>admin 删除</b><span>删除文档后反馈级联失效、不回显摘要；alice 立即不可见。</span></div>
-        <div class="timeline-item ok"><b>结果</b><span>11/11，两轮稳定复现。</span></div>
+        <div class="timeline-item ok"><b>结果</b><span>14/14（2026-11-24：原 11 条 + 身份与权限流程 3 条）。</span></div>
       </div>
 
       <h3>E2E 里的三个“反作弊”设计</h3>
@@ -565,9 +601,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         </p>
       </div>
 
-      <h2 data-kicker="Verification">验收：11 + 5 + 5</h2>
+      <h2 data-kicker="Verification">验收：14 + 5 + 5</h2>
       <div class="grid grid-3">
-        <div class="card accent"><div class="card-kicker">test-e2e</div><h4>11/11</h4><p>登录、上传、状态机、问答、证据、反馈、bob 零泄漏、管理页 403、删除级联。</p></div>
+        <div class="card accent"><div class="card-kicker">test-e2e</div><h4>14/14</h4><p>登录、上传、状态机、问答、证据、反馈、bob 零泄漏、管理页 403、删除级联；身份与权限：管理入口仅管理员可见、建组建用户拉人、授权前后可见面变化、移出组后回登录页（产品化 P0-1 新增 3 条）。</p></div>
         <div class="card teal"><div class="card-kicker">test-feedback</div><h4>5/5</h4><p>提交 201；幂等重放；伪造 answer_hash 409；他人 query_id 404；挂靠证据 400；摘要脱敏；撤权/删除级联。</p></div>
         <div class="card purple"><div class="card-kicker">test-documents-preview</div><h4>5/5</h4><p>文件名保留、q 搜索、解析预览、业务域过滤、删除后普通用户列表隐藏。</p></div>
       </div>
@@ -576,13 +612,13 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 7 验收（台账记录）</span></div>
         <pre><code>$ make up          <span class="c"># 八个服务 healthy，含 web:3300/healthz</span>
 $ make migrate     <span class="c"># 应用 014</span>
-$ make test-e2e    <span class="c"># 11/11，两轮稳定</span>
+$ make test-e2e    <span class="c"># 14/14（2026-11-24；Step 7 当时为 11/11，两轮稳定）</span>
 $ make test-feedback # 5/5
 $ make test-documents-preview # 5/5
 
 <span class="c"># 回归</span>
 policy 19 + retrieval 46 + api 75 全过
-test-security 10 / test-acl-matrix 14 / test-upload 22
+test-security 10 / test-acl-matrix 14 / test-upload 22     <span class="c"># Step 7 当时的计数；2026-11-24 起 test-acl-matrix 为 20</span>
 test-parse 56 / test-quality 18 / test-index 9 / test-visibility 6
 test-retrieval 11 / test-citation 6 / test-query-security 7
 reconcile checks_passed=5 failures=[]
@@ -602,6 +638,10 @@ lint / typecheck exit 0</code></pre>
             <tr><td>反馈级联断言被旧数据污染</td><td>开发库残留 doc:upload-*</td><td>beforeAll admin 清理</td></tr>
             <tr><td>删除后普通用户仍看到文档</td><td>列表未过滤 blocked</td><td>普通用户列表隐藏 blocked；admin 治理视图保留</td></tr>
             <tr><td>生产安全</td><td>password grant、开发默认会话密钥</td><td>生产换 OIDC 授权码 + 强密钥 + HTTPS</td></tr>
+            <tr><td>登录后整站「Application error」</td><td>在服务端组件渲染期间写了 Cookie（Next 15 只允许在 Route Handler / Server Action 里写）。曾把「/me 的权限上下文是否变化」拿整段 JSON 比对，而 <span class="mono">/me</span> 每次都带新的 <span class="mono">request_id</span>，于是每次渲染都判定「变了」去写 Cookie</td><td>页面只读，续期/清登录态放到 Route Handler（<span class="mono">/api/auth/renew</span>）；比较时剔除 <span class="mono">request_id</span></td></tr>
+            <tr><td>每次导航多出十几次 /me</td><td>Next 对每个被预取的链接会在后台再渲染一遍布局，且不带可辨识的预取信号（内部请求头在 <span class="mono">headers()</span> 里已被剥掉，经 middleware 转存也不行——后台那次渲染不带它）</td><td>同一 token 的并发探测合并；只缓存被拒的结论</td></tr>
+            <tr><td>续期后浏览器打不开页面</td><td>重定向用了绝对地址，而请求里的 origin 是容器内部的 <span class="mono">0.0.0.0:3000</span></td><td>跳转用相对地址</td></tr>
+            <tr><td>测出来「修复后调用反而更多」</td><td>用 <span class="mono">docker compose logs --since &lt;UTC 时间戳&gt;</span> 截时间窗，实际返回的是整段日志</td><td>在脚本里记录精确时间窗，按日志里的时间戳过滤</td></tr>
           </tbody>
         </table>
       </div>
@@ -621,6 +661,7 @@ lint / typecheck exit 0</code></pre>
       <ol>
         <li>在 <span class="mono">apps/web/src/app/(main)/</span> 下建路由；默认 Server Component，需要交互才标 <span class="mono">"use client"</span>。</li>
         <li>服务端取数用 <span class="mono">apiJson()</span> + <span class="mono">requireSession()</span>；客户端请求走 <span class="mono">/api/proxy/*</span>。</li>
+        <li><strong>会话别在页面渲染里写 Cookie</strong>：Next 15 只允许在 Route Handler / Server Action 里写。页面只读地确认登录态（<span class="mono">requireSession</span>），凭证失效就重定向到续期路由，见 <a href="#sec-session">页面请求的会话校验与续期</a>。</li>
         <li>不要在浏览器存 token；不要在前端判断权限后跳过 API 校验。</li>
         <li>所有渲染用户/模型内容用 <span class="mono">SafeMarkdown</span>，不要用 <span class="mono">dangerouslySetInnerHTML</span>。</li>
         <li>补一条 Playwright 用例：登录 → 操作 → 断言真实状态；不要用常驻文本冒充状态。</li>
@@ -634,7 +675,8 @@ lint / typecheck exit 0</code></pre>
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">7199399 step(7): 完整可用 Web UI 与管理页、反馈 API 与 Playwright E2E</span>；复核修复 <span class="mono">c1271e1</span>。</p>
         <p><b>关键文件：</b><span class="mono">apps/web/src/lib/{session,auth,keycloak,api,client,env}.ts</span>、<span class="mono">apps/web/src/app/api/{auth,proxy}</span>、<span class="mono">apps/web/src/app/(main)/*</span>、<span class="mono">apps/api/src/services/feedbackService.ts</span>、<span class="mono">tests/e2e/main-flow.spec.ts</span>。</p>
-        <p>本页事实来源：真实代码勘误（2026-11）。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。
+        2026-11-24 勘误：登录态改以 API 是否仍接受 token 为准，续期与清登录态移到 Route Handler（<span class="mono">/api/auth/renew</span>），页面渲染只读——见 <a href="#sec-session">页面请求的会话校验与续期</a>；新增 middleware 传当前路径；e2e 计数 11 → 14。</p>
       </div>
     </div>
   </main>
