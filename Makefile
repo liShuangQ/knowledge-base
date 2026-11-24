@@ -35,10 +35,11 @@ ps: ## 查看容器状态
 logs: ## 跟随查看全部日志
 	$(COMPOSE) logs -f --tail=100
 
+# 分三行、不吞错误：卷仍被占用时 docker volume rm 会失败，make 随即中止——
+# 否则命令「成功」结束但 realm 仍是旧数据，使用者会误以为已重置
 keycloak-reset: ## 删除 Keycloak 数据卷并按模板重导 realm（会丢失卷内全部身份变更：控制台建的用户/组）
-	$(COMPOSE) stop keycloak >/dev/null 2>&1 || true; \
-	$(COMPOSE) rm -f keycloak >/dev/null 2>&1 || true; \
-	docker volume rm kb_keycloak_data >/dev/null 2>&1 || true; \
+	$(COMPOSE) rm -sf keycloak
+	docker volume rm kb_keycloak_data
 	$(COMPOSE) up -d keycloak
 
 health: ## 等待并检查 PG/OpenSearch(smartcn)/RustFS/Keycloak/ClamAV/API 健康
