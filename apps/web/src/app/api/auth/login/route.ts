@@ -1,5 +1,5 @@
 /** 登录：用户名/密码 → Keycloak password grant（kb-test 公共客户端）→ 签发会话 Cookie */
-import { fetchMe } from "@/lib/auth";
+import { verifyFreshToken } from "@/lib/auth";
 import { passwordGrant } from "@/lib/keycloak";
 import { writeSession } from "@/lib/session";
 
@@ -19,8 +19,12 @@ export async function POST(req: Request): Promise<Response> {
   }
   try {
     const tokens = await passwordGrant(username, password);
-    const me = await fetchMe(tokens.access_token);
-    if (!me) {
+    // 取 /me 确认 API 接受这个 token（刚被改组的人登录会落在栅栏的那一秒里，这里会跨过去）
+    const verified = await verifyFreshToken(
+      tokens.access_token,
+      tokens.refresh_token ?? null,
+    );
+    if (!verified) {
       return Response.json(
         {
           error: {
@@ -32,13 +36,13 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
     await writeSession({
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token ?? null,
+      access_token: verified.access_token,
+      refresh_token: verified.refresh_token,
       expires_at: Math.floor(Date.now() / 1000) + tokens.expires_in - 30,
       username,
-      me,
+      me: verified.me,
     });
-    return Response.json({ ok: true, me });
+    return Response.json({ ok: true, me: verified.me });
   } catch {
     return Response.json(
       {

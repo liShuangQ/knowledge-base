@@ -1,11 +1,13 @@
 import { redirect } from "next/navigation";
-import { ensureSession } from "@/lib/auth";
+import { peekSession } from "@/lib/auth";
 import { LoginForm } from "./LoginForm";
 
 export default async function LoginPage() {
-  const session = await ensureSession();
+  // 只读地看一眼：server component 不能写 Cookie，登录态失效时不去续期，
+  // 直接显示登录表单（登录成功会覆盖旧的登录态）
+  const check = await peekSession();
   // 已登录访问登录页 → 工作台（信息架构方向A 的统一落地页）
-  if (session) redirect("/");
+  if (check?.valid) redirect("/");
   return (
     <div className="login-wrap">
       <div className="login-card">

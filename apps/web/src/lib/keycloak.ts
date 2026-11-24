@@ -7,6 +7,15 @@ export interface TokenSet {
   expires_in: number;
 }
 
+/** token 端点明确返回了错误状态（如会话已注销时的 400 invalid_grant）。
+ *  与网络不可达/超时抛出的普通 Error 区分开：只有前者意味着「登录态确实没了」 */
+export class TokenEndpointError extends Error {
+  constructor(public readonly status: number) {
+    super(`Keycloak token 端点返回 HTTP ${status}`);
+    this.name = "TokenEndpointError";
+  }
+}
+
 async function tokenRequest(form: Record<string, string>): Promise<TokenSet> {
   const res = await fetch(KEYCLOAK_TOKEN_URL, {
     method: "POST",
@@ -15,7 +24,7 @@ async function tokenRequest(form: Record<string, string>): Promise<TokenSet> {
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
-    throw new Error(`Keycloak token 端点返回 HTTP ${res.status}`);
+    throw new TokenEndpointError(res.status);
   }
   const json = (await res.json()) as TokenSet;
   if (typeof json.access_token !== "string" || !json.access_token) {
