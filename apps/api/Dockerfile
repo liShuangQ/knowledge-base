@@ -12,13 +12,17 @@ COPY packages/contracts/package.json packages/contracts/
 COPY packages/policy/package.json packages/policy/
 COPY packages/retrieval/package.json packages/retrieval/
 COPY packages/agent-harness/package.json packages/agent-harness/
+# telemetry 是 @kb/api 的 workspace 依赖（telemetry.ts/agentService/queryService 等 import）：
+# 必须一并复制并构建，否则 tsc 解析不到其 dist 类型（此前靠旧层缓存侥幸通过）
+COPY packages/telemetry/package.json packages/telemetry/
 RUN pnpm install --frozen-lockfile --filter @kb/api...
 
 COPY packages/contracts packages/contracts
 COPY packages/policy packages/policy
 COPY packages/retrieval packages/retrieval
 COPY packages/agent-harness packages/agent-harness
-RUN pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && pnpm --filter @kb/agent-harness run build
+COPY packages/telemetry packages/telemetry
+RUN pnpm --filter @kb/telemetry run build && pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && pnpm --filter @kb/agent-harness run build
 COPY apps/api apps/api
 RUN pnpm --filter @kb/api exec tsc -p tsconfig.json
 RUN pnpm --filter @kb/api --prod deploy /out
