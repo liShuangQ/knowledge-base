@@ -154,6 +154,46 @@ export interface AclEntry {
   security_domain: string | null;
 }
 
+/** 产品化 P0-1（ADR-0006）：身份与组管理。对象一律属于调用方租户 */
+export interface IdentityUser {
+  id: string;
+  /** ACL 规则里引用该用户的主体标识（principal_type=user） */
+  principal_id: string;
+  username: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  enabled: boolean;
+  /** 所属的本租户组 */
+  group_ids: string[];
+  group_names: string[];
+  created_at: string | null;
+}
+
+export interface IdentityGroup {
+  id: string;
+  /** ACL 规则里引用该组的主体标识（principal_type=group）：group:<组名> */
+  principal_id: string;
+  name: string;
+  /** 组内成员总数（含其他租户的历史成员） */
+  member_count: number;
+}
+
+/** 一次身份变更的生效情况：旧登录凭证失效、会话注销、查询缓存失效 */
+export interface IdentityEffect {
+  token_not_before: number;
+  principals: number;
+  sessions_revoked: number;
+  generation_bumped: number;
+}
+
+/** 授权矩阵批量读取的一项（POST /admin/acl/lookup） */
+export interface AclLookupItem {
+  doc_id: string;
+  exists: boolean;
+  acl: AclEntry[];
+}
+
 export interface QualityReviewItem {
   id: number;
   doc_id: string;

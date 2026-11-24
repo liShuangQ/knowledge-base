@@ -13,9 +13,21 @@ export type E2eUser = keyof typeof PASSWORDS;
 
 /** 通过登录页完成真实 Keycloak 登录（BFF password grant → 会话 Cookie） */
 export async function login(page: Page, user: E2eUser): Promise<void> {
+  await loginAs(page, user, PASSWORDS[user]);
+}
+
+/**
+ * 同上，但接受任意账号密码——控制台新建的用户没有固定密码（产品化 P0-1 的身份流程用）。
+ * 仍只经登录页：被测的是真实的登录链路，不绕过它。
+ */
+export async function loginAs(
+  page: Page,
+  username: string,
+  password: string,
+): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("用户名").fill(user);
-  await page.getByLabel("密码").fill(PASSWORDS[user]);
+  await page.getByLabel("用户名").fill(username);
+  await page.getByLabel("密码").fill(password);
   await page.getByRole("button", { name: "登录" }).click();
   // 信息架构方向A：登录落地 = 工作台（/）
   await expect(page).toHaveURL(/\/$/);

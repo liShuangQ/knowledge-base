@@ -1387,6 +1387,241 @@ textarea:focus {
   margin: 24px 0 16px;
 }
 
+/* ---- 身份与权限 / 授权矩阵（产品化 P0-1） ---- */
+.idm-toolbar {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.idm-search {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.idm-search input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 输入框不挤占按钮：按钮保持单行 */
+.idm-search .btn,
+.idm-toolbar > .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.idm-user-form > .field:first-child {
+  flex-grow: 2;
+}
+
+/* 行内展开的子面板（新建/编辑/成员管理/改名） */
+.idm-subcard {
+  background: var(--muted-bg);
+  border-radius: var(--radius-buttons);
+  padding: 16px 20px;
+  margin: 8px 0 12px;
+}
+
+.idm-subcard .card-title {
+  margin-bottom: 12px;
+}
+
+.idm-row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.idm-reveal-hint {
+  font-size: var(--text-label);
+  margin: 6px 0;
+}
+
+.idm-picker-wrap {
+  position: relative;
+}
+
+/* 搜索结果下拉（纯展示，键盘可达性靠原生按钮） */
+.idm-picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  border-radius: var(--radius-buttons);
+  box-shadow: var(--shadow-card-hover);
+  padding: 6px;
+}
+
+.idm-picker button {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: none;
+  border-radius: var(--radius-buttons);
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-body);
+}
+
+.idm-picker button:hover:not(:disabled) {
+  background: rgba(99, 91, 255, 0.08);
+}
+
+.idm-picker button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.idm-batch {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  background: var(--info-bg);
+  border-radius: var(--radius-buttons);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+
+.idm-batch select {
+  width: auto;
+  min-width: 140px;
+  padding: 6px 10px;
+}
+
+/* 授权矩阵：文档列可换行，主体列不换行，格子里的选择器按规则着色 */
+.matrix .matrix-doc {
+  min-width: 200px;
+  white-space: normal;
+}
+
+.matrix th.matrix-col {
+  white-space: nowrap;
+}
+
+.matrix td.matrix-cell {
+  padding: 6px;
+  vertical-align: middle;
+}
+
+.matrix-select {
+  width: 96px;
+  padding: 5px 8px;
+  font-size: var(--text-label);
+  cursor: pointer;
+}
+
+.matrix-select.allow {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.matrix-select.deny {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.mx-remove-col {
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
+}
+
+.mx-remove-col:hover {
+  color: var(--danger);
+}
+
+/* 窄屏：表格整体横向滚动，而不是把列挤到一个字宽。
+   姓名等按词换行，只有标识符/邮箱这类无空格的长串才允许任意处断开 */
+.idm-table td {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.idm-table td.mono,
+.idm-table td .mono {
+  word-break: break-all;
+}
+
+.idm-table-users {
+  min-width: 780px;
+}
+
+.idm-table-members {
+  min-width: 560px;
+}
+
+.idm-table-groups {
+  min-width: 520px;
+}
+
+/* 面板里的并排字段：窄屏下换行，而不是挤成细条 */
+.idm-subcard .form-row .field {
+  flex: 1 1 220px;
+}
+
+.idm-table .nowrap {
+  white-space: nowrap;
+}
+
+.idm-table .idm-row-actions {
+  flex-wrap: nowrap;
+}
+
+.idm-row-actions .btn {
+  white-space: nowrap;
+}
+
+.idm-user-form .field {
+  flex: 1 1 200px;
+}
+
+.idm-user-form .field:first-child {
+  flex: 2 1 240px;
+}
+
+/* 勾选框列不占宽度（文档列的最小宽度不适用于它） */
+.matrix .matrix-check {
+  width: 36px;
+  min-width: 0;
+}
+
+/* 侧边栏项不在标签中间折行 */
+.sb-nav .sb-item {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .idm-batch {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .idm-batch select {
+    width: 100%;
+  }
+}
+
 /* ---- 响应式：移动端页边距 16 已由 .app-main（≤960）接管；此处保留 hero-band/kv 的窄屏规则 ---- */
 @media (max-width: 640px) {
   .hero-band {

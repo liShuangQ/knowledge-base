@@ -63,6 +63,20 @@ function ItemIcon({ kind }: { kind: ItemKind }) {
       </>
     ),
     plus: <path d="M12 5v14M5 12h14" />,
+    users: (
+      <>
+        <circle cx="9" cy="8" r="3.2" />
+        <path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5" />
+        <path d="M15.5 5.4a3.2 3.2 0 0 1 0 4.9" />
+        <path d="M17.6 14.3c1.6.7 2.6 2.3 2.9 4.4" />
+      </>
+    ),
+    lock: (
+      <>
+        <rect x="5" y="11" width="14" height="9" rx="2" />
+        <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
+      </>
+    ),
   };
   return (
     <svg
@@ -91,6 +105,8 @@ type ItemKind =
   | "wiki"
   | "ops"
   | "chart"
+  | "users"
+  | "lock"
   | "plus";
 
 const USER_ITEMS: { href: string; label: string; icon: ItemKind }[] = [
@@ -163,6 +179,16 @@ export function Sidebar({ me }: { me: MeInfo | null }) {
             {GOV_ITEMS.map(navItem)}
             {navItem({ href: "/admin/wiki", label: "Wiki 治理", icon: "wiki" })}
             <div className="sb-group-head">平台</div>
+            {navItem({
+              href: "/admin/identity",
+              label: "身份与权限",
+              icon: "users",
+            })}
+            {navItem({
+              href: "/admin/access",
+              label: "授权矩阵",
+              icon: "lock",
+            })}
             {navItem({ href: "/admin/ops", label: "运维", icon: "ops" })}
             {navItem({ href: "/admin/eval", label: "评测中心", icon: "chart" })}
           </>
