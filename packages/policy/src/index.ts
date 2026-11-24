@@ -13,6 +13,8 @@ export {
 } from "./pdp.js";
 export {
   buildPrincipalFromClaims,
+  IdentityFenceError,
+  isTokenBeforeFence,
   normalizeGroupPath,
   PrincipalBuildError,
   type PrincipalContext,

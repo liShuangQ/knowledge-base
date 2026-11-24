@@ -12,6 +12,7 @@ import {
   type ResourceFacts,
 } from "./pdp.js";
 import type { PrincipalContext } from "./principal.js";
+import { IdentityFenceError, isTokenBeforeFence } from "./principal.js";
 
 export interface AclEntryInput {
   principal_type: AclPrincipalType;
@@ -84,47 +85,64 @@ export class PgPolicyStore {
     );
   }
 
-  /** 整体替换一个资源的 ACL 规则集（同一事务内先删后插，避免半更新） */
+  /**
+   * 整体替换一个资源的 ACL 规则集（同一事务内先删后插，避免半更新）。
+   * 传入 tx 时由调用方管理事务（与 acl.replaced outbox 事件同事务提交，ADR-0007 §8）。
+   */
   async replaceAcl(
     tenantId: string,
     docId: string,
     entries: AclEntryInput[],
+    tx?: PoolClient,
   ): Promise<void> {
-    validateEntries(entries, tenantId);
+    if (tx) {
+      await this.replaceAclIn(tx, tenantId, docId, entries);
+      return;
+    }
     const client: PoolClient = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const exists = await client.query(
-        `SELECT 1 FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
-        [tenantId, docId],
-      );
-      if (exists.rowCount === 0) {
-        throw new AclValidationError(`资源不存在: ${tenantId}/${docId}`);
-      }
-      await client.query(
-        `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
-        [tenantId, docId],
-      );
-      for (const e of entries) {
-        await client.query(
-          `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, security_domain, acl_source)
-           VALUES ($1, $2, $3, $4, $5, $6, 'local-admin-api')`,
-          [
-            tenantId,
-            docId,
-            e.principal_type,
-            e.principal_id,
-            e.effect,
-            e.security_domain ?? null,
-          ],
-        );
-      }
+      await this.replaceAclIn(client, tenantId, docId, entries);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
       throw err;
     } finally {
       client.release();
+    }
+  }
+
+  private async replaceAclIn(
+    client: PoolClient,
+    tenantId: string,
+    docId: string,
+    entries: AclEntryInput[],
+  ): Promise<void> {
+    validateEntries(entries, tenantId);
+    const exists = await client.query(
+      `SELECT 1 FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
+      [tenantId, docId],
+    );
+    if (exists.rowCount === 0) {
+      throw new AclValidationError(`资源不存在: ${tenantId}/${docId}`);
+    }
+    await client.query(
+      `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
+      [tenantId, docId],
+    );
+    for (const e of entries) {
+      await client.query(
+        `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, security_domain, acl_source)
+         VALUES ($1, $2, $3, $4, $5, $6, 'local-admin-api')`,
+        [
+          tenantId,
+          docId,
+          e.principal_type,
+          e.principal_id,
+          e.effect,
+          e.security_domain ?? null,
+        ],
+      );
     }
   }
 
@@ -210,36 +228,79 @@ export class PgPolicyStore {
   }
 
   /**
-   * 解析完整 PrincipalContext：校验租户存在且启用，落档最近一次组关系，
-   * 读取服务端 authz_generation（无记录时为基线 1）。租户不可用即抛错。
+   * 解析完整 PrincipalContext：校验租户存在且启用，检查身份变更栅栏（ADR-0006 §4），
+   * 落档最近一次组关系，读取服务端 authz_generation（无记录时为基线 1）。
+   * 租户不可用即抛错；token 签发早于栅栏抛 IdentityFenceError。
    */
   async resolvePrincipal(
     base: Omit<PrincipalContext, "authz_generation">,
+    auth: { token_issued_at?: number } = {},
   ): Promise<PrincipalContext> {
-    const tenant = await this.pool.query<{ status: string }>(
-      `SELECT status FROM tenant WHERE tenant_id = $1`,
-      [base.tenant_id],
+    const state = await this.pool.query<{
+      status: string;
+      token_not_before: string | number | null;
+    }>(
+      `SELECT t.status, p.token_not_before
+         FROM tenant t
+         LEFT JOIN principal_authz_state p
+           ON p.tenant_id = t.tenant_id AND p.principal_id = $2
+        WHERE t.tenant_id = $1`,
+      [base.tenant_id, base.principal_id],
     );
-    const status = tenant.rows[0]?.status;
+    const status = state.rows[0]?.status;
     if (status !== "active") {
       throw new TenantUnavailableError(`租户不可用: ${base.tenant_id}`);
     }
-    await this.pool.query(
+    // 栅栏检查先于组关系落档：被栅栏拒绝的 token 不算一次成功认证，
+    // 不能用它携带的（已过期的）组关系覆盖 principal_authz_state.group_ids
+    const fence = state.rows[0]?.token_not_before;
+    if (
+      isTokenBeforeFence(
+        auth.token_issued_at,
+        fence === null || fence === undefined ? null : Number(fence),
+      )
+    ) {
+      throw new IdentityFenceError("access token 早于身份变更栅栏");
+    }
+    const gen = await this.pool.query<{ authz_generation: string }>(
       `INSERT INTO principal_authz_state (tenant_id, principal_id, group_ids)
        VALUES ($1, $2, $3)
        ON CONFLICT (tenant_id, principal_id)
-       DO UPDATE SET group_ids = EXCLUDED.group_ids, last_seen_at = now()`,
+       DO UPDATE SET group_ids = EXCLUDED.group_ids, last_seen_at = now()
+       RETURNING authz_generation`,
       [base.tenant_id, base.principal_id, base.group_ids],
-    );
-    const gen = await this.pool.query<{ authz_generation: string }>(
-      `SELECT authz_generation FROM principal_authz_state
-       WHERE tenant_id = $1 AND principal_id = $2`,
-      [base.tenant_id, base.principal_id],
     );
     return {
       ...base,
       authz_generation: Number(gen.rows[0]?.authz_generation ?? 1),
     };
+  }
+
+  /**
+   * 身份变更栅栏（ADR-0006 §4）：记录 notBefore（epoch 秒，Keycloak 签发时钟）。
+   * 只升不降——并发变更不会互相削弱；不动 authz_generation，代际提升另由
+   * bumpAuthzGeneration 完成。主体从未认证过时建行。
+   */
+  async setIdentityFence(input: {
+    tenant_id: string;
+    principal_id: string;
+    token_not_before: number;
+  }): Promise<void> {
+    if (
+      !Number.isInteger(input.token_not_before) ||
+      input.token_not_before <= 0
+    ) {
+      throw new Error("token_not_before 必须是正整数（epoch 秒）");
+    }
+    await this.pool.query(
+      `INSERT INTO principal_authz_state (tenant_id, principal_id, group_ids, token_not_before)
+       VALUES ($1, $2, '{}', $3)
+       ON CONFLICT (tenant_id, principal_id)
+       DO UPDATE SET token_not_before = GREATEST(
+         COALESCE(principal_authz_state.token_not_before, 0),
+         EXCLUDED.token_not_before)`,
+      [input.tenant_id, input.principal_id, input.token_not_before],
+    );
   }
 
   /**

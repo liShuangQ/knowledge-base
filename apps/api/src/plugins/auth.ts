@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { JWTPayload } from "jose";
 import {
   buildPrincipalFromClaims,
+  IdentityFenceError,
   PrincipalBuildError,
   TenantUnavailableError,
   type PgPolicyStore,
@@ -68,10 +69,23 @@ export function authenticate(deps: AuthDependencies) {
       throw err;
     }
     try {
-      req.principal = await deps.store.resolvePrincipal(base);
+      req.principal = await deps.store.resolvePrincipal(base, {
+        token_issued_at:
+          typeof claims.iat === "number" ? claims.iat : undefined,
+      });
     } catch (err) {
       if (err instanceof TenantUnavailableError) {
         throw new AuthError(403, "forbidden", "主体所属租户不可用");
+      }
+      if (err instanceof IdentityFenceError) {
+        // 产品化 P0-1（ADR-0006 §4）：控制台做了身份变更（改组/禁用/重置密码）后，
+        // 之前签发的 token 一律失效，须重新登录。对外与其它 token 失效同款 401
+        // （不泄露栅栏的存在）；只记 id 供排查
+        req.log.info(
+          { tenant_id: base.tenant_id, principal_id: base.principal_id },
+          "access token rejected by identity fence",
+        );
+        throw new AuthError(401, "unauthorized", "access token 无效");
       }
       throw err;
     }

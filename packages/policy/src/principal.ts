@@ -45,6 +45,29 @@ function firstString(value: unknown): string | null {
 
 export class PrincipalBuildError extends Error {}
 
+/** access token 落在身份变更栅栏之前（ADR-0006 §4）：必须重新登录 */
+export class IdentityFenceError extends Error {}
+
+/**
+ * 身份变更栅栏判定（ADR-0006 §4）：token 签发时刻早于栅栏即拒绝。
+ *
+ * issuedAt 与 tokenNotBefore 都是 epoch 秒，且同源于 Keycloak 的签发时钟——栅栏值取自
+ * 「变更完成之后」签发的一枚 token 的 iat（见 apps/api identityService.applyIdentityChange），
+ * 所以这里不做时钟容差。若改用数据库本机时钟再加容差，被撤权的人只要持续刷新 token，
+ * 手里就总有一张落在容差窗口内、仍带旧组的 token。
+ *
+ * 栅栏已设而 token 没有 iat：无法证明它足够新，fail closed。
+ * 栅栏为 NULL（从未变更）：一律放行，与引入栅栏之前的行为一致。
+ */
+export function isTokenBeforeFence(
+  issuedAt: number | undefined,
+  tokenNotBefore: number | null,
+): boolean {
+  if (tokenNotBefore === null) return false;
+  if (issuedAt === undefined || !Number.isFinite(issuedAt)) return true;
+  return issuedAt < tokenNotBefore;
+}
+
 /**
  * 从已验证 token 声明构造 PrincipalContext（不含 authz_generation，
  * 该值必须由服务端授权状态库解析后填入——见 PgPolicyStore.resolvePrincipal）。
