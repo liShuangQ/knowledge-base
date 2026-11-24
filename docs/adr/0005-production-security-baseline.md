@@ -70,7 +70,7 @@ Password Credentials，密码模式）向 Keycloak `kb-test` 公共客户端换 
   （assertOwnTenant）、上传竞态（事务内 PDP 终审 + 条件授权）；
 - H2：`/metrics` fail closed、harness 工具授权声明强制化、worker 解析
   资源限额、出网白名单（EGRESS_ALLOWED_HOSTS）与 provider 错误脱敏、
-  普通用户列表分页、撤销窗口口径（runbook §6）。
+  普通用户列表分页、撤销窗口口径（`docs/runbooks/security-incident.md` §6）。
 
 ## 后果
 

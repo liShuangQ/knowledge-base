@@ -1,4 +1,4 @@
-/** E2E 共享工具：固定测试身份（infra/keycloak/realm-kb-local.json）与 UI 登录 */
+/** E2E 共享工具：固定测试身份（infra/keycloak/realm-kb-local.json.tpl）与 UI 登录 */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";

@@ -77,8 +77,10 @@ make migrate && make reconcile && make eval-ci && make eval-security
 
 - 备份含全部原文与 ACL：按最高密级保管，传输走加密通道；
 - 建议保留 7×每日 + 4×每周 + 3×每月；销毁需登记；
-- Keycloak realm（测试身份）由 `infra/keycloak/realm-kb-local.json` 重建，
-  不随业务备份走；生产 IdP 替换后此条作废。
+- Keycloak realm（测试身份）不随业务备份走：卷丢失后由模板
+  `infra/keycloak/realm-kb-local.json.tpl` 在首次启动时重新导入（ADR-0006 §6）。
+  **边界**：模板只含固定测试身份——在控制台或 Keycloak 管理台新建的用户/组只存在于
+  卷 `kb_keycloak_data`，不在备份范围内，丢失后须重建；生产 IdP 替换后由其自身备份承接。
 
 ## 5. 已知边界（试点）
 

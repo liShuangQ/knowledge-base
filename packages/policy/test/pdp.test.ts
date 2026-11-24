@@ -11,7 +11,7 @@ import {
   type PrincipalContext,
 } from "../src/principal.js";
 
-/** 固定测试身份（与 infra/keycloak/realm-kb-local.json 对齐） */
+/** 固定测试身份（与 infra/keycloak/realm-kb-local.json.tpl 对齐） */
 function principal(
   overrides: Partial<PrincipalContext> = {},
 ): PrincipalContext {

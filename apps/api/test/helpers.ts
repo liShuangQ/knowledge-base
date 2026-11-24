@@ -20,7 +20,7 @@ process.env["EMBEDDING_PROVIDER"] = "mock";
 const dsn = process.env["DATABASE_URL"];
 export const hasDatabase = Boolean(dsn);
 
-/** 固定测试身份（与 infra/keycloak/realm-kb-local.json 一致） */
+/** 固定测试身份（与 infra/keycloak/realm-kb-local.json.tpl 一致） */
 export const PASSWORDS = {
   admin: "admin-local-dev",
   "admin-b": "adminb-local-dev",

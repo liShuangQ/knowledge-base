@@ -79,7 +79,7 @@ API 内置 Keycloak 管理接口客户端（`apps/api/src/lib/keycloakAdmin.ts`�
 用户重新启用后正常登录即可。
 
 **不在控制台内发生的变更**（有人直接在 Keycloak 改组或禁用）没有栅栏，沿用 token 生命周期窗口
-（≤900s），与 runbook 既有的撤销窗口口径一致。
+（≤900s），口径见 `docs/runbooks/security-incident.md` §6「撤销生效窗口口径」。
 
 ### 5. 审计
 
