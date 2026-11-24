@@ -272,13 +272,16 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
       </div>
       <p class="table-note">表中 API 名为调用路径概览，具体参数以 <span class="mono">apps/web/src/app/(main)/</span> 各页面与组件源码为准。</p>
 
-      <h3>导航与权限上下文</h3>
+      <h3>导航与权限上下文（2026-11-21 勘误：信息架构改为侧边栏控制台）</h3>
       <p>
-        顶部导航始终显示当前主体、租户、组、密级与授权代际。这不是装饰：用户能一眼确认
-        “我现在以什么身份在看”，管理员也能判断“为什么我看到/看不到某个文档”。
-        admin 才显示“管理”入口，但隐藏入口不是安全边界——后端仍然用
-        <span class="mono">requireAdmin</span> 校验角色。E2E 断言 alice 的导航显示
-        <span class="mono">user:…/tenant:a/group:finance</span> 且没有「管理」。
+        应用外壳现为左侧边栏 + 顶栏：侧边栏分「主要页面（工作台 / 知识问答 /
+        文档库）」与「知识治理 / 平台（仅 admin 渲染）」两组，上传以主按钮呈现；
+        顶栏只留路由面包屑与头像菜单（主体、租户、组、密级、授权代际收纳进头像下拉，
+        工作台另设权限上下文卡）。这不是装饰：用户能一眼确认“我现在以什么身份在看”，
+        管理员也能判断“为什么我看到/看不到某个文档”。admin 才显示「文档治理」等管理入口，
+        但隐藏入口不是安全边界——后端仍然用 <span class="mono">requireAdmin</span> 校验角色。
+        E2E 断言 alice 落地工作台后权限上下文卡显示
+        <span class="mono">user:…/tenant:a/group:finance</span>，且侧边栏没有「文档治理」。
       </p>
 
       <h2 data-kicker="Flows" id="sec-flows">流程一：上传与状态机可视化</h2>

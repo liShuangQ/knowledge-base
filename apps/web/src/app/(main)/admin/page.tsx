@@ -36,54 +36,63 @@ export default async function AdminPage({
       });
     }
     return (
-      <div className="grid-2">
-        <div className="card" style={{ overflowX: "auto" }}>
-          <h2 className="card-title">
-            文档（{list.total}）
-            <span className="hint">点击行选中后进行治理</span>
-          </h2>
-          {list.items.length === 0 ? (
-            <EmptyState title="租户内暂无文档" hint="可先由用户上传文档。" />
-          ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>文档 ID</th>
-                  <th>业务域</th>
-                  <th>权威级别</th>
-                  <th>最新状态</th>
-                  <th>更新时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.items.map((d) => (
-                  <tr key={d.doc_id}>
-                    <td className="mono">
-                      <a href={`/admin?doc=${encodeURIComponent(d.doc_id)}`}>
-                        {d.doc_id}
-                      </a>
-                    </td>
-                    <td>{d.domain ?? "—"}</td>
-                    <td>
-                      {AUTHORITY_LABELS[d.authority_level] ?? d.authority_level}
-                    </td>
-                    <td>
-                      <StatusBadge status={d.latest_status} small />
-                    </td>
-                    <td className="muted">{formatTime(d.updated_at)}</td>
+      <div>
+        <div className="page-head">
+          <h1 className="page-title">文档治理</h1>
+          <p className="page-sub">
+            全部文档的业务属性、ACL 与版本操作（仅 kb-admin）
+          </p>
+        </div>
+        <div className="grid-2">
+          <div className="card" style={{ overflowX: "auto" }}>
+            <h2 className="card-title">
+              文档（{list.total}）
+              <span className="hint">点击行选中后进行治理</span>
+            </h2>
+            {list.items.length === 0 ? (
+              <EmptyState title="租户内暂无文档" hint="可先由用户上传文档。" />
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>文档 ID</th>
+                    <th>业务域</th>
+                    <th>权威级别</th>
+                    <th>最新状态</th>
+                    <th>更新时间</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {list.items.map((d) => (
+                    <tr key={d.doc_id}>
+                      <td className="mono">
+                        <a href={`/admin?doc=${encodeURIComponent(d.doc_id)}`}>
+                          {d.doc_id}
+                        </a>
+                      </td>
+                      <td>{d.domain ?? "—"}</td>
+                      <td>
+                        {AUTHORITY_LABELS[d.authority_level] ??
+                          d.authority_level}
+                      </td>
+                      <td>
+                        <StatusBadge status={d.latest_status} small />
+                      </td>
+                      <td className="muted">{formatTime(d.updated_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          {detail ? (
+            <AdminDocOps doc={detail} tenantId={session.me?.tenant_id ?? ""} />
+          ) : (
+            <div className="card">
+              <p className="muted">在左侧选择一个文档进行治理操作。</p>
+            </div>
           )}
         </div>
-        {detail ? (
-          <AdminDocOps doc={detail} tenantId={session.me?.tenant_id ?? ""} />
-        ) : (
-          <div className="card">
-            <p className="muted">在左侧选择一个文档进行治理操作。</p>
-          </div>
-        )}
       </div>
     );
   } catch (err) {

@@ -59,6 +59,8 @@ test.beforeAll(async () => {
 });
 
 async function logout(page: Page) {
+  // 信息架构方向A：登出按钮收纳进顶栏头像下拉，先展开再退出
+  await page.getByRole("button", { name: "用户菜单" }).click();
   await page.getByRole("button", { name: "退出" }).click();
   await expect(page).toHaveURL(/\/login/);
 }

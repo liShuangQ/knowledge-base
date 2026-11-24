@@ -12,13 +12,13 @@ test("alice 登录后显示用户/租户/组/权限上下文", async ({ page }) 
   await expect(page.locator(".nav-user-name")).toContainText("user:");
   await expect(page.locator(".nav-user-sub")).toContainText("tenant:a");
   await expect(page.locator(".nav-user-sub")).toContainText("group:finance");
-  // 普通用户不可见管理入口
-  await expect(page.locator(".nav-links")).not.toContainText("管理");
+  // 普通用户不可见管理入口（信息架构方向A：管理区入口=侧边栏「知识治理」组的「文档治理」等项）
+  await expect(page.locator(".nav-links")).not.toContainText("文档治理");
 });
 
 test("admin 登录后可见管理入口", async ({ page }) => {
   await login(page, "admin");
-  await expect(page.locator(".nav-links")).toContainText("管理");
+  await expect(page.locator(".nav-links")).toContainText("文档治理");
 });
 
 test("错误密码：明确错误态且不进入应用", async ({ page }) => {

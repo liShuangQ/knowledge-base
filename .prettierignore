@@ -10,3 +10,7 @@ tests/fixtures/golden/
 **/.next/
 **/test-results/
 **/playwright-report/
+
+# 设计参考与原型产物（非代码，不入格式化门禁；2026-11-20 视觉改造时加入）
+design.md
+原型/

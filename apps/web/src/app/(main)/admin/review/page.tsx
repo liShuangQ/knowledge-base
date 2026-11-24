@@ -30,6 +30,12 @@ export default async function ReviewPage({
     );
     return (
       <div>
+        <div className="page-head">
+          <h1 className="page-title">质量复核</h1>
+          <p className="page-sub">
+            低置信度与 OCR 回退版本的人工裁决（通过→索引 / 驳回→失败）
+          </p>
+        </div>
         <nav className="tabs" aria-label="复核状态">
           {TABS.map((t) => (
             <Link

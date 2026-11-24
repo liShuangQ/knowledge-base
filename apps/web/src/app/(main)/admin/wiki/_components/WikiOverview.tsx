@@ -60,11 +60,14 @@ export default async function WikiOverview({
     );
     return (
       <div>
-        <p className="page-sub mt-0">
-          Wiki 是从已发布文档异步编译的派生知识层：claim
-          是事实与权限的最小单元， 来源删除/更新/撤权后 claim 立即失效；所有
-          Wiki 命中都回查当前原文。
-        </p>
+        <div className="page-head">
+          <h1 className="page-title">Wiki 治理</h1>
+          <p className="page-sub mt-0">
+            Wiki 是从已发布文档异步编译的派生知识层：claim
+            是事实与权限的最小单元， 来源删除/更新/撤权后 claim 立即失效；所有
+            Wiki 命中都回查当前原文。
+          </p>
+        </div>
         <nav className="tabs" aria-label="Wiki 子页">
           <a href="/admin/wiki" aria-current="page">
             页面总览

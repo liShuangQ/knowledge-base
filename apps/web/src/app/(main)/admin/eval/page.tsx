@@ -30,6 +30,12 @@ export default async function EvalAdminPage() {
 
     return (
       <div>
+        <div className="page-head">
+          <h1 className="page-title">评测中心</h1>
+          <p className="page-sub">
+            评测用例集管理、运行触发与质量记录（内置集播种独立评测租户，跑完清理）
+          </p>
+        </div>
         <div className="card" style={{ overflowX: "auto" }}>
           <h2 className="card-title">
             评测用例集

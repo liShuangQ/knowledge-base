@@ -1,0 +1,30 @@
+"use client";
+
+/** 顶栏面包屑：由路由派生当前位置（信息架构方向A） */
+import { usePathname } from "next/navigation";
+
+/** 长前缀优先匹配；"/" 仅精确匹配首页 */
+const CRUMBS: { prefix: string; label: string }[] = [
+  { prefix: "/admin/review", label: "知识治理 / 质量复核" },
+  { prefix: "/admin/feedback", label: "知识治理 / 反馈队列" },
+  { prefix: "/admin/wiki", label: "知识治理 / Wiki 治理" },
+  { prefix: "/admin/ops", label: "知识治理 / 运维" },
+  { prefix: "/admin", label: "知识治理 / 文档治理" },
+  { prefix: "/documents/", label: "文档库 / 文档详情" },
+  { prefix: "/documents", label: "文档库" },
+  { prefix: "/ask", label: "知识问答" },
+  { prefix: "/upload", label: "上传文档" },
+  { prefix: "/", label: "工作台" },
+];
+
+export function Crumb() {
+  const pathname = usePathname();
+  const hit = CRUMBS.find(({ prefix }) =>
+    prefix === "/" ? pathname === "/" : pathname.startsWith(prefix),
+  );
+  return (
+    <div className="topbar-crumb" aria-label="当前位置">
+      {hit?.label ?? "工作台"}
+    </div>
+  );
+}

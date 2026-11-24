@@ -22,6 +22,10 @@ export default async function OpsPage() {
     ]);
     return (
       <div>
+        <div className="page-head">
+          <h1 className="page-title">运维</h1>
+          <p className="page-sub">任务队列、租户配额、索引重建与授权代际操作</p>
+        </div>
         <div className="card">
           <h2 className="card-title">
             授权代际与索引重建

@@ -37,6 +37,12 @@ export default async function EvalRunPage({
 
   return (
     <div>
+      <div className="page-head">
+        <h1 className="page-title">运行详情</h1>
+        <p className="page-sub">
+          指标、门禁与失败用例（明细不含模型回答与证据原文）
+        </p>
+      </div>
       <p>
         <Link href="/admin/eval" className="btn ghost">
           ← 返回评测中心

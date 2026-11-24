@@ -17,7 +17,8 @@ export async function login(page: Page, user: E2eUser): Promise<void> {
   await page.getByLabel("用户名").fill(user);
   await page.getByLabel("密码").fill(PASSWORDS[user]);
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page).toHaveURL(/\/documents/);
+  // 信息架构方向A：登录落地 = 工作台（/）
+  await expect(page).toHaveURL(/\/$/);
 }
 
 /** 读取 fixture 文档内容（上传时以唯一文件名发出，内容保持固定以便断言） */

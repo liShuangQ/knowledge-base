@@ -29,10 +29,13 @@ export default async function AdminFeedbackPage() {
     );
     return (
       <div>
-        <p className="page-sub mt-0">
-          反馈只进入待审核队列，不直接作为评测金标准；系统仅保存脱敏摘要，
-          不保存问题/回答/证据全文。证据失效后关联反馈自动失联并停止回显。
-        </p>
+        <div className="page-head">
+          <h1 className="page-title">反馈队列</h1>
+          <p className="page-sub mt-0">
+            反馈只进入待审核队列，不直接作为评测金标准；系统仅保存脱敏摘要，
+            不保存问题/回答/证据全文。证据失效后关联反馈自动失联并停止回显。
+          </p>
+        </div>
         {data.items.length === 0 ? (
           <EmptyState
             title="暂无待审核反馈"

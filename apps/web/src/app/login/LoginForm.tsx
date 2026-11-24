@@ -28,7 +28,7 @@ export function LoginForm() {
         setError(data.error?.message ?? "登录失败，请重试");
         return;
       }
-      router.push("/documents");
+      router.push("/");
       router.refresh();
     } catch {
       setError("网络错误：无法连接登录服务");

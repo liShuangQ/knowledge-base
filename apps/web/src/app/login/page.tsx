@@ -4,7 +4,8 @@ import { LoginForm } from "./LoginForm";
 
 export default async function LoginPage() {
   const session = await ensureSession();
-  if (session) redirect("/documents");
+  // 已登录访问登录页 → 工作台（信息架构方向A 的统一落地页）
+  if (session) redirect("/");
   return (
     <div className="login-wrap">
       <div className="login-card">

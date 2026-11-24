@@ -14,8 +14,13 @@ import type {
 
 type FeedbackType = "helpful" | "not_helpful" | "outdated";
 
-export function AskPanel() {
-  const [question, setQuestion] = useState("");
+export function AskPanel({
+  initialQuestion = "",
+}: {
+  initialQuestion?: string;
+}) {
+  // initialQuestion：工作台快捷提问经 GET /ask?q=… 带入（不自动发起查询）
+  const [question, setQuestion] = useState(initialQuestion);
   const [asOf, setAsOf] = useState("");
   const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
