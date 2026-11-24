@@ -309,7 +309,6 @@ export async function buildApp(
   await app.register(healthRoutes, { prefix: "/", checkers: opts.checkers });
   await app.register(meRoutes);
   await app.register(accessRoutes, { store, pool });
-  await app.register(adminRoutes, { store });
   await app.register(documentsRoutes, {
     store,
     pool,
@@ -324,6 +323,8 @@ export async function buildApp(
     indexDeps,
     cache: secureCache,
   });
+  // 产品化 P0-1（ADR-0007 §8）：管理端 ACL 写入与文档级入口共用统一路径，同样需要缓存实例
+  await app.register(adminRoutes, { store, pool, cache: secureCache });
   // Step 6：混合检索/重排/证据与引用（生成缺省确定性 mock；真实 provider 经 env 接入）
   const queryDeps: QueryServiceDeps = {
     pool,

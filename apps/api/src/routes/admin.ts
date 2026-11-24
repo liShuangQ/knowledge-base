@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import type { Pool } from "pg";
 import {
   AclValidationError,
   type AclEntryInput,
@@ -6,9 +7,15 @@ import {
   type PgPolicyStore,
 } from "@kb/policy";
 import { assertOwnTenant, AuthError } from "../plugins/auth.js";
+import type { SecureQueryCache } from "../lib/secureCache.js";
+import { commitAclChange } from "../services/aclService.js";
 
 export interface AdminRoutesOptions {
   store: PgPolicyStore;
+  /** 产品化 P0-1：ACL 写入走统一路径（事务事件 + 代际 + 审计），需要连接池 */
+  pool: Pool;
+  /** 授权面变更时同步做租户级缓存失效（纵深防御） */
+  cache?: SecureQueryCache;
 }
 
 const idPattern = /^[a-z0-9][a-z0-9:._-]*$/i;
@@ -162,7 +169,11 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
           200: {
             type: "object",
             required: ["count"],
-            properties: { count: { type: "integer" } },
+            properties: {
+              count: { type: "integer" },
+              bumped: { type: "integer" },
+              request_id: { type: "string" },
+            },
           },
         },
       },
@@ -170,11 +181,22 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
     async (req) => {
       assertOwnTenant(req, req.body.tenant_id);
       try {
-        await store.replaceAcl(
-          req.body.tenant_id,
-          req.body.doc_id,
-          req.body.entries,
+        // 产品化 P0-1（ADR-0007 §8）：此前这里只替换规则，不发 acl.replaced、
+        // 不提升代际、不写审计——索引 token 会一直陈旧。统一走 aclService 的写入路径
+        const result = await commitAclChange(
+          { pool: opts.pool, store, cache: opts.cache },
+          {
+            tenant_id: req.body.tenant_id,
+            actor_principal_id: req.principal!.principal_id,
+            changes: [{ doc_id: req.body.doc_id, entries: req.body.entries }],
+            request_id: req.id,
+          },
         );
+        return {
+          count: result.count,
+          bumped: result.bumped,
+          request_id: req.id,
+        };
       } catch (err) {
         if (err instanceof AclValidationError) {
           // 请求内容不合法（含资源不存在），属 400 而非授权失败
@@ -183,7 +205,6 @@ export const adminRoutes: FastifyPluginAsync<AdminRoutesOptions> = async (
         }
         throw err;
       }
-      return { count: req.body.entries.length };
     },
   );
 

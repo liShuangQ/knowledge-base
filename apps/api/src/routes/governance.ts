@@ -12,6 +12,7 @@ import type { Pool } from "pg";
 import {
   AclValidationError,
   type AclEntryInput,
+  type AclRule,
   type PgPolicyStore,
 } from "@kb/policy";
 import type { JobStatus } from "@kb/contracts";
@@ -28,7 +29,6 @@ import {
   type QualityReviewStatus,
 } from "../services/governanceService.js";
 import {
-  insertOutboxEvent,
   listJobs,
   listOutbox,
   requeueDeadJob,
@@ -41,6 +41,7 @@ import {
   type IndexServiceDeps,
 } from "../services/indexService.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
+import { commitAclChange } from "../services/aclService.js";
 import { writeSecurityAudit } from "../services/securityAudit.js";
 
 export interface GovernanceRoutesOptions {
@@ -65,6 +66,15 @@ const aclEntrySchema = {
   },
   additionalProperties: false,
 } as const;
+
+function aclRuleView(rule: AclRule) {
+  return {
+    principal_type: rule.principal_type,
+    principal_id: rule.principal_id,
+    effect: rule.effect,
+    security_domain: rule.security_domain ?? null,
+  };
+}
 
 export const governanceRoutes: FastifyPluginAsync<
   GovernanceRoutesOptions
@@ -187,39 +197,146 @@ export const governanceRoutes: FastifyPluginAsync<
     async (req) => {
       const principal = req.principal!;
       try {
-        await store.replaceAcl(
-          principal.tenant_id,
-          req.params.docId,
-          req.body.entries,
+        // 统一写入路径（aclService）：规则与 acl.replaced 事件同事务提交，之后提升
+        // 租户代际使查询缓存失效。Step 5 起索引 token 由事件异步重算；
+        // 查询期 PDP 终审兜底，索引 token 只是候选预过滤
+        const result = await commitAclChange(
+          { pool, store, cache: opts.cache },
+          {
+            tenant_id: principal.tenant_id,
+            actor_principal_id: principal.principal_id,
+            changes: [{ doc_id: req.params.docId, entries: req.body.entries }],
+            request_id: req.id,
+          },
         );
+        return {
+          count: result.count,
+          bumped: result.bumped,
+          request_id: req.id,
+        };
       } catch (err) {
         if (err instanceof AclValidationError) {
           throw new AuthError(400, "invalid_request", err.message);
         }
         throw err;
       }
-      const bumped = await store.bumpTenantAuthzGeneration(principal.tenant_id);
-      // Step 5：ACL 变更（含撤权收紧）走事务事件 → 异步重算索引 token；
-      // 查询期 PDP 终审兜底，索引 token 只是候选预过滤
-      await insertOutboxEvent(pool, {
-        event_type: "acl.replaced",
-        tenant_id: principal.tenant_id,
-        aggregate_type: "source_document",
-        aggregate_id: req.params.docId,
-        payload: { doc_id: req.params.docId, count: req.body.entries.length },
-        priority: 2,
-      });
-      await afterAuthzChange(
-        principal,
-        {
-          action: "acl.replaced",
-          resource_id: req.params.docId,
-          decision: "changed",
-          reason: `entries=${req.body.entries.length}`,
+    },
+  );
+
+  // ---- 产品化 P0-1：授权矩阵的批量读写（kb-admin；租户取自主体） ----
+
+  app.post<{ Body: { doc_ids: string[] } }>(
+    "/admin/acl/lookup",
+    {
+      ...guard,
+      schema: {
+        description:
+          "批量读取文档的 ACL（授权矩阵用）。不存在的文档返回 exists=false，不区分原因",
+        body: {
+          type: "object",
+          required: ["doc_ids"],
+          properties: {
+            doc_ids: {
+              type: "array",
+              minItems: 1,
+              maxItems: 200,
+              items: { type: "string", minLength: 3, maxLength: 255 },
+            },
+          },
+          additionalProperties: false,
         },
-        req.id,
-      );
-      return { count: req.body.entries.length, bumped, request_id: req.id };
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const docIds = [...new Set(req.body.doc_ids)];
+      const facts = await store.resourceFactsBatch(principal.tenant_id, docIds);
+      return {
+        items: docIds.map((doc_id) => {
+          const fact = facts.get(doc_id)!;
+          return {
+            doc_id,
+            exists: fact.exists,
+            acl: fact.exists ? fact.rules.map(aclRuleView) : [],
+          };
+        }),
+        request_id: req.id,
+      };
+    },
+  );
+
+  app.post<{
+    Body: { changes: Array<{ doc_id: string; entries: AclEntryInput[] }> };
+  }>(
+    "/admin/acl/batch",
+    {
+      ...guard,
+      schema: {
+        description:
+          "批量整体替换多篇文档的 ACL（全部成功或全部不变）；一次提升租户授权代际，逐文档落审计",
+        body: {
+          type: "object",
+          required: ["changes"],
+          properties: {
+            changes: {
+              type: "array",
+              minItems: 1,
+              maxItems: 50,
+              items: {
+                type: "object",
+                required: ["doc_id", "entries"],
+                properties: {
+                  doc_id: { type: "string", pattern: docIdPattern.source },
+                  entries: {
+                    type: "array",
+                    maxItems: 200,
+                    items: aclEntrySchema,
+                  },
+                },
+                additionalProperties: false,
+              },
+            },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req, reply) => {
+      const principal = req.principal!;
+      const seen = new Set<string>();
+      for (const change of req.body.changes) {
+        if (seen.has(change.doc_id)) {
+          return reply.status(400).send({
+            error: {
+              code: "invalid_request",
+              message: "changes 中 doc_id 重复",
+              request_id: req.id,
+            },
+          });
+        }
+        seen.add(change.doc_id);
+      }
+      try {
+        const result = await commitAclChange(
+          { pool, store, cache: opts.cache },
+          {
+            tenant_id: principal.tenant_id,
+            actor_principal_id: principal.principal_id,
+            changes: req.body.changes,
+            request_id: req.id,
+          },
+        );
+        return {
+          applied: result.count,
+          bumped: result.bumped,
+          request_id: req.id,
+        };
+      } catch (err) {
+        if (err instanceof AclValidationError) {
+          throw new AuthError(400, "invalid_request", err.message);
+        }
+        throw err;
+      }
     },
   );
 
