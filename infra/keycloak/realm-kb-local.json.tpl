@@ -25,12 +25,22 @@
     {
       "id": "group-finance",
       "name": "finance",
-      "path": "/finance"
+      "path": "/finance",
+      "attributes": {
+        "kb_tenant": [
+          "tenant:a"
+        ]
+      }
     },
     {
       "id": "group-hr",
       "name": "hr",
-      "path": "/hr"
+      "path": "/hr",
+      "attributes": {
+        "kb_tenant": [
+          "tenant:a"
+        ]
+      }
     }
   ],
   "clients": [
@@ -57,8 +67,13 @@
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": false,
-      "redirectUris": ["http://localhost:*/*", "http://127.0.0.1:*/*"],
-      "webOrigins": ["+"],
+      "redirectUris": [
+        "http://localhost:*/*",
+        "http://127.0.0.1:*/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
       "defaultClientScopes": [
         "web-origins",
         "acr",
@@ -136,6 +151,25 @@
           }
         }
       ]
+    },
+    {
+      "id": "client-kb-identity-mgmt",
+      "clientId": "kb-identity-mgmt",
+      "name": "Knowledge API 身份管理（服务账号，仅 manage-users）",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "__KB_IDENTITY_CLIENT_SECRET__",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": true,
+      "attributes": {},
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": []
     }
   ],
   "users": [
@@ -148,9 +182,15 @@
       "email": "admin@kb.local",
       "emailVerified": true,
       "attributes": {
-        "kb_tenant": ["tenant:a"],
-        "kb_roles": ["kb-admin"],
-        "kb_clearance": ["internal"]
+        "kb_tenant": [
+          "tenant:a"
+        ],
+        "kb_roles": [
+          "kb-admin"
+        ],
+        "kb_clearance": [
+          "internal"
+        ]
       },
       "credentials": [
         {
@@ -159,7 +199,9 @@
           "temporary": false
         }
       ],
-      "realmRoles": ["kb-admin"],
+      "realmRoles": [
+        "kb-admin"
+      ],
       "groups": []
     },
     {
@@ -171,9 +213,15 @@
       "email": "admin-b@kb.local",
       "emailVerified": true,
       "attributes": {
-        "kb_tenant": ["tenant:b"],
-        "kb_roles": ["kb-admin"],
-        "kb_clearance": ["internal"]
+        "kb_tenant": [
+          "tenant:b"
+        ],
+        "kb_roles": [
+          "kb-admin"
+        ],
+        "kb_clearance": [
+          "internal"
+        ]
       },
       "credentials": [
         {
@@ -182,7 +230,9 @@
           "temporary": false
         }
       ],
-      "realmRoles": ["kb-admin"],
+      "realmRoles": [
+        "kb-admin"
+      ],
       "groups": []
     },
     {
@@ -194,8 +244,12 @@
       "email": "alice@kb.local",
       "emailVerified": true,
       "attributes": {
-        "kb_tenant": ["tenant:a"],
-        "kb_clearance": ["internal"]
+        "kb_tenant": [
+          "tenant:a"
+        ],
+        "kb_clearance": [
+          "internal"
+        ]
       },
       "credentials": [
         {
@@ -204,7 +258,9 @@
           "temporary": false
         }
       ],
-      "groups": ["/finance"]
+      "groups": [
+        "/finance"
+      ]
     },
     {
       "id": "user-bob",
@@ -215,8 +271,12 @@
       "email": "bob@kb.local",
       "emailVerified": true,
       "attributes": {
-        "kb_tenant": ["tenant:a"],
-        "kb_clearance": ["internal"]
+        "kb_tenant": [
+          "tenant:a"
+        ],
+        "kb_clearance": [
+          "internal"
+        ]
       },
       "credentials": [
         {
@@ -225,7 +285,9 @@
           "temporary": false
         }
       ],
-      "groups": ["/hr"]
+      "groups": [
+        "/hr"
+      ]
     },
     {
       "id": "user-carol",
@@ -236,8 +298,12 @@
       "email": "carol@kb.local",
       "emailVerified": true,
       "attributes": {
-        "kb_tenant": ["tenant:a"],
-        "kb_clearance": ["internal"]
+        "kb_tenant": [
+          "tenant:a"
+        ],
+        "kb_clearance": [
+          "internal"
+        ]
       },
       "credentials": [
         {
@@ -246,7 +312,10 @@
           "temporary": false
         }
       ],
-      "groups": ["/finance", "/hr"]
+      "groups": [
+        "/finance",
+        "/hr"
+      ]
     },
     {
       "id": "user-erin",
@@ -257,8 +326,12 @@
       "email": "erin@tenantb.local",
       "emailVerified": true,
       "attributes": {
-        "kb_tenant": ["tenant:b"],
-        "kb_clearance": ["internal"]
+        "kb_tenant": [
+          "tenant:b"
+        ],
+        "kb_clearance": [
+          "internal"
+        ]
       },
       "credentials": [
         {
@@ -267,7 +340,38 @@
           "temporary": false
         }
       ],
-      "groups": ["/finance"]
+      "groups": [
+        "/finance"
+      ]
+    },
+    {
+      "id": "svc-kb-identity-mgmt",
+      "username": "service-account-kb-identity-mgmt",
+      "enabled": true,
+      "emailVerified": false,
+      "serviceAccountClientId": "kb-identity-mgmt",
+      "attributes": {},
+      "notBefore": 0,
+      "clientRoles": {
+        "realm-management": [
+          "manage-users"
+        ]
+      },
+      "groups": []
     }
-  ]
+  ],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "name": "declarative-user-profile",
+        "providerId": "declarative-user-profile",
+        "subType": "",
+        "config": {
+          "kc.user.profile.config": [
+            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}, \"username-prohibited-characters\": {}, \"up-username-not-idn-homograph\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}, \"length\": {\"max\": 255}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"kb_tenant\", \"displayName\": \"KB 租户\", \"group\": \"kb\", \"validations\": {\"pattern\": {\"pattern\": \"^[a-z0-9][a-z0-9:_-]*$\"}, \"length\": {\"max\": 64}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"kb_roles\", \"displayName\": \"KB 角色\", \"group\": \"kb\", \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": true}, {\"name\": \"kb_clearance\", \"displayName\": \"KB 密级\", \"group\": \"kb\", \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}], \"groups\": [{\"name\": \"user-metadata\", \"displayHeader\": \"User metadata\", \"displayDescription\": \"Attributes, which refer to user metadata\"}, {\"name\": \"kb\", \"displayHeader\": \"Knowledge Base\", \"displayDescription\": \"知识库授权用的属性（租户 / 角色 / 密级），仅管理侧可改\"}]}"
+          ]
+        }
+      }
+    ]
+  }
 }

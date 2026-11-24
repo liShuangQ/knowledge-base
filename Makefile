@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt
+.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -14,8 +14,10 @@ help: ## 显示可用目标
 # H1 加固：compose 对必配密钥 fail closed（:?），缺的项在这里随机生成；
 # .env 不入库，已有值一律不动
 # H2 加固：TELEMETRY_METRICS_TOKEN——/metrics 已改 fail closed，无 token 拒绝访问
+# 产品化 P0-1（ADR-0006）：KEYCLOAK_IDENTITY_CLIENT_SECRET——身份管理服务账号密钥，
+# realm 模板渲染与 API 用同一个值（小写十六进制，渲染容器只接受该字符集）
 env: ## 生成/补全根目录 .env（缺失的必配密钥自动随机生成；已设置的值不动）
-	@for k in WEB_SESSION_SECRET TELEMETRY_METRICS_TOKEN; do \
+	@for k in WEB_SESSION_SECRET TELEMETRY_METRICS_TOKEN KEYCLOAK_IDENTITY_CLIENT_SECRET; do \
 	  grep -qE "^$$k=" .env 2>/dev/null || \
 	    printf "%s=%s\n" "$$k" "$$(openssl rand -hex 32)" >> .env; \
 	done; \
@@ -32,6 +34,12 @@ ps: ## 查看容器状态
 
 logs: ## 跟随查看全部日志
 	$(COMPOSE) logs -f --tail=100
+
+keycloak-reset: ## 删除 Keycloak 数据卷并按模板重导 realm（会丢失卷内全部身份变更：控制台建的用户/组）
+	$(COMPOSE) stop keycloak >/dev/null 2>&1 || true; \
+	$(COMPOSE) rm -f keycloak >/dev/null 2>&1 || true; \
+	docker volume rm kb_keycloak_data >/dev/null 2>&1 || true; \
+	$(COMPOSE) up -d keycloak
 
 health: ## 等待并检查 PG/OpenSearch(smartcn)/RustFS/Keycloak/ClamAV/API 健康
 	pnpm --filter @kb/api run health

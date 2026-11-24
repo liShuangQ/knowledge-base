@@ -101,9 +101,27 @@ services:
       retries: 12
       start_period: 10s
 
+  # 产品化 P0-1（ADR-0006）：realm 首启导入前渲染模板（脚本见
+  # infra/keycloak/render-realm.sh）。身份管理服务账号的密钥不入库——模板里是
+  # 占位符，由 .env 的 KEYCLOAK_IDENTITY_CLIENT_SECRET 注入（compose 对缺值
+  # fail closed；make env 自动生成）。
+  keycloak-realm-render:
+    image: postgres:16.9-alpine
+    environment:
+      KEYCLOAK_IDENTITY_CLIENT_SECRET: ${KEYCLOAK_IDENTITY_CLIENT_SECRET:?KEYCLOAK_IDENTITY_CLIENT_SECRET 未设置——先运行 make env 生成根目录 .env}
+    command: ["sh", "/usr/local/bin/kb-render-realm.sh"]
+    volumes:
+      - ../keycloak/realm-kb-local.json.tpl:/template/realm.json.tpl:ro
+      - ../keycloak/render-realm.sh:/usr/local/bin/kb-render-realm.sh:ro
+      - keycloak_import:/rendered
+    restart: "no"
+
   # Step 2：本地测试 IdP（ADR-0001 冻结选型）。KC_HOSTNAME 固定签发者为
   # http://localhost:8081/realms/kb-local（token iss 稳定）；backchannel 动态化使
   # 容器网内经 http://keycloak:8080 访问 JWKS 等端点，API 用内部地址取 JWKS。
+  # 产品化 P0-1（ADR-0006）：数据落命名卷——`--import-realm` 只在 realm 不存在时
+  # 导入，之后在管理台/控制台做的身份变更持久保存。模板改了要重导须显式执行
+  # `make keycloak-reset`（删卷重建，卷内身份变更全部丢失）。
   keycloak:
     image: quay.io/keycloak/keycloak:26.0.7
     command: ["start-dev", "--import-realm"]
@@ -115,9 +133,13 @@ services:
       KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8081}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
     volumes:
-      - ../keycloak/realm-kb-local.json:/opt/keycloak/data/import/realm-kb-local.json:ro
+      - keycloak_data:/opt/keycloak/data
+      - keycloak_import:/opt/keycloak/data/import
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:-8081}:8080"
+    depends_on:
+      keycloak-realm-render:
+        condition: service_completed_successfully
     healthcheck:
       # realm 就绪即 OIDC 发现端点可访问（导入完成后才返回 200）。
       # 镜像内无 curl，用 bash /dev/tcp 原生发 HTTP 请求。
@@ -210,6 +232,10 @@ services:
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8081}/realms/kb-local
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/kb-local/protocol/openid-connect/certs
       KEYCLOAK_DISCOVERY_URL: http://keycloak:8080/realms/kb-local/.well-known/openid-configuration
+      # 产品化 P0-1（ADR-0006）：身份管理通道——专用服务账号（仅 manage-users），
+      # 管理接口走容器网内地址；密钥与 realm 模板渲染用的是同一个 .env 值
+      KEYCLOAK_ADMIN_URL: http://keycloak:8080
+      KEYCLOAK_IDENTITY_CLIENT_SECRET: ${KEYCLOAK_IDENTITY_CLIENT_SECRET:?KEYCLOAK_IDENTITY_CLIENT_SECRET 未设置——先运行 make env 生成根目录 .env}
       # Step 8：开发环境显式开启 OpenAPI 蓝图（缺省 fail closed 关闭）
       ENABLE_OPENAPI: "1"
       # H2 加固：/metrics fail closed——未配置 token 时端点拒绝访问（401）
@@ -310,3 +336,5 @@ volumes:
   os_data:
   rustfs_data:
   clamav_sig:
+  keycloak_data:
+  keycloak_import:
