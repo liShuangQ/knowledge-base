@@ -396,9 +396,17 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       for (const id of createdUsers) await kc("DELETE", `/users/${id}`);
       if (db) {
         const docs = createdDocs.length > 0 ? createdDocs : ["doc:none"];
+        // 上传用例入队的扫描任务必须一起清掉：文档删了之后这些任务永远不可能成功，
+        // 留在共享的 job 表里会被同一轮里后面的用例文件（同一个执行器）认领，
+        // 白占它们有限的处理批次
         await db.query(
-          `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_type = 'source_document'
-             AND aggregate_id = ANY($2::text[])`,
+          `DELETE FROM job WHERE tenant_id = $1 AND payload->>'doc_id' = ANY($2::text[])`,
+          [TENANT, docs],
+        );
+        await db.query(
+          `DELETE FROM outbox WHERE tenant_id = $1
+             AND (aggregate_id = ANY($2::text[])
+                  OR split_part(aggregate_id, '/', 1) = ANY($2::text[]))`,
           [TENANT, docs],
         );
         await db.query(
@@ -881,25 +889,73 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         expect(res.status, `admin-b → ${method} ${url}`).toBe(404);
         expect(res.body.error!.code).toBe("not_found");
       }
-      // 各租户的默认空间 ID 相同，但寻址永远落在调用方自己的租户：tenant:a 管理员给
-      // default 设的规则，不会出现在 tenant:b 的 default 上
-      await setSpaceAcl(DEFAULT_SPACE_ID, [
-        {
-          principal_type: "group",
-          principal_id: GROUP_PRINCIPAL,
-          effect: "allow",
-        },
-      ]);
-      const defaultB = await api(
+      // 各租户的默认空间 ID 相同，但寻址永远落在调用方自己的租户：tenant:b 管理员给
+      // default 设的规则，不会出现在 tenant:a 的 default 上。
+      // 这一段改的是 tenant:b 的默认空间（里面只有一篇测试文档），不碰 tenant:a 的：
+      // 规则整体替换会对空间内每篇文档发一条重算事件，在 tenant:a 上做就是全部存量文档，
+      // 这些事件会被同一轮里后面的用例文件认领成重算任务，挤占它们有限的处理批次。
+      // 原有规则先读出来、结束后原样放回——不假设默认空间上没有规则。
+      const beforeB = await api(
         "GET",
         `/spaces/${DEFAULT_SPACE_ID}/acl`,
         tokens.adminB,
       );
-      expect(defaultB.status).toBe(200);
-      expect(
-        (defaultB.body.acl as AclRule[]).map((r) => r.principal_id),
-      ).not.toContain(GROUP_PRINCIPAL);
-      await setSpaceAcl(DEFAULT_SPACE_ID, []);
+      expect(beforeB.status).toBe(200);
+      const originalB = beforeB.body.acl as AclRule[];
+      const marker = (
+        await db.query<{ id: string }>(
+          `SELECT coalesce(max(id), 0)::text AS id FROM outbox WHERE tenant_id = 'tenant:b'`,
+        )
+      ).rows[0]!.id;
+      const probeRule = {
+        principal_type: "group",
+        principal_id: GROUP_PRINCIPAL,
+        effect: "allow",
+      };
+      try {
+        const put = await api(
+          "PUT",
+          `/spaces/${DEFAULT_SPACE_ID}/acl`,
+          tokens.adminB,
+          {
+            entries: [...originalB, probeRule],
+          },
+        );
+        expect(put.status).toBe(200);
+        const defaultA = await api(
+          "GET",
+          `/spaces/${DEFAULT_SPACE_ID}/acl`,
+          tokens.admin,
+        );
+        expect(defaultA.status).toBe(200);
+        expect(
+          (defaultA.body.acl as AclRule[]).map((r) => r.principal_id),
+        ).not.toContain(GROUP_PRINCIPAL);
+        const defaultB = await api(
+          "GET",
+          `/spaces/${DEFAULT_SPACE_ID}/acl`,
+          tokens.adminB,
+        );
+        expect(defaultB.status).toBe(200);
+        expect(
+          (defaultB.body.acl as AclRule[]).map((r) => r.principal_id),
+        ).toContain(GROUP_PRINCIPAL);
+      } finally {
+        const restored = await api(
+          "PUT",
+          `/spaces/${DEFAULT_SPACE_ID}/acl`,
+          tokens.adminB,
+          { entries: originalB },
+        );
+        expect(restored.status).toBe(200);
+        // 规则加了又原样放回，净变化为零：这次试探产生的重算事件没有要收敛的东西，直接清掉
+        await db.query(
+          `DELETE FROM outbox
+            WHERE tenant_id = 'tenant:b' AND id > $1::bigint
+              AND event_type = 'acl.replaced' AND payload->>'reason' = 'space_acl'`,
+          [marker],
+        );
+      }
       // tenant:a 管理员移不动别的租户的文档（在本租户里查不到 → 404）
       const crossDoc = await api(
         "PATCH",
