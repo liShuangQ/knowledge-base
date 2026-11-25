@@ -149,9 +149,9 @@
       <div class="timeline">
         <div class="timeline-item">
           <b>① multipart 进门</b>
-          <span>触发：客户端 <span class="mono">POST /documents</span>，文件以 multipart（一种把文件放进 HTTP 表单上传的编码格式，文件和普通字段混在一个请求里）编码提交，须带 Bearer token（放在 HTTP 头里的签名身份令牌）。路由级限额 <span class="mono">files:1、fields:5、fieldSize:1024</span>；应用级还有一道硬上限 <span class="mono">files:1、fields:10、fieldSize:4096</span>。</span>
-          <span class="mono">apps/api/src/routes/documents.ts:93-136 · apps/api/src/app.ts:164-167</span>
-          <span>失败：未认证 401；multipart 层超限按 <span class="mono">/file size limit|too large/i</span> 映射 413，其余 400（documents.ts:168-183）。</span>
+          <span>触发：客户端 <span class="mono">POST /documents</span>，文件以 multipart（一种把文件放进 HTTP 表单上传的编码格式，文件和普通字段混在一个请求里）编码提交，须带 Bearer token（放在 HTTP 头里的签名身份令牌）。路由级限额 <span class="mono">files:1、fields:5、fieldSize:1024</span>；应用级还有一道硬上限 <span class="mono">files:1、fields:10、fieldSize:4096</span>。表单字段：<span class="mono">file</span>（必填）、<span class="mono">doc_id</span>（可选，追加版本）、<span class="mono">space_id</span>（可选，目标空间——产品化 P0-2，留空落默认空间）。</span>
+          <span class="mono">apps/api/src/routes/documents.ts:114-227 · apps/api/src/app.ts:164-167</span>
+          <span>失败：未认证 401；multipart 层超限按 <span class="mono">/file size limit|too large/i</span> 映射 413，其余 400；目标空间不存在 404、没有写权限 403、<span class="mono">space_id</span> 格式不合法 400（<span class="mono">documents.ts:48-84</span>）。</span>
         </div>
         <div class="timeline-item">
           <b>② 路由层收文件与 doc_id 门禁</b>
@@ -537,10 +537,10 @@ storageKey  = <span class="s">"raw/acme/doc:upload-1a2b3c4d5e6f/ver:9f86d081884c
 }</code></pre>
       </div>
 
-      <h2 data-kicker="Transaction">事务内落账逐步走：锁租户 → 查重 → 配额 → 五连写 → 入队</h2>
+      <h2 data-kicker="Transaction">事务内落账逐步走：锁租户 → 查重 → 配额 → 校验空间 → 五连写 → 入队</h2>
       <p>
-        隔离区写入成功后进入第二个事务（uploadService.ts:109-249）。把动画图 ⑦–⑫ 的 SQL 摘出来走一遍，
-        注意所有写入都在同一个 <span class="mono">BEGIN … COMMIT</span> 里：
+        隔离区写入成功后进入第二个事务（uploadService.ts:126-319）。把动画图 ⑦–⑫ 的 SQL 摘出来走一遍，
+        注意所有写入都在同一个 <span class="mono">BEGIN … COMMIT</span> 里（2026-11-25 勘误：补目标空间一步与建档语句的当前写法，产品化 P0-2）：
       </p>
       <div class="code-block">
         <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/services/uploadService.ts（事务主体，节选）</span></div>
@@ -561,10 +561,20 @@ storageKey  = <span class="s">"raw/acme/doc:upload-1a2b3c4d5e6f/ver:9f86d081884c
 <span class="c">// ⑨ 配额：usedBytes + len &gt; quota_total_bytes 或 usedFiles + 1 &gt; quota_max_files → 413</span>
 <span class="c">//   （默认 2GiB / 1000 文件，见 infra/migrations/010_upload_governance.sql:5-7）</span>
 
-<span class="c">// ⑩a 文档逻辑身份：首次创建，owner 固定上传者</span>
-<span class="k">await</span> client.query(
-  <span class="s">`INSERT INTO source_document (tenant_id, doc_id, source_type, owner)
-   VALUES ($1, $2, 'upload', $3) ON CONFLICT (tenant, doc_id) DO NOTHING`</span>, [...]);
+<span class="c">// ⑨b 目标空间（产品化 P0-2）：留空落默认空间；格式不合法 400</span>
+<span class="k">const</span> spaceId = input.spaceId?.trim() || DEFAULT_SPACE_ID;
+<span class="c">//   文档已存在 → 走「追加版本」分支：不改它的空间归属，也不看目标空间的写权限</span>
+<span class="c">//   文档不存在 → 在事务内裁决能不能写这个空间，不通过就整体回滚，文档不会被建出来：</span>
+<span class="c">//     管理员可传本租户任意空间；其他人只能传默认空间，或对其有空间级 allow 且无 deny 的空间</span>
+<span class="c">//     空间不存在 404（先于建档，不会落到外键报错）；无写权限 403</span>
+<span class="k">await</span> assertCanUploadToSpace(client, principal, spaceId);
+
+<span class="c">// ⑩a 文档逻辑身份：首次创建，owner 固定上传者，落在目标空间</span>
+<span class="c">//     用 RETURNING 判定是否本事务创建——不是创建者就不给上传者授权（H1 加固）</span>
+<span class="k">const</span> inserted = <span class="k">await</span> client.query(
+  <span class="s">`INSERT INTO source_document (tenant_id, doc_id, source_type, owner, space_id)
+   VALUES ($1, $2, 'upload', $3, $4)
+   ON CONFLICT (tenant_id, doc_id) DO NOTHING RETURNING doc_id`</span>, [...]);
 
 <span class="c">// ⑩b 血缘：取上一版本，只记“取代谁”；旧版本状态不动（激活时才 superseded）</span>
 <span class="k">const</span> prev = <span class="k">await</span> client.query(
@@ -990,7 +1000,7 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
         <table>
           <thead><tr><th>方法 + 路径</th><th>要点</th></tr></thead>
           <tbody>
-            <tr><td class="mono">POST /documents</td><td>上传（multipart，可选 doc_id 追新版）——仅需认证</td></tr>
+            <tr><td class="mono">POST /documents</td><td>上传（multipart，可选 doc_id 追新版、可选 space_id 指定目标空间）——仅需认证；能不能写某个空间在服务端裁决</td></tr>
             <tr><td class="mono">PATCH /documents/:docId/governance</td><td>业务域 domain / 权威级别 authority_level（normal/official/authoritative）/ version_id / effective_from/to；bump 代际 + 审计</td></tr>
             <tr><td class="mono">PUT /documents/:docId/acl</td><td>整体替换 ACL ≤200 条；bump 代际；outbox acl.replaced（priority 2）；审计</td></tr>
             <tr><td class="mono">GET / PUT /admin/quotas/:tenantId</td><td>租户配额读写（2GiB / 1000 文件的默认值就存在这里）</td></tr>
@@ -1056,6 +1066,7 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
   <span class="s">"status"</span>:      <span class="s">"quarantined"</span>,
   <span class="s">"duplicate"</span>:   <span class="k">false</span>,
   <span class="s">"job_id"</span>:      <span class="n">1042</span>,
+  <span class="s">"space_id"</span>:    <span class="s">"default"</span>,   <span class="c">// 文档实际所在的空间（追加版本时是文档原有的空间）</span>
   <span class="s">"request_id"</span>:  <span class="s">"req-8f2k1m"</span>
 }</code></pre>
       </div>
@@ -1097,7 +1108,7 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
 <span class="c">// idx_job_claim(status, priority, next_attempt_at) 支撑认领热路径。</span></code></pre>
       </div>
 
-      <h2 data-kicker="Verification">验收：22 条上传测试覆盖了什么</h2>
+      <h2 data-kicker="Verification">验收：24 条上传测试覆盖了什么</h2>
       <div class="grid grid-2">
         <div class="card accent">
           <div class="card-kicker">合法路径</div>
@@ -1107,6 +1118,7 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
             <li>同内容重传 → 幂等，返回既有版本</li>
             <li>配额内上传成功；超限 413</li>
             <li>容器端到端冒烟通过</li>
+            <li>指定目标空间 → 文档落在该空间；给既有文档追加版本不改空间归属（产品化 P0-2，断言在 <span class="mono">spaces.test.ts</span>，走的是同一份上传主流程）</li>
           </ul>
         </div>
         <div class="card red">
@@ -1119,6 +1131,7 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
             <li>伪装 docx（缺 Content_Types）→ 400</li>
             <li>clamd 不可用 → 停在 scanning，不解析（upload.test.ts:610-664）</li>
             <li>failed → published 被数据库触发器拒绝</li>
+            <li>往没有写权限的空间上传 → 403，文档不会被建出来；空间不存在 → 404（产品化 P0-2）</li>
           </ul>
         </div>
       </div>
@@ -1130,7 +1143,7 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
 
 $ make test          # 58/58
 $ make test-security # 10/10
-$ make test-upload   # 22/22
+$ make test-upload   # 24/24（2026-11-25；Step 3 当时为 22/22）
 $ make test-acl-matrix # 14/14
 $ make lint          # exit 0
 $ make typecheck     # exit 0</code></pre>
@@ -1181,7 +1194,9 @@ $ make typecheck     # exit 0</code></pre>
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">29c62da step(3): 上传、隔离扫描与可靠任务队列</span>。</p>
         <p><b>关键文件：</b><span class="mono">apps/api/src/services/{uploadService,scanService}.ts</span>、<span class="mono">apps/api/src/lib/{fileGuards,clamd,queue,stateMachine,objectStore}.ts</span>、<span class="mono">infra/migrations/010_upload_governance.sql</span>。</p>
-        <p>本页事实来源：真实代码勘误（2026-11）。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。
+        2026-11-25 勘误：上传支持指定目标空间（multipart 字段 <span class="mono">space_id</span>，产品化 P0-2），事务内多一步空间校验与写权限裁决；
+        事务主体里的建档语句按当前代码更正（用 <span class="mono">RETURNING</span> 判定是否本事务创建者）；上传测试 22 → 24 条。</p>
       </div>
     </div>
   </main>

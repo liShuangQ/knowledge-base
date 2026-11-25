@@ -289,11 +289,14 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
           <thead><tr><th>页面</th><th>路径</th><th>做什么</th><th>调哪些 API</th><th>谁能看</th></tr></thead>
           <tbody>
             <tr><td><b>登录</b></td><td class="mono">/login</td><td>用户名/密码；错误态；登录后回跳</td><td class="mono">POST /api/auth/login（BFF）</td><td>所有人</td></tr>
-            <tr><td><b>文档列表</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、业务域、更新时间；搜索/筛选/分页</td><td class="mono">GET /documents（服务端，逐文档 PDP）</td><td>已登录</td></tr>
-            <tr><td><b>文档详情</b></td><td class="mono">/documents/[docId]</td><td>状态机可视化（只认当前真实状态）、manifest（可见性清单表）与版本卡、解析预览；admin 有删除/撤版/ACL/重索引入口</td><td class="mono">GET /documents/:id + GET /documents/:id/preview（仅 current/fallback；admin 可指定版本）；AutoRefresh 轮询直到状态稳定</td><td>可见者；admin 全量</td></tr>
-            <tr><td><b>上传</b></td><td class="mono">/upload</td><td>multipart 选文件 + 业务属性；提交后跳详情页看状态机</td><td class="mono">POST documents（multipart，经 /api/proxy）；admin 可补 PUT documents/:id/governance</td><td>已登录</td></tr>
-            <tr><td><b>问答</b></td><td class="mono">/ask</td><td>问题、as_of、业务域；答案 claims、证据抽屉、反馈按钮</td><td class="mono">POST query；GET query/evidence/:id（抽屉）；POST feedback</td><td>已登录</td></tr>
-            <tr><td><b>管理首页</b></td><td class="mono">/admin</td><td>文档治理、ACL 编辑、配额、索引操作</td><td class="mono">GET /documents、GET /documents/:id、POST /admin/acl 等</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>文档列表</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、空间、业务域、更新时间；搜索 / 按状态、业务域、空间筛选 / 分页</td><td class="mono">GET /documents（服务端，逐文档 PDP；space_id 过滤）、GET /spaces（筛选项）</td><td>已登录</td></tr>
+            <tr><td><b>文档详情</b></td><td class="mono">/documents/[docId]</td><td>状态机可视化（只认当前真实状态）、manifest（可见性清单表）与版本卡、解析预览、所属空间；admin 有删除/撤版/ACL/重索引入口</td><td class="mono">GET /documents/:id + GET /documents/:id/preview（仅 current/fallback；admin 可指定版本）；AutoRefresh 轮询直到状态稳定</td><td>可见者；admin 全量</td></tr>
+            <tr><td><b>上传</b></td><td class="mono">/upload</td><td>multipart 选文件 + 目标空间 + 业务属性；提交后提示文档所在空间，可跳详情页看状态机</td><td class="mono">GET /spaces（服务端，列出当前身份可上传的空间）；POST documents（multipart，带 space_id，经 /api/proxy）；admin 可补 PATCH documents/:id/governance</td><td>已登录</td></tr>
+            <tr><td><b>问答</b></td><td class="mono">/ask</td><td>问题、as_of、业务域；答案 claims、证据抽屉（证据带所属空间）、反馈按钮</td><td class="mono">POST query；GET query/evidence/:id（抽屉）；POST feedback</td><td>已登录</td></tr>
+            <tr><td><b>管理首页</b></td><td class="mono">/admin</td><td>文档治理：业务属性、所属空间（移动）、ACL 编辑（文档自己的规则可改，继承自空间的规则只读列出）、版本操作</td><td class="mono">GET /documents、GET /documents/:id、POST admin/acl/lookup、GET /spaces、PATCH documents/:id/space、PUT documents/:id/acl 等</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>空间管理</b></td><td class="mono">/admin/spaces</td><td>新建空间、改名称与描述、删除空空间；在空间上配置空间级授权（整体替换）；文档数可点到按空间筛选的文档列表</td><td class="mono">GET/POST/PATCH/DELETE /spaces、GET/PUT /spaces/:id/acl、GET admin/identity/groups|users（添加主体时搜索）</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>身份与权限</b></td><td class="mono">/admin/identity</td><td>用户与用户组管理（产品化 P0-1）</td><td class="mono">/admin/identity/*</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>授权矩阵</b></td><td class="mono">/admin/access</td><td>文档 × 用户的规则一览与批量编辑；格子里是文档自己的规则，格子下方标出从所属空间继承的允许/拒绝（只读）；可按空间筛选</td><td class="mono">POST admin/acl/lookup（own / inherited 分层）、PUT documents/:id/acl、POST admin/acl/batch、GET /spaces</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>复核队列</b></td><td class="mono">/admin/review</td><td>quality_review 条目；approve/reject</td><td class="mono">GET 复核队列 + POST /admin/quality-review/:id/decision</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>反馈队列</b></td><td class="mono">/admin/feedback</td><td>反馈类型、query 模式、证据有效性、脱敏摘要</td><td class="mono">GET /admin/feedback（服务端逐条懒复核有效性）</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>运维操作</b></td><td class="mono">/admin/ops</td><td>ACL 代际提升、蓝绿重建、配额调整、任务/死信查看</td><td class="mono">GET /admin/jobs?limit=100、GET /admin/quotas/:tenant、POST admin/authz/bump、POST admin/index/rebuild、PUT admin/quotas/:tenant</td><td class="mono">kb-admin</td></tr>
@@ -313,6 +316,8 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         但隐藏入口不是安全边界——后端仍然用 <span class="mono">requireAdmin</span> 校验角色。
         E2E 断言 alice 落地工作台后权限上下文卡显示
         <span class="mono">user:…/tenant:a/group:finance</span>，且侧边栏没有「文档治理」。
+        <strong>2026-11-25 补充：</strong>侧边栏「平台」组现有 身份与权限 / 空间管理 / 授权矩阵 / 运维 / 评测中心 五项；
+        空间管理的入口同样只对 admin 渲染，普通用户直达 <span class="mono">/admin/spaces</span> 得到 403。
       </p>
 
       <h2 data-kicker="Flows" id="sec-flows">流程一：上传与状态机可视化</h2>
@@ -493,8 +498,11 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="dir">apps/web/src/app/(main)/ — 页面（App Router 路由组）</div>
         <div class="note">documents/page.tsx — 文档列表（服务端 apiJson + 逐文档 PDP 结果渲染）</div>
         <div class="note">documents/[docId]/page.tsx — 详情：状态机可视化 + manifest + 预览 + AutoRefresh</div>
-        <div class="note">upload/UploadForm.tsx — multipart 上传表单（客户端组件）</div>
-        <div class="note">ask/AskPanel.tsx — 问答 + 证据抽屉（openEvidence）+ 反馈提交</div>
+        <div class="note">upload/UploadForm.tsx — multipart 上传表单（客户端组件；目标空间下拉，留空落默认空间）</div>
+        <div class="note">ask/AskPanel.tsx — 问答 + 证据抽屉（openEvidence）+ 反馈提交；证据与抽屉里显示所属空间</div>
+        <div class="note">admin/spaces/SpacesPanel.tsx — 空间管理（客户端组件）：增删改 + 空间级授权编辑（整体替换）</div>
+        <div class="note">admin/access/AccessMatrix.tsx — 授权矩阵：格子是文档自己的规则，继承的规则只读标出，不参与写回</div>
+        <div class="note">admin/AdminDocOps.tsx — 文档治理面板：规则按 own / inherited 分层读取，移动空间后重读继承的规则</div>
         <div class="note">admin/ + admin/{review,feedback,ops,wiki…} — 管理系列页面</div>
         <div class="dir">apps/web/src/components/ — 共享组件</div>
         <div class="note">SafeMarkdown.tsx — 无 dangerouslySetInnerHTML 的安全 Markdown 渲染器</div>
@@ -534,6 +542,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
           <tbody>
             <tr><td>文档列表/搜索</td><td class="mono">GET /documents?q=...</td><td>admin 看本租户全量；普通用户逐文档 PDP</td></tr>
             <tr><td>ACL 编辑</td><td class="mono">POST /admin/acl</td><td>整体替换；deny 优先由 PDP 保证</td></tr>
+            <tr><td>读取文档的规则</td><td class="mono">POST /admin/acl/lookup</td><td>按 own / inherited 分层返回；界面只把 own 交给编辑器（继承的规则回写会被固化成文档级规则）</td></tr>
+            <tr><td>空间管理</td><td class="mono">GET/POST/PATCH/DELETE /spaces、GET/PUT /spaces/:id/acl</td><td>仅 kb-admin；默认空间不可改名、不可删；非空空间不可删；空间规则变更立即生效，索引异步收敛</td></tr>
+            <tr><td>移动文档</td><td class="mono">PATCH /documents/:docId/space</td><td>仅 kb-admin；移动后文档继承新空间的规则，授权判定立即按新规则执行</td></tr>
             <tr><td>授权代际提升</td><td class="mono">POST /admin/authz/bump</td><td>组变更后让缓存失效</td></tr>
             <tr><td>解析质量复核</td><td class="mono">POST /admin/quality-review/:id/decision</td><td>approve → quality_checked；reject → failed</td></tr>
             <tr><td>删除文档</td><td class="mono">DELETE /documents/:docId</td><td>同步栅栏 + tombstone（墓碑：删除/撤权先立碑阻断，物理清理异步慢慢做）；异步清理</td></tr>
@@ -567,7 +578,7 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <li>支持子集：标题、列表、代码块、粗体/斜体、行内代码、链接、段落；不支持任意 HTML。</li>
       </ul>
 
-      <h2 data-kicker="E2E">E2E：11 条用例，跑真实链路</h2>
+      <h2 data-kicker="E2E">E2E：18 条用例，跑真实链路</h2>
       <p>
         Playwright（浏览器自动化测试框架）用例不是 mock 数据，而是真实使用 Keycloak、真实上传 fixture（固定的测试样本文件）、真实 ClamAV（开源病毒扫描引擎）、
         真实 Worker（后台工作进程）解析、真实索引与查询。这种 E2E（端到端测试：从浏览器 UI 一路打到真实后端）
@@ -582,7 +593,8 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="timeline-item"><b>bob 对照</b><span>列表/详情 404；问答零泄露；管理页 403。</span></div>
         <div class="timeline-item"><b>admin 反馈队列</b><span>看到有效反馈与脱敏摘要；不包含证据原文数值。</span></div>
         <div class="timeline-item bad"><b>admin 删除</b><span>删除文档后反馈级联失效、不回显摘要；alice 立即不可见。</span></div>
-        <div class="timeline-item ok"><b>结果</b><span>14/14（2026-11-24：原 11 条 + 身份与权限流程 3 条）。</span></div>
+        <div class="timeline-item"><b>空间流程（产品化 P0-2）</b><span>成员看不到文档 → 管理员新建空间、在空间上给用户组授权、把文档移进空间 → 授权矩阵里显示「继承允许」→ 成员看得到，列表与详情带空间名 → 空间改成拒绝后成员立即看不到 → 被授权的成员可上传到该空间，撤权后上传表单不再提供它 → 清空后删除空间。</span></div>
+        <div class="timeline-item ok"><b>结果</b><span>18/18（2026-11-25：原 11 条 + 身份与权限流程 3 条 + 空间流程 4 条）。</span></div>
       </div>
 
       <h3>E2E 里的三个“反作弊”设计</h3>
@@ -601,9 +613,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         </p>
       </div>
 
-      <h2 data-kicker="Verification">验收：14 + 5 + 5</h2>
+      <h2 data-kicker="Verification">验收：18 + 5 + 5</h2>
       <div class="grid grid-3">
-        <div class="card accent"><div class="card-kicker">test-e2e</div><h4>14/14</h4><p>登录、上传、状态机、问答、证据、反馈、bob 零泄漏、管理页 403、删除级联；身份与权限：管理入口仅管理员可见、建组建用户拉人、授权前后可见面变化、移出组后回登录页（产品化 P0-1 新增 3 条）。</p></div>
+        <div class="card accent"><div class="card-kicker">test-e2e</div><h4>18/18</h4><p>登录、上传、状态机、问答、证据、反馈、bob 零泄漏、管理页 403、删除级联；身份与权限：管理入口仅管理员可见、建组建用户拉人、授权前后可见面变化、移出组后回登录页（产品化 P0-1 新增 3 条）；空间：空间级授权、两级拒绝、带空间名、上传选空间、删除空间（产品化 P0-2 新增 4 条）。三档宽度（1440 / 768 / 390）下，空间管理（含展开的管理面板）、授权矩阵、文档治理、上传、文档库这 8 个页面视图的横向溢出均为 0。</p></div>
         <div class="card teal"><div class="card-kicker">test-feedback</div><h4>5/5</h4><p>提交 201；幂等重放；伪造 answer_hash 409；他人 query_id 404；挂靠证据 400；摘要脱敏；撤权/删除级联。</p></div>
         <div class="card purple"><div class="card-kicker">test-documents-preview</div><h4>5/5</h4><p>文件名保留、q 搜索、解析预览、业务域过滤、删除后普通用户列表隐藏。</p></div>
       </div>
@@ -612,7 +624,7 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;Step 7 验收（台账记录）</span></div>
         <pre><code>$ make up          <span class="c"># 八个服务 healthy，含 web:3300/healthz</span>
 $ make migrate     <span class="c"># 应用 014</span>
-$ make test-e2e    <span class="c"># 14/14（2026-11-24；Step 7 当时为 11/11，两轮稳定）</span>
+$ make test-e2e    <span class="c"># 18/18（2026-11-25；11-24 为 14/14；Step 7 当时为 11/11，两轮稳定）</span>
 $ make test-feedback # 5/5
 $ make test-documents-preview # 5/5
 
@@ -642,6 +654,8 @@ lint / typecheck exit 0</code></pre>
             <tr><td>每次导航多出十几次 /me</td><td>Next 对每个被预取的链接会在后台再渲染一遍布局，且不带可辨识的预取信号（内部请求头在 <span class="mono">headers()</span> 里已被剥掉，经 middleware 转存也不行——后台那次渲染不带它）</td><td>同一 token 的并发探测合并；只缓存被拒的结论</td></tr>
             <tr><td>续期后浏览器打不开页面</td><td>重定向用了绝对地址，而请求里的 origin 是容器内部的 <span class="mono">0.0.0.0:3000</span></td><td>跳转用相对地址</td></tr>
             <tr><td>测出来「修复后调用反而更多」</td><td>用 <span class="mono">docker compose logs --since &lt;UTC 时间戳&gt;</span> 截时间窗，实际返回的是整段日志</td><td>在脚本里记录精确时间窗，按日志里的时间戳过滤</td></tr>
+            <tr><td>上传页选了文件，「上传」按钮一直是灰的（E2E 点按钮超时）</td><td>页面是服务端渲染的，脚本加载完成之前表单已经能操作；这期间选的文件触发不了 React 的 onChange，状态停在「没有文件」。实测注水完成比 load 事件晚约 300 毫秒（三轮 373 / 378 / 370 毫秒），慢网络下真人也会遇到</td><td>表单挂载后以 <span class="mono">&lt;input&gt;</span> 里的实际内容补一次状态（<span class="mono">upload/UploadForm.tsx</span>）</td></tr>
+            <tr><td>文档移到别的空间后，治理面板里「继承自空间的规则」没跟着变</td><td>移动只刷新了文档属性，客户端组件实例没变，状态里还是旧空间的规则</td><td>继承的规则跟着「所属空间」重读（<span class="mono">admin/AdminDocOps.tsx</span>）</td></tr>
           </tbody>
         </table>
       </div>
@@ -676,7 +690,8 @@ lint / typecheck exit 0</code></pre>
         <p><b>对应提交：</b><span class="mono">7199399 step(7): 完整可用 Web UI 与管理页、反馈 API 与 Playwright E2E</span>；复核修复 <span class="mono">c1271e1</span>。</p>
         <p><b>关键文件：</b><span class="mono">apps/web/src/lib/{session,auth,keycloak,api,client,env}.ts</span>、<span class="mono">apps/web/src/app/api/{auth,proxy}</span>、<span class="mono">apps/web/src/app/(main)/*</span>、<span class="mono">apps/api/src/services/feedbackService.ts</span>、<span class="mono">tests/e2e/main-flow.spec.ts</span>。</p>
         <p>本页事实来源：真实代码勘误（2026-11）。
-        2026-11-24 勘误：登录态改以 API 是否仍接受 token 为准，续期与清登录态移到 Route Handler（<span class="mono">/api/auth/renew</span>），页面渲染只读——见 <a href="#sec-session">页面请求的会话校验与续期</a>；新增 middleware 传当前路径；e2e 计数 11 → 14。</p>
+        2026-11-24 勘误：登录态改以 API 是否仍接受 token 为准，续期与清登录态移到 Route Handler（<span class="mono">/api/auth/renew</span>），页面渲染只读——见 <a href="#sec-session">页面请求的会话校验与续期</a>；新增 middleware 传当前路径；e2e 计数 11 → 14。
+        2026-11-25 勘误（产品化 P0-2）：新增空间管理页；授权矩阵标出从空间继承的规则并可按空间筛选；文档治理面板把文档自己的规则与继承的规则分开、新增移动空间；上传表单可选目标空间；文档库与问答证据带出所属空间；e2e 计数 14 → 18。</p>
       </div>
     </div>
   </main>

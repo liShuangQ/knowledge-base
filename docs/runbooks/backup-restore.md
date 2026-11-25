@@ -32,8 +32,9 @@ make backup-restore-check   # = 备份 → scripts/restore-drill.sh 对账
 
 演练内容（全程不写生产卷/库）：
 
-1. **PG**：`pg_restore` 到临时库 `kb_drill_<ts>`，对 20 张表逐表行数对账
-   （含 wiki_claim/wiki_claim_source_ref/wiki_dependency_edge 血缘表），
+1. **PG**：`pg_restore` 到临时库 `kb_drill_<ts>`，对 22 个对象逐个行数对账
+   （空间模型加入之前是 19 张表；现在多了 `space`、`space_acl` 两张表与视图 `source_acl_effective`——
+   视图也进清单，恢复后它的行数不一致就说明文档的空间归属或空间规则有缺失），
    并执行 claim→source_ref→page 三表 Join 验证血缘可读；
 2. **RustFS**：解包到临时卷、起一次性 RustFS 容器（49090），对象数与
    生产一致、抽样对象 sha256 字节一致；

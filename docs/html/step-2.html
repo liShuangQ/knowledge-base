@@ -372,7 +372,8 @@
         ACL（Access Control List，访问控制列表：贴在某份文档上的允许/拒绝规则清单）
         存在 <span class="mono">source_acl</span> 表（DDL 建表语句见
         <span class="mono">infra/migrations/004_source_acl.sql</span>），一行一条规则。
-        约束全部在数据库层声明：
+        产品化 P0-2 起文档还可以从<strong>所属空间</strong>继承规则（存在 <span class="mono">space_acl</span> 表，形制相同，
+        见下文 <a href="#sec-spaces">空间与空间级授权</a>）；本节先讲文档自己的规则。约束全部在数据库层声明：
       </p>
 
       <div class="code-block">
@@ -407,19 +408,20 @@
       <h3>规则怎么写进去：replaceAcl 与上传者 ACL</h3>
       <p>
         ACL 的写入口只有两个。<strong>其一</strong>是管理 API 的 <span class="mono">replaceAcl</span>
-        （<span class="mono">packages/policy/src/store.ts:92-147</span>）：
+        （<span class="mono">packages/policy/src/store.ts:108-163</span>）：
         同一数据库事务（transaction：一组要么全成功要么全回滚的数据库操作）里先
         <span class="mono">DELETE</span> 该文档全部旧规则、再逐条 <span class="mono">INSERT</span> 新规则，
         标记 <span class="mono">acl_source='local-admin-api'</span>——整体替换、无半更新状态。
-        <strong>其二</strong>是上传时的确定性授权（<span class="mono">apps/api/src/services/uploadService.ts:203-209</span>）：
+        <strong>其二</strong>是上传时的确定性授权（<span class="mono">apps/api/src/services/uploadService.ts:268-277</span>）：
       </p>
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/services/uploadService.ts:203-209（节选）</span></div>
-        <pre><code><span class="c">// 上传者获得确定性 allow 规则（PDP 是唯一裁决，代码不绕过 ACL）</span>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;apps/api/src/services/uploadService.ts:268-277（节选）</span></div>
+        <pre><code><span class="c">// 上传者获得确定性 allow 规则（PDP 是唯一裁决，代码不绕过 ACL）；</span>
+<span class="c">// 仅文档创建者（或 owner 本人）授予——他人追加版本不再自动获得授权</span>
 <span class="k">await</span> client.query(
   <span class="s">`INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, acl_source)
    VALUES ($1, $2, 'user', $3, 'allow', 'upload-owner')
-   ON CONFLICT DO NOTHING`</span>,
+   ON CONFLICT (tenant_id, doc_id, principal_type, principal_id) DO NOTHING`</span>,
   [tenantId, docId, principal.principal_id],
 );</code></pre>
       </div>
@@ -446,13 +448,15 @@
             <tr><td>临时禁读某人</td><td><span class="mono">user:carol deny</span></td><td>即使 carol 在 finance 组，仍然拒绝</td></tr>
             <tr><td>租户全员可见</td><td><span class="mono">tenant:tenant:a allow</span></td><td>tenant:a 所有主体可读</td></tr>
             <tr><td>没有任何 allow</td><td>（空规则）</td><td>拒绝；文档也不能进入查询索引</td></tr>
+            <tr><td>整个空间共享</td><td>所属空间上：<span class="mono">group:finance allow</span></td><td>空间内每篇文档对 finance 组可读（产品化 P0-2，<a href="#sec-spaces">下文详讲</a>）</td></tr>
           </tbody>
         </table>
       </div>
 
       <h3>一个容易忽略的细节：tenant 级规则必须指回本租户</h3>
       <p>
-        <span class="mono">validateEntries()</span>（<span class="mono">store.ts:43-48</span>）会拒绝
+        <span class="mono">validateAclEntries()</span>（<span class="mono">store.ts:32-67</span>，租户级规则检查在
+        <span class="mono">:52-57</span>）会拒绝
         <span class="mono">principal_type=tenant</span> 但 <span class="mono">principal_id != tenant_id</span>
         的规则。否则管理员可以写一条“tenant:b allow”到 tenant:a 的文档上，
         虽然 PDP 仍会先做跨租户检查，但这条脏数据会在后续审计、索引 token 里制造混乱。
@@ -787,6 +791,179 @@ $ make ci                       <span class="c"># eval-ci 6 门禁 + eval-securi
   <span class="c"># EXIT=0</span></code></pre>
       </div>
 
+      <h2 data-kicker="Spaces" id="sec-spaces">空间与空间级授权（产品化 P0-2，ADR-0007）</h2>
+      <p>
+        <strong>为什么需要：</strong>此前文档在租户下平铺，授权只有「一篇文档一组规则」。一个部门几百份文件要给同一个组开权限，
+        就得逐篇写规则，撤权也得逐篇撤。空间（Space）是租户下的第一级分区：把文档放进空间，在空间上写一条规则，
+        空间内每篇文档都继承（inherit：不自己写规则，而是沿用所属上级对象的规则）它。
+        v1 是扁平的——空间不嵌套，不做目录树。
+      </p>
+      <p>
+        <strong>语义只有一句话：</strong>文档的有效规则 = 文档自己的规则 ∪ 所属空间的规则。
+        PDP 不改——它仍然是对一组规则求值的纯函数，拒绝优先、没有匹配的允许就拒绝。两边合并后自然得到下面四种结果，
+        每一种都有集成测试对着（<span class="mono">apps/api/test/spaces.test.ts</span>）：
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>文档自己的规则</th><th>所属空间的规则</th><th>结果</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>无</td><td>无</td><td>拒绝</td><td>与引入空间之前完全一致；文档也进不了查询索引</td></tr>
+            <tr><td>无</td><td><span class="mono">finance 组 allow</span></td><td>finance 组可读，其他人拒绝</td><td>空间内每篇文档自动得到这条规则</td></tr>
+            <tr><td><span class="mono">finance 组 deny</span></td><td><span class="mono">finance 组 allow</span></td><td>拒绝</td><td>文档级的拒绝盖过空间级的允许（给个别人开例外时用）</td></tr>
+            <tr><td><span class="mono">alice allow</span></td><td><span class="mono">finance 组 deny</span>（alice 在组里）</td><td>拒绝</td><td>只要命中一条拒绝就拒绝：文档级规则挑不掉空间级的拒绝</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">设计决策：读规则只读一个视图，不在各处手写「文档规则 + 空间规则」</div>
+        <p>
+          备选方案「每个空间对应一个用户组，授权 = 入组」没有采用：组关系写在 access token 里，撤权做不到即时；
+          空间级拒绝得逐篇落规则，与「按空间批量管理」的目标相悖；还把「谁能看这个空间」（数据库里的策略）
+          和「用户是谁」（Keycloak 里的身份）混在了一起。
+        </p>
+        <p>
+          采用的做法是在数据库里建一个视图（view：一条存起来的查询，读它等于读查询结果）
+          <span class="mono">source_acl_effective</span>：文档自己的全部规则，并上每条空间规则展开到空间内的每篇文档。
+          凡是用规则做授权判定或计算索引 token 的地方一律读它——策略库的两个取规则函数是 PDP 的全部规则来源，
+          索引器、对账、Wiki 编译也都从这里取。这样「漏改某个直查 <span class="mono">source_acl</span> 的读取点」这类错误
+          从结构上就不会发生：默认空间没有任何规则，所以存量文档的有效规则与切换前一致，评测基线不变。
+        </p>
+      </div>
+
+      <h3>运转流程：在空间上保存一条授权规则，从点击到生效</h3>
+      <p>主流程六步；每步仍是五要素：触发 → 做什么 → 数据/状态变成什么样 → 代码在哪 → 失败会怎样。</p>
+
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="管理员在空间管理里保存规则。租户取自调用方主体，请求里没有 tenant 参数；不是 kb-admin 直接 403。"><b>① 提交规则</b><span>PUT /spaces/:id/acl</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="同一个数据库事务里：锁住空间行，先删后插规则，再对空间内每篇文档写一条 acl.replaced 事件。任一步出错整体回滚。"><b>② 一个事务写完</b><span>规则 + 事件同生共死</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="提交之后提升整个租户的授权代际并失效查询缓存，写一行安全审计（只记动作、对象 id、条数）。"><b>③ 代际与缓存</b><span>旧缓存立即作废</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="此后的每一次授权判定都从有效规则视图取规则，所以新规则立即生效，不依赖后面两步。"><b>④ 判定立即正确</b><span>PDP 读有效规则视图</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="后台任务消费 acl.replaced：重算索引的预过滤 token 和 Wiki claim 的 token。这一步是异步的，可能滞后。"><b>⑤ 索引异步收敛</b><span>reindex_doc_acl</span></span>
+          <span class="arrow">→</span>
+          <span class="node dark" data-note="收敛前的窗口里：新授予的允许暂时搜不到（少暴露），撤销与拒绝已被第④步拦住（不会多暴露）。"><b>⑥ 窗口内的安全性</b><span>只会少暴露</span></span>
+        </div>
+      </div>
+
+      <div class="timeline">
+        <div class="timeline-item"><b>① 提交规则</b><span><strong>触发：</strong>控制台 <span class="mono">PUT /spaces/:spaceId/acl</span>，请求体是一份完整的规则集。<strong>做什么：</strong>先做纯校验——主体类型、效果、同一主体在一份规则集里只能出现一次、租户级规则只能指回本租户。<strong>代码：</strong><span class="mono">apps/api/src/routes/spaces.ts:189-226</span>、<span class="mono">packages/policy/src/store.ts:32-67</span>。<strong>失败：</strong>非 <span class="mono">kb-admin</span> → 403；规则不合法 → 400；空间不存在或不属于调用方租户 → 404（两种情况同一句话，不透露存在性）。</span></div>
+        <div class="timeline-item"><b>② 一个事务写完</b><span><strong>做什么：</strong>锁住空间行（同一空间的规则变更串行化），先删后插 <span class="mono">space_acl</span>，再查出空间内全部文档，给每篇写一条 <span class="mono">acl.replaced</span> 事件。<strong>数据：</strong>规则落库；事件与规则在同一个事务里提交。<strong>代码：</strong><span class="mono">apps/api/src/services/spaceService.ts:395-451</span>。<strong>失败：</strong>任一步出错整体回滚，不会出现「规则改了、事件没发」的陈旧索引。</span></div>
+        <div class="timeline-item"><b>③ 代际与缓存</b><span><strong>做什么：</strong>提升整个租户的授权代际、失效该租户的查询缓存、写安全审计。<strong>数据：</strong>该租户所有主体手里的旧缓存判定作废。<strong>代码：</strong><span class="mono">spaceService.ts:453-464</span>。<strong>失败：</strong>审计写入失败只记日志，不影响已提交的规则。</span></div>
+        <div class="timeline-item ok"><b>④ 判定立即正确</b><span><strong>做什么：</strong>PDP 取规则的两个函数都读视图 <span class="mono">source_acl_effective</span>，PDP 本身一行没改。<strong>代码：</strong><span class="mono">store.ts:170-183</span>、<span class="mono">:212-249</span>、<span class="mono">packages/policy/src/pdp.ts:72</span>。<strong>失败：</strong>文档或租户不存在 → 照旧拒绝（fail closed）。</span></div>
+        <div class="timeline-item"><b>⑤ 索引异步收敛</b><span><strong>做什么：</strong>后台把 <span class="mono">acl.replaced</span> 分发成 <span class="mono">reindex_doc_acl</span> 任务，按有效规则重算索引的预过滤 token，并重算 Wiki claim 的 token。<strong>数据：</strong>空间级允许的主体出现在空间内每篇文档的 token 里；拒绝规则不进 token（由第④步在查询期拦）。<strong>代码：</strong><span class="mono">apps/api/src/services/indexService.ts:120-176</span>、<span class="mono">packages/retrieval/src/acl.ts:15</span>、<span class="mono">indexer.ts:731</span>、<span class="mono">wikiService.ts:1893</span>。<strong>失败：</strong>任务重试，超限进死信；对账能发现没收敛的文档。</span></div>
+        <div class="timeline-item warn"><b>⑥ 窗口内的安全性</b><span><strong>做什么：</strong>什么都不会做——窗口期的安全性来自前两步的分工。token 里只有允许规则的主体：新加的允许在 token 更新前搜不到，是少暴露；撤销与拒绝靠第④步的查询期复核，立即生效。<strong>验证：</strong><span class="mono">apps/api/test/spaces-index.test.ts</span> 在真实索引上断言了「重算之前索引不变、对账能发现、重算之后转绿」。</span></div>
+      </div>
+
+      <div class="analogy">
+        <div class="analogy-title">类比：部门资料室</div>
+        <p>
+          空间像一间资料室：门口贴着一张准入名单（空间级规则），室内每份文件上还可以单独贴批注（文档级规则）。
+          门口名单写「财务部可进」，室内所有文件财务部都能看；某份文件上单独写「张三可看」，张三就能看这一份。
+          但只要门口名单或文件批注里任何一处写了「李四不准看」，李四就看不了——批注盖不住门口的「不准」，
+          门口的「可进」也盖不住批注上的「不准」。
+        </p>
+      </div>
+
+      <h3>数据长什么样</h3>
+      <p>视图的定义（<span class="mono">infra/migrations/021_spaces.sql:70-79</span>，按迁移文件整理）。同一篇文档的同一个主体可能同时有文档级与空间级两行——例如文档级允许 + 空间级拒绝——两行都返回，由「拒绝优先」裁决：</p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;source_acl_effective（节选）</span></div>
+        <pre><code><span class="k">CREATE OR REPLACE VIEW</span> source_acl_effective <span class="k">AS</span>
+<span class="k">SELECT</span> tenant_id, doc_id, principal_type, principal_id, effect, security_domain, acl_source,
+       <span class="s">'document'</span>::text <span class="k">AS</span> scope
+  <span class="k">FROM</span> source_acl
+<span class="k">UNION ALL</span>
+<span class="k">SELECT</span> d.tenant_id, d.doc_id, a.principal_type, a.principal_id, a.effect, a.security_domain, a.acl_source,
+       <span class="s">'space'</span>::text <span class="k">AS</span> scope
+  <span class="k">FROM</span> space_acl a
+  <span class="k">JOIN</span> source_document d <span class="k">ON</span> d.tenant_id = a.tenant_id <span class="k">AND</span> d.space_id = a.space_id;</code></pre>
+      </div>
+      <p>在空间上保存规则的响应，以及授权矩阵读取一篇文档时的分层结果（示意样例，字段以 <span class="mono">routes/spaces.ts</span>、<span class="mono">routes/governance.ts</span> 为准）：</p>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;PUT /spaces/sp-3f9a1c2b7d40/acl → 200　·　POST /admin/acl/lookup → 200</span></div>
+        <pre><code>{ <span class="s">"count"</span>: <span class="n">2</span>,            <span class="c">// 写入的规则条数</span>
+  <span class="s">"affected_docs"</span>: <span class="n">3</span>,   <span class="c">// 空间内继承新规则的文档数（每篇一条 acl.replaced）</span>
+  <span class="s">"bumped"</span>: <span class="n">12</span>,           <span class="c">// 授权代际被提升的主体数（它们的查询缓存已失效）</span>
+  <span class="s">"request_id"</span>: <span class="s">"..."</span> }
+
+{ <span class="s">"items"</span>: [{
+    <span class="s">"doc_id"</span>: <span class="s">"doc:travel-policy"</span>, <span class="s">"exists"</span>: <span class="k">true</span>,
+    <span class="s">"space_id"</span>: <span class="s">"sp-3f9a1c2b7d40"</span>,
+    <span class="s">"own"</span>: [ { <span class="s">"principal_type"</span>: <span class="s">"user"</span>, <span class="s">"principal_id"</span>: <span class="s">"user:alice"</span>,   <span class="c">// 文档自己的规则：矩阵里改的是这一层</span>
+                  <span class="s">"effect"</span>: <span class="s">"allow"</span>, <span class="s">"security_domain"</span>: <span class="k">null</span> } ],
+    <span class="s">"inherited"</span>: [ { <span class="s">"principal_type"</span>: <span class="s">"group"</span>, <span class="s">"principal_id"</span>: <span class="s">"group:finance"</span>, <span class="c">// 来自所属空间，只读</span>
+                    <span class="s">"effect"</span>: <span class="s">"allow"</span>, <span class="s">"security_domain"</span>: <span class="k">null</span> },
+                  { <span class="s">"principal_type"</span>: <span class="s">"user"</span>,  <span class="s">"principal_id"</span>: <span class="s">"user:carol"</span>,
+                    <span class="s">"effect"</span>: <span class="s">"deny"</span>,  <span class="s">"security_domain"</span>: <span class="k">null</span> } ] }],
+  <span class="s">"request_id"</span>: <span class="s">"..."</span> }</code></pre>
+      </div>
+      <div class="callout danger">
+        <div class="callout-title">为什么矩阵读取必须把「自己的」和「继承的」分开返回</div>
+        <p>
+          矩阵单元格写回时提交的是「这篇文档自己的完整规则集」。如果把继承来的规则也混在里面回写，
+          它们会被固化成文档级规则——之后在空间上把规则撤掉，这篇文档上那份副本仍然生效，撤权就撤不干净。
+          所以读取接口分成 <span class="mono">own</span> 与 <span class="mono">inherited</span> 两层，界面只把 <span class="mono">own</span> 交给编辑器，
+          继承的规则只读标出（<span class="mono">apps/api/src/services/aclService.ts:202</span>）。
+        </p>
+      </div>
+
+      <h3>权限纪律：五件事都在服务端代码里</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>场景</th><th>服务端怎么做</th><th>代码</th></tr></thead>
+          <tbody>
+            <tr><td>非管理员往空间里上传</td><td>上传事务内裁决：管理员可传本租户任意空间；其他人只能传默认空间，或对其有空间级允许且无拒绝的空间。裁决通过后才建档，并锁住空间行到事务结束</td><td><span class="mono">spaceService.ts:543</span>、<span class="mono">uploadService.ts:186-211</span></td></tr>
+            <tr><td>给既有文档追加版本</td><td>不改文档的空间归属，也不看目标空间的写权限——能不能追加由「对这篇文档可不可见」决定</td><td><span class="mono">uploadService.ts:217-233</span></td></tr>
+            <tr><td>普通用户能看到哪些空间</td><td><span class="mono">GET /spaces</span> 只返回默认空间 + 对其有空间级允许且无拒绝的空间；空间名只在文档本身可见时随文档带出（列表、详情、检索证据），打开证据时重新过 PDP</td><td><span class="mono">spaceService.ts:129</span>、<span class="mono">:208</span>、<span class="mono">queryService.ts:598</span>、<span class="mono">:836</span></td></tr>
+            <tr><td>跨租户的空间</td><td>所有查询以 <span class="mono">(tenant_id, space_id)</span> 定位，租户取自调用方主体；不属于本租户的空间与不存在的空间同款 404</td><td><span class="mono">spaceService.ts:100-121</span></td></tr>
+            <tr><td>改组名 / 删组之后</td><td>规则里的组标识迁移必须同时覆盖文档级与空间级两张表，漏掉任何一张都会让那一层的授权静默失效；受影响文档 = 自己的规则引用该组的 ∪ 所属空间的规则引用该组的</td><td><span class="mono">aclService.ts:110</span>、<span class="mono">:133</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">默认空间：ID 固定为 <span class="mono">default</span>、名字固定为「默认空间」，每个租户恰好一个；由数据库触发器在新建设租户时自动带出，不依赖某条代码路径。它不可改名、不可删除，但可以配置授权规则。</p>
+
+      <h3>空间相关的端点</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>端点</th><th>作用</th><th>谁能调 / 关键约束</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">GET /spaces</td><td>调用方可见的空间</td><td>任何已认证用户；管理员 = 本租户全部，其他人 = 默认空间 + 被授权的空间</td></tr>
+            <tr><td class="mono">POST /spaces</td><td>新建空间</td><td>kb-admin；名称租户内唯一（重名 409）；ID 由服务端生成</td></tr>
+            <tr><td class="mono">PATCH /spaces/:spaceId</td><td>改名称或描述</td><td>kb-admin；默认空间不可改名（400）</td></tr>
+            <tr><td class="mono">DELETE /spaces/:spaceId</td><td>删除空间</td><td>kb-admin；仅限空空间（非空 409 并说明还剩几篇）；默认空间不可删；空间上的规则随空间级联删除</td></tr>
+            <tr><td class="mono">GET /spaces/:spaceId/acl</td><td>查看空间级规则</td><td>kb-admin</td></tr>
+            <tr><td class="mono">PUT /spaces/:spaceId/acl</td><td>整体替换空间级规则</td><td>kb-admin；与 acl.replaced 同事务；最多 200 条</td></tr>
+            <tr><td class="mono">PATCH /documents/:docId/space</td><td>把文档移到另一个空间</td><td>kb-admin；移动后同样发 acl.replaced（继承的规则变了）</td></tr>
+            <tr><td class="mono">POST /admin/acl/lookup</td><td>批量读取文档的规则</td><td>kb-admin；按 own / inherited 分层返回</td></tr>
+            <tr><td class="mono">POST /documents</td><td>上传（multipart 字段 <span class="mono">space_id</span> 可选）</td><td>留空落默认空间；只对本次新建的文档生效（Step 3 详讲）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>验收证据（2026-11-25，真实命令输出）</h3>
+      <div class="grid grid-2">
+        <div class="card accent"><div class="card-kicker">spaces · 15/15</div><h4>空间模型集成测试</h4><p>默认空间语义不变、租户隔离负例、空间级允许、两级拒绝互相覆盖、规则变更后 PDP 立即生效且事件同事务、可见空间范围、分层读取、上传写权限、追加版本不改空间、文档移动、增删改约束、跨租户 404、改组名与删组迁移空间规则、审计。</p></div>
+        <div class="card teal"><div class="card-kicker">spaces-index · 8/8</div><h4>索引 token 收敛</h4><p>真实 PostgreSQL + OpenSearch，mock 嵌入代际：空间允许进出 token、文档移动后 token 与有效规则一致、没有任何允许的文档不进索引、对账能发现未收敛、检索结果与证据详情带出空间且撤权后不可见。</p></div>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;空间相关测试</span></div>
+        <pre><code>$ pnpm exec vitest run test/spaces.test.ts            <span class="c"># apps/api 下；进默认 make test</span>
+  <span class="c"># Tests  15 passed (15)</span>
+
+$ make test-spaces-index                               <span class="c"># 需要切换嵌入代际，单独一个目标</span>
+  <span class="c"># Tests   8 passed (8)</span>
+  <span class="c"># reindex: generation=gen:bdf03807186fe4bd:59 docs=21 chunks=66 skipped=0</span>   <span class="c"># 测完切回真实嵌入代际</span>
+
+$ make test
+  <span class="c"># apps/api test:  Test Files  28 passed (28)      Tests  209 passed (209)</span>
+  <span class="c"># 连同 policy 29 / telemetry 7 / retrieval 46 / agent-harness 41，合计 332 条</span></code></pre>
+      </div>
+
       <h2 data-kicker="Pipeline" id="sec-pipeline">权限如何贯穿每一步：十道门清单</h2>
       <p>
         这是本页最重要的落地视角：Step 2 建好的 PDP 与 ACL 不是“登录时用一次”，
@@ -826,7 +1003,9 @@ $ make ci                       <span class="c"># eval-ci 6 门禁 + eval-securi
         <div class="dir">packages/policy/src/ — 策略包（无框架依赖，可独立测试）</div>
         <div class="note">pdp.ts — PDP 纯函数：六步求值顺序、decideBatch、决策类型定义</div>
         <div class="note">principal.ts — PrincipalContext 结构、buildPrincipalFromClaims、组路径规范化、身份变更栅栏判定 isTokenBeforeFence</div>
-        <div class="note">store.ts — PgPolicyStore：ACL 增删查、租户校验、resolvePrincipal（含栅栏检查）、setIdentityFence、代际提升</div>
+        <div class="note">store.ts — PgPolicyStore：ACL 增删查、租户校验、resolvePrincipal（含栅栏检查）、setIdentityFence、代际提升；取规则的两个函数读有效规则视图（文档级 ∪ 空间级），文档级与空间级共用同一个规则校验 validateAclEntries</div>
+        <div class="dir">packages/retrieval/src/ — 检索适配</div>
+        <div class="note">acl.ts — loadEffectiveAcl：索引 token 的规则来源（同样读有效规则视图）</div>
         <div class="dir">apps/api/src/ — API 侧</div>
         <div class="note">plugins/auth.ts — authenticate / requireAdmin 装饰器：六步认证链路的宿主（栅栏拒绝映射为 401）</div>
         <div class="note">lib/keycloakAdmin.ts — 身份管理通道：服务账号客户端（仅 manage-users），固定文案的错误映射</div>
@@ -837,7 +1016,9 @@ $ make ci                       <span class="c"># eval-ci 6 门禁 + eval-securi
         <div class="note">routes/access.ts — /resources/:docId/access 单资源 PDP 出口（deny 403 不解释）</div>
         <div class="note">routes/documents.ts — 文档列表/详情的元数据出口：admin 豁免与逐文档过滤</div>
         <div class="note">routes/governance.ts — ACL/治理/删除/撤版的 bump 触发点；授权矩阵的批量读写 /admin/acl/lookup、/admin/acl/batch</div>
-        <div class="note">services/aclService.ts — ACL 写入的统一路径：规则与 acl.replaced 同事务；组改名/删组的规则迁移</div>
+        <div class="note">services/aclService.ts — ACL 写入的统一路径：规则与 acl.replaced 同事务；组改名/删组的规则迁移（文档级与空间级两张表都迁）；授权矩阵的分层读取 lookupDocumentAcl</div>
+        <div class="note">services/spaceService.ts — 空间：增删改查、空间级规则整体替换（与 acl.replaced 同事务）、文档移动、上传写权限裁决、文档所属空间的批量查询</div>
+        <div class="note">routes/spaces.ts — /spaces、/spaces/:spaceId/acl、/documents/:docId/space（租户取自主体，请求里没有 tenant 参数）</div>
         <div class="note">services/identityService.ts — 身份与组管理：租户复核、字段白名单、变更即时生效</div>
         <div class="note">routes/adminIdentity.ts — /admin/identity/*：用户与组管理端点（kb-admin，请求里没有 tenant 参数）</div>
         <div class="note">services/uploadService.ts — 上传者 allow ACL 的确定性写入</div>
@@ -845,6 +1026,7 @@ $ make ci                       <span class="c"># eval-ci 6 门禁 + eval-securi
         <div class="note">migrations/004_source_acl.sql — ACL 表 DDL（CHECK 约束 + UNIQUE + 反查索引）</div>
         <div class="note">migrations/008_principal_authz_state.sql — 组快照 + authz_generation + GIN 索引</div>
         <div class="note">migrations/020_identity_fence.sql — 给 principal_authz_state 加 token_not_before（身份变更栅栏）</div>
+        <div class="note">migrations/021_spaces.sql — space / space_acl 两张表、视图 source_acl_effective、新租户自动带出默认空间的触发器</div>
         <div class="note">migrations/009_seed_test_tenants.sql — 种子租户 tenant:a / tenant:b</div>
         <div class="note">keycloak/realm-kb-local.json.tpl — realm 模板：用户/组/角色/客户端/mapper/托管属性/身份管理服务账号</div>
       </div>
@@ -871,7 +1053,11 @@ $ make ci                       <span class="c"># eval-ci 6 门禁 + eval-securi
             <tr><td>控制台生成的初始/重置密码</td><td><span class="mono">Kb-</span> + 20 位随机 + <span class="mono">9a</span>（25 位）</td><td><span class="mono">apps/api/src/services/identityService.ts</span> 的 <span class="mono">generatePassword</span></td><td>固定前后缀保证同时含大写、小写、数字、符号，满足将来的口令复杂度策略；只在响应里出现一次，不落库</td></tr>
             <tr><td class="mono">QUERY_CACHE_TTL_MS</td><td>60_000（&lt;=0 关闭）</td><td>env（<span class="mono">secureCache.ts:174-181</span>）</td><td>调长命中率高但更依赖代际失效机制；设 0 可排查“缓存是否引入异常”</td></tr>
             <tr><td class="mono">QUERY_CACHE_MAX_ENTRIES</td><td>1000 条</td><td>env（同上）</td><td>LRU 容量：调大占内存，调小命中率下降</td></tr>
-            <tr><td>普通用户列表候选集</td><td>200 条</td><td><span class="mono">apps/api/src/routes/documents.ts:260</span></td><td>普通用户列表先取 200 条再 PDP 过滤；超出部分的文档不出现在列表（详情页仍受 PDP 保护）</td></tr>
+            <tr><td>普通用户列表候选集</td><td>200 条</td><td><span class="mono">apps/api/src/routes/documents.ts:314</span></td><td>普通用户列表先取 200 条再 PDP 过滤；超出部分的文档不出现在列表（详情页仍受 PDP 保护）</td></tr>
+            <tr><td>空间名称长度</td><td>1–64 个字符</td><td><span class="mono">apps/api/src/services/spaceService.ts:38</span></td><td>改大：长名称在侧边栏、矩阵里更容易被截断；改小：命名更受约束。名称在租户内唯一</td></tr>
+            <tr><td>空间描述长度</td><td>最多 500 个字符，可为空</td><td><span class="mono">spaceService.ts:39</span></td><td>只影响展示；超长返回 400</td></tr>
+            <tr><td>空间 ID</td><td>服务端生成：<span class="mono">sp-</span> + 12 位十六进制；请求里传入的须匹配 <span class="mono">^[a-z0-9][a-z0-9._-]{0,63}$</span></td><td><span class="mono">spaceService.ts:248</span>、<span class="mono">routes/spaces.ts:46</span>、<span class="mono">uploadService.ts:22</span></td><td>格式不合法直接 400，不做查找；默认空间 ID 固定为 <span class="mono">default</span>（<span class="mono">spaceService.ts:36</span>）</td></tr>
+            <tr><td>一份空间规则集的条数</td><td>最多 200 条</td><td><span class="mono">routes/spaces.ts:200</span></td><td>超出返回 400；空间很大时规则变更的重算量与文档数成正比，与规则条数无关</td></tr>
           </tbody>
         </table>
       </div>
@@ -894,6 +1080,7 @@ $ make ci                       <span class="c"># eval-ci 6 门禁 + eval-securi
             <tr><td class="mono">POST /admin/authz/bump</td><td>提升授权代际</td><td>按 principal 或 group；返回影响数量</td></tr>
             <tr><td class="mono">GET /me</td><td>回显 PrincipalContext</td><td>验证认证链路与“伪造头无效”</td></tr>
             <tr><td class="mono">GET /resources/:docId/access</td><td>单资源 PDP 检查</td><td>allow 200 / deny 403，不解释原因</td></tr>
+            <tr><td class="mono">GET /spaces</td><td>调用方可见的空间</td><td>任何已认证用户；产品化 P0-2，空间相关端点见 <a href="#sec-spaces">上文章节</a></td></tr>
           </tbody>
         </table>
       </div>
@@ -963,7 +1150,7 @@ $ make test-security
 $ make test-acl-matrix
 # 20/20 通过（2026-11-24；Step 2 当时为 14/14）
 
-$ make test          # 回归 315/315（2026-11-24；Step 2 当时为 29/29）
+$ make test          # 回归 332/332（2026-11-25；11-24 为 315/315；Step 2 当时为 29/29）
 $ make lint          # exit 0
 $ make typecheck     # exit 0</code></pre>
       </div>
@@ -994,6 +1181,12 @@ $ make typecheck     # exit 0</code></pre>
             <tr><td>改了组名，全组成员突然失去访问</td><td>规则里引用的是 <span class="mono">group:组名</span>，只改 Keycloak 不迁规则就留下无人能匹配的孤儿规则</td><td>改名与规则迁移是同一个操作，且先改 PG 再改 Keycloak（<span class="mono">identityService.ts:645</span>）</td></tr>
             <tr><td>身份变更后那一秒内登录仍被拒</td><td>栅栏按秒取整，变更所在那一秒内签发的 token 一律拒绝（fail closed）</td><td>属预期；Web 端会等到下一秒自动续一次</td></tr>
             <tr><td>上传者“看不到自己刚传的文档”</td><td>列表候选集 200 条之外（H2 起已改为循环取全量候选，封顶 2000）</td><td>上传者 ACL 本身已写入；列表翻页或直接访问详情</td></tr>
+            <tr><td>上传到不存在的空间返回 500</td><td>目标空间的存在性检查原先排在建档之后，先撞上了外键约束</td><td>空间校验与写权限裁决提到建档之前，在上传事务内完成：不存在的空间 404、无写权限 403（<span class="mono">uploadService.ts:186-211</span>）</td></tr>
+            <tr><td>同一主体在一份规则集里既有允许又有拒绝，保存返回 500</td><td>两张规则表的唯一约束都是（租户、对象、主体类型、主体 ID），重复主体直接撞唯一键</td><td>校验前置：重复主体返回 400（<span class="mono">store.ts:59-65</span>）</td></tr>
+            <tr><td>索引里用户组的 token 是 <span class="mono">group:group:finance</span>（双前缀）</td><td>token = 主体类型:主体 ID，而组这个主体的 ID 本身就形如 <span class="mono">group:组名</span></td><td>测试里的期望值一律由规则推导（<span class="mono">spaces-index.test.ts</span> 的 <span class="mono">tokenOf</span>），不手写</td></tr>
+            <tr><td><span class="mono">make test</span> 里 wiki 用例失败，单独跑却是绿的</td><td>排在前面的用例文件对共享租户的默认空间整体替换了规则：默认空间里有全部存量文档，每篇一条重算事件，被后面文件的执行器认领成优先级更高的任务，把 wiki 编译挤出了它固定的处理批次</td><td>用例只在文档很少的租户上验证默认空间，先读出原有规则再原样放回；入队的任务在 afterAll 清掉（<span class="mono">spaces.test.ts</span>）</td></tr>
+            <tr><td>跑过 E2E 之后，空间用例的审计断言失败</td><td>断言的是「最近 15 分钟租户内第一条移动审计」，而审计表是整个租户共享、只追加的——E2E 移动固定文档的审计行也在里面</td><td>只看本文件创建的空间与文档（按 <span class="mono">resource_id</span> 过滤），不假设时间窗口里只有自己</td></tr>
+            <tr><td>身份列表里出现 <span class="mono">idm-g-…</span> 这类测试身份</td><td>用例被中断没跑到收尾，或者收尾删除 Keycloak 身份失败了但状态码没人看——realm 是持久化的，残留不会自己消失</td><td>收尾逐个检查状态码（404 视为已经删掉），否则整条用例失败；已有的残留按精确 ID 手工清理</td></tr>
           </tbody>
         </table>
       </div>
@@ -1017,6 +1210,7 @@ $ make typecheck     # exit 0</code></pre>
         <li><strong>暴露验证出口</strong>：<span class="mono">/me</span> 回显身份、<span class="mono">/resources/:id/access</span> 回显单条决策，方便联调与测试断言。</li>
         <li><strong>自测</strong>：伪造头用例、alg=none 用例、六个用户的矩阵用例、bump 后缓存失效用例，一个都不能少。</li>
         <li><strong>要让身份变更当场生效</strong>：加 <span class="mono">token_not_before</span> 栅栏 + 一条只有 <span class="mono">manage-users</span> 的管理通道（顺序：先改 Keycloak → 取签发方时钟落栅栏 → 注销会话 → 提升代际），见 <a href="#sec-identity">身份变更栅栏</a>一节。</li>
+        <li><strong>要按空间批量授权</strong>：建 <span class="mono">space</span> / <span class="mono">space_acl</span>，给文档加 <span class="mono">space_id</span>，再建有效规则视图；把所有「取规则」的读取点切到视图上（PDP 不改），规则写入与 <span class="mono">acl.replaced</span> 放在同一个事务里，见 <a href="#sec-spaces">空间与空间级授权</a>一节。</li>
       </ol>
 
       <h3>日常上手：新增一个组或用户</h3>
@@ -1038,6 +1232,9 @@ $ make typecheck     # exit 0</code></pre>
         <p><b>关键文件：</b><span class="mono">infra/keycloak/realm-kb-local.json.tpl</span>、<span class="mono">packages/policy/src/{pdp,principal,store}.ts</span>、<span class="mono">apps/api/src/services/{aclService,identityService}.ts</span>、<span class="mono">apps/api/src/plugins/auth.ts</span>、<span class="mono">apps/api/src/lib/keycloak.ts</span>、<span class="mono">apps/api/src/routes/{admin,me,access}.ts</span>。</p>
         <p>本页事实来源：真实代码勘误（2026-11）。
         2026-11-24 勘误：认证第⑤步加入身份变更栅栏，新增「<a href="#sec-identity">身份变更栅栏与身份管理通道</a>」一节（ADR-0006）；realm 改为首启导入 + 模板渲染；身份表补 admin-b，客户端补 kb-identity-mgmt；ACL 写入收成一条路径（规则与事件同事务）；代际触发点、acl-matrix 计数与 <span class="mono">store.ts</span> / <span class="mono">auth.ts</span> / <span class="mono">governance.ts</span> 的行号锚点按当前代码校正。</p>
+        <p>2026-11-25 勘误（产品化 P0-2，ADR-0007）：新增「<a href="#sec-spaces">空间与空间级授权</a>」一节；取规则的两个策略库函数改读有效规则视图；
+        规则校验函数更名为 <span class="mono">validateAclEntries</span>（文档级与空间级共用）；<span class="mono">replaceAcl</span>、上传者授权与列表候选集的行号锚点按当前代码校正；
+        <span class="mono">make test</span> 计数 315 → 332。</p>
       </div>
     </div>
   </main>

@@ -632,17 +632,17 @@
           <tbody>
             <tr><td>0</td><td class="mono">verify_step0.py / next_step.py</td><td>全 PASS；init 输出 step 0 / execute</td><td>骨架、ADR、契约、执行协议都在位</td></tr>
             <tr><td>1</td><td class="mono">make up / health / migrate / test / lint / typecheck</td><td>全部 exit 0；smartcn 可用；migrate 复跑无待执行</td><td>依赖可重复启动，迁移幂等，API 骨架可跑</td></tr>
-            <tr><td>2</td><td class="mono">make test-security / test-acl-matrix</td><td>10/10 + 20/20（2026-11-24 起；acl-matrix 原为 14/14，H1 加 4、产品化 P0-1 加 2）</td><td>401、伪造头、跨租户、deny 优先、未知资源 fail closed、管理面租户收口</td></tr>
-            <tr><td>3</td><td class="mono">make test / test-upload</td><td>58/58 + 22/22</td><td>恶意文件不进解析、EICAR 拒收、配额/幂等/状态机</td></tr>
+            <tr><td>2</td><td class="mono">make test-security / test-acl-matrix</td><td>10/10 + 20/20（2026-11-24 起；acl-matrix 原为 14/14，H1 加 4、产品化 P0-1 加 2）；空间用例 15/15 进 <span class="mono">make test</span>（2026-11-25 起，产品化 P0-2）</td><td>401、伪造头、跨租户、deny 优先、未知资源 fail closed、管理面租户收口；空间隔离、两级拒绝互相覆盖、空间规则变更即时生效</td></tr>
+            <tr><td>3</td><td class="mono">make test / test-upload</td><td>332/332 + 24/24（2026-11-25；Step 3 当时为 58/58 + 22/22）</td><td>恶意文件不进解析、EICAR 拒收、配额/幂等/状态机；往无写权限的空间上传被拒且不建档</td></tr>
             <tr><td>4</td><td class="mono">make test-parse / test-quality</td><td>56/56 + 18/18</td><td>全格式矩阵、DocumentIR 确定性、三值质量门禁</td></tr>
-            <tr><td>5</td><td class="mono">make test-index / test-visibility / reconcile</td><td>9/9 + 6/6；reconcile ok=true</td><td>无 ACL 不入索引、蓝绿无空窗、删除不复活</td></tr>
+            <tr><td>5</td><td class="mono">make test-index / test-visibility / test-spaces-index / reconcile</td><td>9/9 + 6/6 + 8/8（spaces-index 自 2026-11-25 起）；reconcile ok=true</td><td>无 ACL 不入索引、蓝绿无空窗、删除不复活；空间允许进出索引 token、移动后 token 与有效规则一致</td></tr>
             <tr><td>6</td><td class="mono">make test-retrieval / test-citation / test-query-security</td><td>11/11 + 6/6 + 7/7；Recall@5=1.000</td><td>混合召回、引用可打开、越权零泄漏、拒答</td></tr>
-            <tr><td>7</td><td class="mono">make test-e2e / test-feedback</td><td>14/14（2026-11-24 起；原 11/11，产品化 P0-1 加 3）+ 5/5</td><td>全流程 UI、反馈级联失效、bob 零泄漏、身份与权限流程</td></tr>
+            <tr><td>7</td><td class="mono">make test-e2e / test-feedback</td><td>18/18（2026-11-25 起；原 11/11，产品化 P0-1 加 3、P0-2 加 4）+ 5/5</td><td>全流程 UI、反馈级联失效、bob 零泄漏、身份与权限流程、空间流程（空间级授权 / 两级拒绝 / 上传选空间 / 删除空间）</td></tr>
             <tr><td>8</td><td class="mono">make test-injection / test-revocation</td><td>通过（逐条断言见 Step 8 篇验收）</td><td>五通道注入全删、撤权/删除后全出口零残留</td></tr>
             <tr><td>9</td><td class="mono">make test-wiki / test-wiki-acl / test-wiki-invalidation</td><td>通过（逐条断言见 Step 9 篇验收）</td><td>claim 交集投影零泄漏、血缘可查、失效级联</td></tr>
             <tr><td>10</td><td class="mono">make test-harness / test-agent-security / test-agent-budget / test-agent-e2e</td><td>通过（逐条断言见 Step 10 篇验收）</td><td>预算有界不失控、工具授权、Agent 注入删除</td></tr>
             <tr><td>11</td><td class="mono">make eval-ci / eval-security / eval-baseline</td><td>门禁全 PASS；四消融答案正确率 0.908–1.000</td><td>泄露=注入=0、引用 100% 可打开、撤权/删除 8/8 闭环、真实基线落档</td></tr>
-            <tr><td>12</td><td class="mono">make perf-smoke / backup-restore-check / security-check（+全量回归复跑）</td><td>EXIT=0 全绿；演练 PG 20 表/RustFS 字节/OS 重建全过</td><td>可诊断（零内容 trace+指标）、压得动、救得回、退得掉</td></tr>
+            <tr><td>12</td><td class="mono">make perf-smoke / backup-restore-check / security-check（+全量回归复跑）</td><td>EXIT=0 全绿；演练 PG 22 个对象（2026-11-25 起，含空间模型的两张表与一个视图；当时 20 表）/RustFS 字节/OS 重建全过</td><td>可诊断（零内容 trace+指标）、压得动、救得回、退得掉</td></tr>
             <tr><td>13</td><td class="mono">make test-graph / eval-graph</td><td>6/6 + EXIT=0；净胜 0/3 → 裁决不采用</td><td>图层正确且安全全绿，但无净收益——不接入默认链路，保留一键复跑</td></tr>
           </tbody>
         </table>
@@ -716,14 +716,16 @@ make test</code></pre>
             <tr><td><b>authz_generation</b></td><td>主体授权代际；组关系/ACL 变化后提升，使缓存键失效</td><td>不是 JWT 过期时间</td></tr>
             <tr><td><b>身份变更栅栏</b>（identity fence）</td><td><span class="mono">principal_authz_state.token_not_before</span>：签发时刻早于它的 access token 一律被认证层拒绝；控制台改组、禁用、重置密码后即时生效（ADR-0006）</td><td>不是 <span class="mono">authz_generation</span>（那只管缓存键），也不是 fencing token（那管索引任务）</td></tr>
             <tr><td><b>服务账号</b>（service account）</td><td>属于某个客户端而不是某个人的身份。这里指 <span class="mono">kb-identity-mgmt</span>：API 用它经 Keycloak 管理接口管用户与组，只有 <span class="mono">manage-users</span> 一个角色</td><td>不是管理员账号，也不能改 realm 配置</td></tr>
-            <tr><td><b>授权矩阵</b>（access matrix）</td><td>「文档 × 主体」的规则一览表，行是文档、列是用户组或用户，格子里是允许/拒绝/未设置（<span class="mono">/admin/access</span>）</td><td>不是新的授权机制——写的仍是文档级 ACL 规则，裁决仍由 PDP 执行</td></tr>
+            <tr><td><b>授权矩阵</b>（access matrix）</td><td>「文档 × 主体」的规则一览表，行是文档、列是用户组或用户，格子里是允许/拒绝/未设置（<span class="mono">/admin/access</span>）；格子里只放文档自己的规则，从所属空间继承来的规则标在格子下方，只读</td><td>不是新的授权机制——写的仍是文档级 ACL 规则，裁决仍由 PDP 执行</td></tr>
+            <tr><td><b>空间</b>（space）</td><td>租户下的第一级分区（v1 扁平、不嵌套）。文档属于一个空间；有效规则 = 文档自己的规则 ∪ 所属空间的规则，任一级的拒绝都生效（ADR-0007）</td><td>不是用户组——空间规则存在数据库里、改动即时生效，与 Keycloak 里的组成员关系是两回事；也不是目录树</td></tr>
+            <tr><td><b>有效规则</b>（<span class="mono">source_acl_effective</span>）</td><td>一个视图：文档自己的全部规则，并上每条空间规则展开到空间内的每篇文档。授权判定与索引 token 都只从这里取规则</td><td>不是第三张规则表——它不存数据；写规则只写文档级或空间级两张表</td></tr>
             <tr><td><b>RRF</b></td><td>Reciprocal Rank Fusion（倒数排名融合）：用排名而非原始分融合多路召回</td><td>不是简单加权平均</td></tr>
             <tr><td><b>fail closed</b></td><td>无法确认安全时选择拒绝/阻断</td><td>不是“报错后继续跑”</td></tr>
           </tbody>
         </table>
       </div>
 
-      <p class="table-note">产品化阶段的增补不另起页面，分别记在对应 Step 页：Keycloak realm 持久化与一次性渲染容器见 <a href="step-1.html#sec-realm-persist">Step 1</a>；身份变更栅栏与身份管理通道见 <a href="step-2.html#sec-identity">Step 2</a>；页面请求的会话校验与续期见 <a href="step-7.html#sec-session">Step 7</a>。决策依据见 <span class="mono">docs/adr/0006-identity-management-channel.md</span>。</p>
+      <p class="table-note">产品化阶段的增补不另起页面，分别记在对应 Step 页：Keycloak realm 持久化与一次性渲染容器见 <a href="step-1.html#sec-realm-persist">Step 1</a>；身份变更栅栏与身份管理通道见 <a href="step-2.html#sec-identity">Step 2</a>；空间与空间级授权见 <a href="step-2.html#sec-spaces">Step 2</a>（上传时选空间在 <a href="step-3.html">Step 3</a>，索引 token 的规则来源在 <a href="step-5.html">Step 5</a>）；页面请求的会话校验与续期见 <a href="step-7.html#sec-session">Step 7</a>。决策依据见 <span class="mono">docs/adr/0006-identity-management-channel.md</span>、<span class="mono">docs/adr/0007-space-acl-semantics.md</span>。</p>
 
       <h2 data-kicker="Boundaries">已知边界：这份基线不承诺什么</h2>
       <p>

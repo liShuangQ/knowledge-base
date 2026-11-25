@@ -813,6 +813,20 @@ fingerprint = sha256(JSON.stringify(sortKeys(pipeline))).slice(0, 16)</code></pr
         </div>
       </div>
 
+      <div class="callout info">
+        <div class="callout-title">token 的规则来源：有效规则视图（产品化 P0-2，2026-11-25 勘误）</div>
+        <p>
+          重算 token 时取的规则不再是文档自己的 <span class="mono">source_acl</span>，而是有效规则视图
+          <span class="mono">source_acl_effective</span>——文档自己的规则并上所属空间的空间级规则
+          （<span class="mono">packages/retrieval/src/acl.ts:15</span>；建索引、发布前的「没有任何允许不得进索引」预检、抽样对账同理，
+          索引器里原先三处重复的取规则查询收拢成了 <span class="mono">loadEffectiveAcl</span>）。所以：
+          在空间上加一条允许，空间内每篇文档都会各收到一条 <span class="mono">acl.replaced</span>，重算后该主体进入它们全部的 token；
+          拒绝规则照旧不进 token，由查询期的 PDP 复核拦截。授权判定每次都读视图、立即正确；
+          token 只是检索的预过滤，收敛之前新授予的允许搜不到（少暴露，不会多暴露）。
+          验证：<span class="mono">make test-spaces-index</span> 在真实索引上断言「重算之前索引不变 → 对账能发现 → 重算之后转绿」。
+        </p>
+      </div>
+
       <h3>撤版：有 fallback 就回退，没有就阻断</h3>
       <div class="grid grid-2">
         <div class="card teal">
@@ -868,7 +882,7 @@ fingerprint = sha256(JSON.stringify(sortKeys(pipeline))).slice(0, 16)</code></pr
             <tr><td class="mono">current_visible</td><td>current/fallback 版本在索引中 active&gt;0</td><td><strong>空窗</strong>：manifest 说可见但索引里查不到</td></tr>
             <tr><td class="mono">stale_active</td><td>非 current/fallback 版本不处于 active</td><td><strong>旧版本复活风险</strong>（这正是测试断言 superseded 不复发的对面）</td></tr>
             <tr><td class="mono">current_status</td><td>current 版本状态 = published</td><td>状态机与 manifest 不一致（并发或手工改库）</td></tr>
-            <tr><td class="mono">acl_sample</td><td>OS acl_tokens 与 PG allow 规则一致（每 10 个抽 1，至少 1）</td><td>ACL 变更后未重索引</td></tr>
+            <tr><td class="mono">acl_sample</td><td>OS acl_tokens 与有效规则（文档自己的规则 ∪ 所属空间的规则）的 allow 一致（每 10 个抽 1，至少 1；只列出不一致的文档）</td><td>ACL 变更后未重索引</td></tr>
             <tr><td class="mono">chunk_total</td><td>PG active chunk 数 == OS active chunk 数</td><td>写入丢失或重复</td></tr>
             <tr><td class="mono">stuck_staged</td><td>无超过 15 分钟的 staged chunk</td><td>发布流程中断在阶段 4（reconcile.ts:247）</td></tr>
             <tr><td class="mono">pending_tombstone</td><td>无 applied_at IS NULL 的墓碑</td><td>物理清理任务卡死/未跑</td></tr>
@@ -1013,7 +1027,9 @@ $ make lint / typecheck # exit 0</code></pre>
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">4abaa02 step(5): 切块、索引代际与可见性发布</span>。</p>
         <p><b>关键文件：</b><span class="mono">packages/retrieval/src/{chunker,embedding,mapping,opensearch,generations,indexer,visibility,reconcile}.ts</span>、<span class="mono">infra/migrations/012_index_generation.sql</span>。</p>
-        <p><b>本页事实来源：</b>真实代码勘误（2026-11）。</p>
+        <p><b>本页事实来源：</b>真实代码勘误（2026-11）。
+        2026-11-25 勘误：索引 token 的规则来源改为有效规则视图（文档自己的规则 ∪ 所属空间的规则，产品化 P0-2），
+        见「撤权」一节的补充与对账表里 <span class="mono">acl_sample</span> 一行。</p>
       </div>
     </div>
   </main>
