@@ -1,21 +1,31 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiCall, jsonBody } from "@/lib/client";
 import { AUTHORITY_LABELS } from "@/lib/constants";
-import type { ApiErrorBody } from "@/lib/types";
+import type { ApiErrorBody, SpaceView } from "@/lib/types";
 
 interface UploadOk {
   doc_id: string;
   version_id: string;
   status: string;
   duplicate: boolean;
+  /** 文档实际所在的空间（追加版本时是文档原有的空间，不一定是选的那个） */
+  space_id?: string;
 }
 
-export function UploadForm({ isAdmin }: { isAdmin: boolean }) {
+export function UploadForm({
+  isAdmin,
+  spaces,
+}: {
+  isAdmin: boolean;
+  /** 当前身份可上传的空间（产品化 P0-2）：留空落默认空间；能不能写由服务端裁决 */
+  spaces: SpaceView[];
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [docId, setDocId] = useState("");
+  const [spaceId, setSpaceId] = useState("");
   const [domain, setDomain] = useState("");
   const [authority, setAuthority] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,6 +33,13 @@ export function UploadForm({ isAdmin }: { isAdmin: boolean }) {
   const [result, setResult] = useState<UploadOk | null>(null);
   const [govNote, setGovNote] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  // 页面是服务端渲染的：脚本加载完成之前表单已经可以操作，这期间选的文件触发不了 React 的
+  // onChange，状态会停在「没有文件」——按钮一直灰着，选的东西静默丢失（慢网络下真人也会遇到）。
+  // 挂载后以 <input> 里的实际内容为准补一次。实测注水比 load 事件晚约 300 毫秒。
+  useEffect(() => {
+    setFile(fileInput.current?.files?.[0] ?? null);
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -38,6 +55,7 @@ export function UploadForm({ isAdmin }: { isAdmin: boolean }) {
       const fd = new FormData();
       fd.set("file", file);
       if (docId.trim()) fd.set("doc_id", docId.trim());
+      if (spaceId) fd.set("space_id", spaceId);
       const res = await apiCall<UploadOk & ApiErrorBody>("documents", {
         method: "POST",
         body: fd,
@@ -69,6 +87,7 @@ export function UploadForm({ isAdmin }: { isAdmin: boolean }) {
       if (fileInput.current) fileInput.current.value = "";
       setFile(null);
       setDocId("");
+      setSpaceId("");
     } catch {
       setError("网络错误：上传未能完成");
     } finally {
@@ -89,6 +108,12 @@ export function UploadForm({ isAdmin }: { isAdmin: boolean }) {
           {result.duplicate ? "重复内容，返回既有版本" : "已创建新版本"}）
           ：版本 <span className="mono">{result.version_id}</span>，当前状态{" "}
           {result.status}
+          {result.space_id
+            ? `，所在空间「${
+                spaces.find((s) => s.space_id === result.space_id)?.name ??
+                result.space_id
+              }」`
+            : ""}
           {govNote ? `；${govNote}` : ""}。前往{" "}
           <Link href={`/documents/${encodeURIComponent(result.doc_id)}`}>
             文档详情
@@ -110,6 +135,29 @@ export function UploadForm({ isAdmin }: { isAdmin: boolean }) {
           type="file"
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
         />
+      </div>
+
+      <div className="field">
+        <label htmlFor="upload-space">
+          目标空间
+          <span className="hint">
+            留空落默认空间；只对新建文档生效，追加版本时文档留在原空间
+          </span>
+        </label>
+        <select
+          id="upload-space"
+          value={spaceId}
+          onChange={(e) => setSpaceId(e.target.value)}
+        >
+          <option value="">默认空间</option>
+          {spaces
+            .filter((s) => !s.is_default)
+            .map((s) => (
+              <option key={s.space_id} value={s.space_id}>
+                {s.name}
+              </option>
+            ))}
+        </select>
       </div>
 
       <div className="field">

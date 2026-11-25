@@ -77,6 +77,9 @@ function ItemIcon({ kind }: { kind: ItemKind }) {
         <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
       </>
     ),
+    folder: (
+      <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.4H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    ),
   };
   return (
     <svg
@@ -107,6 +110,7 @@ type ItemKind =
   | "chart"
   | "users"
   | "lock"
+  | "folder"
   | "plus";
 
 const USER_ITEMS: { href: string; label: string; icon: ItemKind }[] = [
@@ -179,6 +183,11 @@ export function Sidebar({ me }: { me: MeInfo | null }) {
             {GOV_ITEMS.map(navItem)}
             {navItem({ href: "/admin/wiki", label: "Wiki 治理", icon: "wiki" })}
             <div className="sb-group-head">平台</div>
+            {navItem({
+              href: "/admin/spaces",
+              label: "空间管理",
+              icon: "folder",
+            })}
             {navItem({
               href: "/admin/identity",
               label: "身份与权限",

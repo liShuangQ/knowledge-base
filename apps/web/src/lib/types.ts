@@ -27,7 +27,19 @@ export interface DocumentListItem {
   latest_version_id: string | null;
   latest_status: string | null;
   latest_filename: string | null;
+  /** 所属空间（产品化 P0-2）：文档本身可见时才随文档带出 */
+  space_id: string;
+  space_name: string;
   updated_at: string;
+}
+
+/** 空间（产品化 P0-2，ADR-0007）：租户下的第一级信息架构，文档继承所属空间的授权规则 */
+export interface SpaceView {
+  space_id: string;
+  name: string;
+  description: string | null;
+  is_default: boolean;
+  doc_count: number;
 }
 
 export interface DocumentPreviewBlock {
@@ -81,6 +93,8 @@ export interface DocumentDetail {
   domain: string | null;
   authority_level: string;
   owner: string | null;
+  space_id: string;
+  space_name: string;
   source_type: string;
   created_at: string;
   updated_at: string;
@@ -115,6 +129,9 @@ export interface EvidenceItemView {
   rrf_rank: number | null;
   rerank_score: number | null;
   conflict: boolean;
+  /** 所属空间（产品化 P0-2）：文档可见时才带出；旧响应里可能没有 */
+  space_id?: string | null;
+  space_name?: string | null;
 }
 
 export interface QueryResult {
@@ -187,11 +204,16 @@ export interface IdentityEffect {
   generation_bumped: number;
 }
 
-/** 授权矩阵批量读取的一项（POST /admin/acl/lookup） */
+/** 授权矩阵批量读取的一项（POST /admin/acl/lookup）。规则按层级分开：
+ *  own 是文档自己的规则（矩阵里改的是这一层）；inherited 是所属空间的空间级规则，
+ *  只读——把它混进 own 回写会把继承来的规则固化成文档级规则 */
 export interface AclLookupItem {
   doc_id: string;
   exists: boolean;
-  acl: AclEntry[];
+  /** 所属空间；文档不存在时为 null */
+  space_id: string | null;
+  own: AclEntry[];
+  inherited: AclEntry[];
 }
 
 export interface QualityReviewItem {

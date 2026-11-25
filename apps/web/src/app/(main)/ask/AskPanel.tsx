@@ -300,6 +300,10 @@ export function AskPanel({
                   >
                     <span className="evidence-title">
                       {ev.doc_title || ev.doc_id}
+                      {/* 所属空间（产品化 P0-2）：文档可见时服务端才带出 */}
+                      {ev.space_name ? (
+                        <span className="badge muted">{ev.space_name}</span>
+                      ) : null}
                       {ev.conflict ? (
                         <span className="badge warn">冲突</span>
                       ) : null}
@@ -378,6 +382,12 @@ export function AskPanel({
                     <span className="k">文档：</span>
                     <span className="mono">{evidenceDetail.doc_id}</span>
                   </span>
+                  {evidenceDetail.space_name ? (
+                    <span>
+                      <span className="k">空间：</span>
+                      {evidenceDetail.space_name}
+                    </span>
+                  ) : null}
                   <span>
                     <span className="k">版本：</span>
                     <span className="mono">{evidenceDetail.version_id}</span>

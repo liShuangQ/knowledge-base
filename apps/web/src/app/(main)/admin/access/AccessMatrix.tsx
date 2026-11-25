@@ -8,8 +8,10 @@
  * 批量写 POST /admin/acl/batch。本组件不做任何权限判断——服务端 PDP 与管理面校验裁决一切。
  *
  * 写入语义是「整体替换一篇文档的规则集」：改一格时提交的是该文档完整的规则列表
- * （其余规则原样保留）。所以界面上只呈现文档级规则；经用户组成员关系继承的授权
- * 不占格子，随成员关系自动生效。
+ * （其余规则原样保留）。所以格子里的值、以及写回的，都只是文档自己的规则；
+ * 所属空间的空间级规则（产品化 P0-2，ADR-0007）在格子下方标成「继承允许 / 继承拒绝」，
+ * 只读不回写——回写会把继承来的规则固化成文档级规则，空间规则撤掉之后仍然生效。
+ * 经用户组成员关系继承的授权不占格子，随成员关系自动生效。
  */
 import { useCallback, useEffect, useState } from "react";
 import { apiCall, jsonBody } from "@/lib/client";
@@ -20,6 +22,7 @@ import type {
   DocumentListItem,
   IdentityGroup,
   IdentityUser,
+  SpaceView,
 } from "@/lib/types";
 
 const PAGE = 20;
@@ -87,7 +90,11 @@ export function AccessMatrix() {
   const [docs, setDocs] = useState<DocumentListItem[] | null>(null);
   const [total, setTotal] = useState(0);
   const [acl, setAcl] = useState<Record<string, AclEntry[]>>({});
+  /** 所属空间的空间级规则（只读）：标在格子下方，永不参与写回 */
+  const [inherited, setInherited] = useState<Record<string, AclEntry[]>>({});
   const [missing, setMissing] = useState<string[]>([]);
+  const [spaces, setSpaces] = useState<SpaceView[]>([]);
+  const [spaceFilter, setSpaceFilter] = useState("");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -125,12 +132,23 @@ export function AccessMatrix() {
     })();
   }, []);
 
+  // 空间筛选项（管理员看得到本租户全部空间）
+  useEffect(() => {
+    void (async () => {
+      const res = await apiCall<{ items: SpaceView[] } & ApiErrorBody>(
+        "spaces",
+      );
+      if (res.ok) setSpaces(res.data.items ?? []);
+    })();
+  }, []);
+
   const loadDocs = useCallback(async () => {
     const qs = new URLSearchParams({
       limit: String(PAGE),
       offset: String(offset),
     });
     if (query) qs.set("q", query);
+    if (spaceFilter) qs.set("space_id", spaceFilter);
     const res = await apiCall<
       { items: DocumentListItem[]; total: number } & ApiErrorBody
     >(`documents?${qs.toString()}`);
@@ -162,11 +180,18 @@ export function AccessMatrix() {
     setAcl((prev) => {
       const next = { ...prev };
       for (const item of items2) {
-        if (item.exists) next[item.doc_id] = item.acl;
+        if (item.exists) next[item.doc_id] = item.own;
       }
       return next;
     });
-  }, [query, offset, tick]);
+    setInherited((prev) => {
+      const next = { ...prev };
+      for (const item of items2) {
+        next[item.doc_id] = item.exists ? item.inherited : [];
+      }
+      return next;
+    });
+  }, [query, offset, tick, spaceFilter]);
 
   useEffect(() => {
     void loadDocs();
@@ -283,8 +308,11 @@ export function AccessMatrix() {
       <div className="alert info">
         <strong>规则语义</strong>
         ：拒绝优先——任一「拒绝」规则即不可见，它盖过所有允许；
-        没有任何「允许」规则也不可见（默认拒绝）。「—」表示未设置。修改保存后立即生效。
-        经用户组成员关系继承的授权不占格子；要调整某人的组，去{" "}
+        没有任何「允许」规则也不可见（默认拒绝）。「—」表示文档自己没有设置规则，
+        修改保存后立即生效。 格子下方的<strong>「继承允许 / 继承拒绝」</strong>
+        来自文档所属空间的空间级规则， 只读：把格子设成「—」不会取消它，要改请到{" "}
+        <a href="/admin/spaces">空间管理</a>
+        。经用户组成员关系继承的授权不占格子；要调整某人的组，去{" "}
         <a href="/admin/identity">身份与权限</a>。
       </div>
       {notice ? (
@@ -318,6 +346,21 @@ export function AccessMatrix() {
               搜索
             </button>
           </form>
+          <select
+            aria-label="按空间筛选"
+            value={spaceFilter}
+            onChange={(e) => {
+              setOffset(0);
+              setSpaceFilter(e.target.value);
+            }}
+          >
+            <option value="">全部空间</option>
+            {spaces.map((s) => (
+              <option key={s.space_id} value={s.space_id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
           <form
             className="idm-search"
             onSubmit={(e) => {
@@ -501,9 +544,13 @@ export function AccessMatrix() {
                           {doc.latest_filename || doc.doc_id}
                         </a>
                         <div className="mono muted">{doc.doc_id}</div>
+                        {doc.space_name ? (
+                          <div className="muted">空间 {doc.space_name}</div>
+                        ) : null}
                       </td>
                       {columns.map((col) => {
                         const rule = ruleOf(acl[doc.doc_id], col);
+                        const fromSpace = ruleOf(inherited[doc.doc_id], col);
                         const value: CellValue = rule ? rule.effect : "none";
                         return (
                           <td key={col.principal_id} className="matrix-cell">
@@ -529,6 +576,15 @@ export function AccessMatrix() {
                               <option value="allow">允许</option>
                               <option value="deny">拒绝</option>
                             </select>
+                            {fromSpace ? (
+                              <div
+                                className={`mx-inherit ${fromSpace.effect}`}
+                                title="继承自文档所属空间的空间级规则（只读）。设成「—」不会取消它；要改请到空间管理。"
+                              >
+                                继承
+                                {fromSpace.effect === "allow" ? "允许" : "拒绝"}
+                              </div>
+                            ) : null}
                           </td>
                         );
                       })}

@@ -1,12 +1,13 @@
 /**
- * 文档列表：筛选（状态/业务域）+ 搜索 + 分页。
+ * 文档列表：筛选（状态/业务域/空间）+ 搜索 + 分页。
  * 服务端渲染；越权文档在 API 侧已被 PDP 过滤（本页不做任何权限判断）。
+ * 空间筛选项与列表里的空间名都来自 API：空间名只在文档本身可见时才随文档带出（ADR-0007 §6）。
  */
 import Link from "next/link";
 import { ApiError, apiJson } from "@/lib/api";
 import { AUTHORITY_LABELS, STATUS_LABELS } from "@/lib/constants";
 import { formatTime } from "@/lib/format";
-import type { DocumentListItem } from "@/lib/types";
+import type { DocumentListItem, SpaceView } from "@/lib/types";
 import { requireSession } from "@/lib/auth";
 import { ApiErrorState, EmptyState, Pager, StatusBadge } from "@/components/ui";
 
@@ -18,6 +19,7 @@ interface SearchParams {
   status?: string;
   domain?: string;
   q?: string;
+  space_id?: string;
   offset?: string;
 }
 
@@ -31,6 +33,7 @@ export default async function DocumentsPage({
   const status = params.status?.trim() || undefined;
   const domain = params.domain?.trim() || undefined;
   const q = params.q?.trim() || undefined;
+  const spaceId = params.space_id?.trim() || undefined;
   const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
 
   const qs = new URLSearchParams();
@@ -39,12 +42,20 @@ export default async function DocumentsPage({
   if (status) qs.set("status", status);
   if (domain) qs.set("domain", domain);
   if (q) qs.set("q", q);
+  if (spaceId) qs.set("space_id", spaceId);
 
   try {
-    const data = await apiJson<{ items: DocumentListItem[]; total: number }>(
-      `/documents?${qs.toString()}`,
-      { token: session.access_token },
-    );
+    const [data, spacesRes] = await Promise.all([
+      apiJson<{ items: DocumentListItem[]; total: number }>(
+        `/documents?${qs.toString()}`,
+        { token: session.access_token },
+      ),
+      // 筛选项只是便利：取不到空间列表时筛选框只有「全部空间」，不影响文档列表本身
+      apiJson<{ items: SpaceView[] }>("/spaces", {
+        token: session.access_token,
+      }).catch(() => null),
+    ]);
+    const spaces = spacesRes?.items ?? [];
     return (
       <div>
         <h1 className="page-title">文档</h1>
@@ -92,6 +103,21 @@ export default async function DocumentsPage({
                 placeholder="如 报销制度.md"
               />
             </div>
+            <div className="field">
+              <label htmlFor="filter-space">空间</label>
+              <select
+                id="filter-space"
+                name="space_id"
+                defaultValue={spaceId ?? ""}
+              >
+                <option value="">全部空间</option>
+                {spaces.map((s) => (
+                  <option key={s.space_id} value={s.space_id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="field" style={{ flex: "0 0 auto" }}>
               <label>&nbsp;</label>
               <button className="btn" type="submit">
@@ -112,6 +138,7 @@ export default async function DocumentsPage({
               <thead>
                 <tr>
                   <th>文件名 / 文档 ID</th>
+                  <th>空间</th>
                   <th>业务域</th>
                   <th>权威级别</th>
                   <th>版本数</th>
@@ -130,6 +157,7 @@ export default async function DocumentsPage({
                       </Link>
                       <div className="mono muted">{doc.doc_id}</div>
                     </td>
+                    <td className="sp-col">{doc.space_name}</td>
                     <td>{doc.domain ?? "—"}</td>
                     <td>
                       {AUTHORITY_LABELS[doc.authority_level] ??
@@ -151,7 +179,7 @@ export default async function DocumentsPage({
           offset={offset}
           limit={LIMIT}
           total={data.total}
-          baseParams={{ status, domain, q }}
+          baseParams={{ status, domain, q, space_id: spaceId }}
           basePath="/documents"
         />
       </div>

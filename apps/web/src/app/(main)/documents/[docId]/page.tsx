@@ -179,8 +179,8 @@ export default async function DocumentDetailPage({
           {currentVersion?.original_filename || doc.doc_id}
         </h1>
         <p className="page-sub">
-          <span className="mono muted">{doc.doc_id}</span> · 业务域{" "}
-          {doc.domain ?? "—"} · 权威级别{" "}
+          <span className="mono muted">{doc.doc_id}</span> · 空间{" "}
+          {doc.space_name ?? "—"} · 业务域 {doc.domain ?? "—"} · 权威级别{" "}
           {AUTHORITY_LABELS[doc.authority_level] ?? doc.authority_level} · 来源{" "}
           {doc.source_type} · 创建 {formatTime(doc.created_at)}
         </p>

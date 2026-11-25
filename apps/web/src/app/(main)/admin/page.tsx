@@ -86,7 +86,7 @@ export default async function AdminPage({
             )}
           </div>
           {detail ? (
-            <AdminDocOps doc={detail} tenantId={session.me?.tenant_id ?? ""} />
+            <AdminDocOps doc={detail} />
           ) : (
             <div className="card">
               <p className="muted">在左侧选择一个文档进行治理操作。</p>
