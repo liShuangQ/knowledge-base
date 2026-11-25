@@ -12,7 +12,6 @@ import type { Pool } from "pg";
 import {
   AclValidationError,
   type AclEntryInput,
-  type AclRule,
   type PgPolicyStore,
 } from "@kb/policy";
 import type { JobStatus } from "@kb/contracts";
@@ -41,7 +40,7 @@ import {
   type IndexServiceDeps,
 } from "../services/indexService.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
-import { commitAclChange } from "../services/aclService.js";
+import { commitAclChange, lookupDocumentAcl } from "../services/aclService.js";
 import { writeSecurityAudit } from "../services/securityAudit.js";
 
 export interface GovernanceRoutesOptions {
@@ -66,15 +65,6 @@ const aclEntrySchema = {
   },
   additionalProperties: false,
 } as const;
-
-function aclRuleView(rule: AclRule) {
-  return {
-    principal_type: rule.principal_type,
-    principal_id: rule.principal_id,
-    effect: rule.effect,
-    security_domain: rule.security_domain ?? null,
-  };
-}
 
 export const governanceRoutes: FastifyPluginAsync<
   GovernanceRoutesOptions
@@ -223,7 +213,7 @@ export const governanceRoutes: FastifyPluginAsync<
     },
   );
 
-  // ---- 产品化 P0-1：授权矩阵的批量读写（kb-admin；租户取自主体） ----
+  // ---- 产品化 P0-1/P0-2：授权矩阵的批量读写（kb-admin；租户取自主体） ----
 
   app.post<{ Body: { doc_ids: string[] } }>(
     "/admin/acl/lookup",
@@ -231,7 +221,8 @@ export const governanceRoutes: FastifyPluginAsync<
       ...guard,
       schema: {
         description:
-          "批量读取文档的 ACL（授权矩阵用）。不存在的文档返回 exists=false，不区分原因",
+          "批量读取文档的授权规则（授权矩阵用），按层级分开：own 是文档自己的规则（可在这里改），" +
+          "inherited 是所属空间的空间级规则（只能到空间上去改）。不存在的文档返回 exists=false，不区分原因",
         body: {
           type: "object",
           required: ["doc_ids"],
@@ -250,18 +241,8 @@ export const governanceRoutes: FastifyPluginAsync<
     async (req) => {
       const principal = req.principal!;
       const docIds = [...new Set(req.body.doc_ids)];
-      const facts = await store.resourceFactsBatch(principal.tenant_id, docIds);
-      return {
-        items: docIds.map((doc_id) => {
-          const fact = facts.get(doc_id)!;
-          return {
-            doc_id,
-            exists: fact.exists,
-            acl: fact.exists ? fact.rules.map(aclRuleView) : [],
-          };
-        }),
-        request_id: req.id,
-      };
+      const items = await lookupDocumentAcl(pool, principal.tenant_id, docIds);
+      return { items, request_id: req.id };
     },
   );
 
@@ -790,6 +771,12 @@ export const governanceRoutes: FastifyPluginAsync<
                 "group.updated",
                 "group.deleted",
                 "group.members_changed",
+                // 产品化 P0-2：空间与空间级授权
+                "space.created",
+                "space.updated",
+                "space.deleted",
+                "space.acl.replaced",
+                "document.moved",
               ],
             },
             limit: { type: "integer", minimum: 1, maximum: 200 },

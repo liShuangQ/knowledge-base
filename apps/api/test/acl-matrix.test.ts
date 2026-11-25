@@ -403,7 +403,13 @@ describe.skipIf(!hasDatabase)("ACL 策略矩阵（集成）", () => {
     });
     expect(crossRead.statusCode).toBe(200);
     expect(crossRead.json().items).toEqual([
-      { doc_id: "doc:a-only", exists: false, acl: [] },
+      {
+        doc_id: "doc:a-only",
+        exists: false,
+        space_id: null,
+        own: [],
+        inherited: [],
+      },
     ]);
     // 跨租户批量写：资源不存在 → 400（全有或全无），且不产生效果
     const crossWrite = await app.inject({

@@ -24,6 +24,7 @@ export {
   AclValidationError,
   PgPolicyStore,
   TenantUnavailableError,
+  validateAclEntries,
   type AclEntryInput,
 } from "./store.js";
 export {

@@ -25,10 +25,18 @@ export class AclValidationError extends Error {}
 
 export class TenantUnavailableError extends Error {}
 
-function validateEntries(entries: AclEntryInput[], tenantId: string): void {
+/** ACL 规则集的合法性校验。文档级（source_acl）与空间级（space_acl）共用同一套：
+ *  主体类型、效果、非空主体 ID，tenant 级规则只能指回本租户（防止跨租户写租户级规则），
+ *  且同一主体在一条规则集里只能出现一次——两张表的唯一约束都是
+ *  (租户, 对象, 主体类型, 主体 ID)，一个主体对一篇文档 / 一个空间只能有一条规则。 */
+export function validateAclEntries(
+  entries: AclEntryInput[],
+  tenantId: string,
+): void {
   if (!Array.isArray(entries)) {
     throw new AclValidationError("acl entries 必须是数组");
   }
+  const seen = new Set<string>();
   for (const e of entries) {
     if (!ACL_PRINCIPAL_TYPES.includes(e.principal_type)) {
       throw new AclValidationError(
@@ -47,6 +55,14 @@ function validateEntries(entries: AclEntryInput[], tenantId: string): void {
         "tenant 级规则的 principal_id 必须等于 tenant_id",
       );
     }
+    // 不在这里回显 principal_id：它可能是一个不该让调用方确认其存在的标识
+    const key = `${e.principal_type}\u0000${e.principal_id}`;
+    if (seen.has(key)) {
+      throw new AclValidationError(
+        `同一主体（${e.principal_type}）在一条规则集里只能有一条规则`,
+      );
+    }
+    seen.add(key);
   }
 }
 
@@ -118,7 +134,7 @@ export class PgPolicyStore {
     docId: string,
     entries: AclEntryInput[],
   ): Promise<void> {
-    validateEntries(entries, tenantId);
+    validateAclEntries(entries, tenantId);
     const exists = await client.query(
       `SELECT 1 FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
       [tenantId, docId],

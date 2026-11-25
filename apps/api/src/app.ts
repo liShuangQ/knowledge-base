@@ -37,6 +37,7 @@ import { healthRoutes, type Checkers } from "./routes/health.js";
 import { meRoutes } from "./routes/me.js";
 import { adminRoutes } from "./routes/admin.js";
 import { adminIdentityRoutes } from "./routes/adminIdentity.js";
+import { spaceRoutes } from "./routes/spaces.js";
 import {
   identityChannelFromEnv,
   type IdentityChannel,
@@ -350,6 +351,8 @@ export async function buildApp(
     pool,
     admin: identityChannel.client ?? null,
   });
+  // 产品化 P0-2（ADR-0007）：空间与空间级授权；规则变更时与治理路由共用同一个缓存实例做失效
+  await app.register(spaceRoutes, { store, pool, cache: secureCache });
   // Step 6：混合检索/重排/证据与引用（生成缺省确定性 mock；真实 provider 经 env 接入）
   const queryDeps: QueryServiceDeps = {
     pool,

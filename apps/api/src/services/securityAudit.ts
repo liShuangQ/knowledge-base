@@ -28,7 +28,14 @@ export type SecurityAuditAction =
   | "group.created"
   | "group.updated"
   | "group.deleted"
-  | "group.members_changed";
+  | "group.members_changed"
+  // 产品化 P0-2（ADR-0007）：空间与空间级授权。resource_type 为 space / document；
+  // 只记主体 id / 动作 / 对象 id / 原因码
+  | "space.created"
+  | "space.updated"
+  | "space.deleted"
+  | "space.acl.replaced"
+  | "document.moved";
 
 export interface SecurityAuditEntry {
   tenant_id: string;

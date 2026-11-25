@@ -286,7 +286,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       const lookup = await api("POST", "/admin/acl/lookup", tokens.admin, {
         doc_ids: [docId],
       });
-      expect(lookup.body.items![0]).toMatchObject({ exists: true, acl: [] });
+      expect(lookup.body.items![0]).toMatchObject({ exists: true, own: [] });
     });
 
     let addEffect: Effect;
@@ -428,7 +428,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       expect(lookup.body.items![0]).toMatchObject({
         doc_id: docId,
         exists: true,
-        acl: [
+        own: [
           {
             principal_type: "group",
             principal_id: `group:${groupName}`,
@@ -440,7 +440,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       expect(lookup.body.items![1]).toMatchObject({
         doc_id: missingDoc,
         exists: false,
-        acl: [],
+        own: [],
       });
     });
 
@@ -845,7 +845,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         doc_ids: [docId],
       });
       expect(untouched.body.items![0]).toMatchObject({
-        acl: [{ principal_id: `group:${groupName}` }],
+        own: [{ principal_id: `group:${groupName}` }],
       });
 
       const renamed = await api(
@@ -873,7 +873,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         doc_ids: [docId],
       });
       expect(lookup.body.items![0]).toMatchObject({
-        acl: [
+        own: [
           {
             principal_type: "group",
             principal_id: `group:${renamedGroup}`,
@@ -927,7 +927,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       const lookup = await api("POST", "/admin/acl/lookup", tokens.admin, {
         doc_ids: [docId],
       });
-      expect(lookup.body.items![0]).toMatchObject({ exists: true, acl: [] });
+      expect(lookup.body.items![0]).toMatchObject({ exists: true, own: [] });
       expect((await access(tokens.user)).statusCode).toBe(403);
       // 组已不存在：读取 404；再删一次 404（幂等语义：不会误删别的组）
       expect(
