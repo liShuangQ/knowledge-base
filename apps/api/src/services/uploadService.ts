@@ -12,8 +12,14 @@ import {
 } from "../lib/fileGuards.js";
 import { S3ObjectStore } from "../lib/objectStore.js";
 import type { PrincipalContext } from "@kb/policy";
+import {
+  assertCanUploadToSpace,
+  DEFAULT_SPACE_ID,
+  SpaceError,
+} from "./spaceService.js";
 
 const DOC_ID_PATTERN = /^[a-z0-9][a-z0-9:._-]{2,254}$/i;
+const SPACE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export class QuotaExceededError extends Error {
   constructor(
@@ -36,6 +42,8 @@ export interface IngestResult {
   status: string;
   duplicate: boolean;
   job_id: number;
+  /** 文档实际所在的空间（追加版本时是文档原有的空间，不一定是请求里指定的那个） */
+  space_id: string;
 }
 
 export interface UploadDeps {
@@ -61,7 +69,9 @@ async function ensureBucketOnce(store: S3ObjectStore): Promise<void> {
   }
 }
 
-/** 上传摄入主流程。doc_id 可指定（上传新版本）或留空（服务端生成）。 */
+/** 上传摄入主流程。doc_id 可指定（上传新版本）或留空（服务端生成）。
+ *  spaceId 指定目标空间（产品化 P0-2，ADR-0007），留空落默认空间；只对「本次新建的文档」
+ *  生效——给既有文档追加版本时不改它的空间归属。 */
 export async function ingestUpload(
   deps: UploadDeps,
   principal: PrincipalContext,
@@ -70,6 +80,7 @@ export async function ingestUpload(
     declaredMime: string;
     bytes: Buffer;
     docId?: string;
+    spaceId?: string;
   },
 ): Promise<IngestResult> {
   const { limits } = deps;
@@ -132,6 +143,11 @@ export async function ingestUpload(
       [tenantId, docId, contentHash],
     );
     if (dup.rows.length > 0) {
+      const dupSpace = await client.query<{ space_id: string }>(
+        `SELECT space_id FROM source_document
+          WHERE tenant_id = $1 AND doc_id = $2`,
+        [tenantId, docId],
+      );
       await client.query("COMMIT");
       return {
         tenant_id: tenantId,
@@ -141,6 +157,7 @@ export async function ingestUpload(
         status: String(dup.rows[0]!["status"]),
         duplicate: true,
         job_id: -1,
+        space_id: dupSpace.rows[0]!.space_id,
       };
     }
     const usage = await client.query<{
@@ -165,31 +182,54 @@ export async function ingestUpload(
         `租户文件数配额不足（已用 ${usedFiles}/${tenant.quota_max_files}）`,
       );
     }
-    // 文档逻辑身份：首次上传创建，owner 固定为上传者。
-    // H1 加固：用 RETURNING 判定是否本事务创建——此前 ON CONFLICT DO NOTHING 后
-    // 无条件给上传者插 allow 规则，「先检查后提交」竞态可让攻击者成为他人文档 co-owner。
-    const created = await client.query<{ doc_id: string }>(
-      `INSERT INTO source_document (tenant_id, doc_id, source_type, owner)
-       VALUES ($1, $2, 'upload', $3)
-       ON CONFLICT (tenant_id, doc_id) DO NOTHING
-       RETURNING doc_id`,
-      [tenantId, docId, principal.principal_id],
+    // 目标空间（ADR-0007）：留空落默认空间。格式不合法直接拒绝，不做查找
+    const spaceId = input.spaceId?.trim() || DEFAULT_SPACE_ID;
+    if (!SPACE_ID_PATTERN.test(spaceId)) {
+      throw new SpaceError(400, "space_id 不合法", "space_id");
+    }
+    // 文档是否已存在：租户行锁已让同租户的上传串行化，这里读到的一定是已提交状态
+    const existing = await client.query<{ owner: string; space_id: string }>(
+      `SELECT owner, space_id FROM source_document
+        WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+      [tenantId, docId],
     );
+    let created = false;
+    if (existing.rows.length === 0) {
+      // 只有本次新建的文档才涉及「能不能写这个空间」（ADR-0007 §5）：在事务内裁决并锁住
+      // 空间行，提交之前空间不会被删除；不通过则整个事务回滚，文档不会被建出来。
+      // 必须先于建档：不存在的空间要在这里得到 404，而不是让外键报错。
+      // 管理员可传本租户任意空间；非管理员只能传默认空间，或对其有 allow 且无 deny 的空间
+      await assertCanUploadToSpace(client, principal, spaceId);
+      // 文档逻辑身份：首次上传创建，owner 固定为上传者。
+      // H1 加固：用 RETURNING 判定是否本事务创建——此前 ON CONFLICT DO NOTHING 后
+      // 无条件给上传者插 allow 规则，「先检查后提交」竞态可让攻击者成为他人文档 co-owner。
+      const inserted = await client.query<{ doc_id: string }>(
+        `INSERT INTO source_document (tenant_id, doc_id, source_type, owner, space_id)
+         VALUES ($1, $2, 'upload', $3, $4)
+         ON CONFLICT (tenant_id, doc_id) DO NOTHING
+         RETURNING doc_id`,
+        [tenantId, docId, principal.principal_id, spaceId],
+      );
+      created = inserted.rows.length > 0;
+    }
     let grantOwnerAcl = true;
-    if (created.rows.length === 0) {
-      // 文档已存在（并发窗口内被他人创建或既有文档）：锁行取归属，PDP 终审 fail closed
-      const own = await client.query<{ owner: string }>(
-        `SELECT owner FROM source_document
-         WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+    let docSpaceId = spaceId;
+    if (!created) {
+      // 文档已存在（既有文档，或并发窗口内被他人抢先创建）：锁行取归属，PDP 终审 fail closed。
+      // 追加版本不改文档的空间归属，也不受目标空间写权限影响——能不能追加由可见性决定
+      const own = await client.query<{ owner: string; space_id: string }>(
+        `SELECT owner, space_id FROM source_document
+          WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
         [tenantId, docId],
       );
-      if (!deps.authorizeDoc) {
+      if (!deps.authorizeDoc || own.rows.length === 0) {
         // 检查器未装配：无法裁决可见性，拒绝追加（不出现"默认放行"）
         throw new DocNotVisibleError("文档已存在且可见性不可裁决");
       }
       await deps.authorizeDoc(principal, docId);
       // 追加版本 ≠ 获得授权：非 owner（已有可见权）不再授予 upload-owner allow
       grantOwnerAcl = own.rows[0]!.owner === principal.principal_id;
+      docSpaceId = own.rows[0]!.space_id;
     }
     const prev = await client.query<{ version_id: string }>(
       `SELECT version_id FROM source_version
@@ -268,6 +308,7 @@ export async function ingestUpload(
       status: "quarantined",
       duplicate: false,
       job_id: job.id,
+      space_id: docSpaceId,
     };
   } catch (err) {
     await client.query("ROLLBACK");

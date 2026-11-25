@@ -21,6 +21,7 @@ import {
   QuotaExceededError,
   UploadConflictError,
 } from "../services/uploadService.js";
+import { SpaceError } from "../services/spaceService.js";
 import {
   documentExists,
   getDocument,
@@ -66,6 +67,18 @@ function status4xx(err: unknown): never | void {
     // H1 加固：事务内 PDP 终审不过（无可见权追加他人文档）→ 与详情页同款 404 化
     throw new AuthError(404, "not_found", "文档不存在");
   }
+  if (err instanceof SpaceError) {
+    // 产品化 P0-2：空间不存在/不属于本租户 → 404；没有写权限 → 403；格式问题 → 400
+    const code =
+      err.statusCode === 403
+        ? "forbidden"
+        : err.statusCode === 404
+          ? "not_found"
+          : err.statusCode === 409
+            ? "conflict"
+            : "invalid_request";
+    throw new AuthError(err.statusCode, code, err.message);
+  }
 }
 
 export const documentsRoutes: FastifyPluginAsync<
@@ -104,7 +117,7 @@ export const documentsRoutes: FastifyPluginAsync<
       preHandler: app.authenticate,
       schema: {
         description:
-          "上传文档（multipart/form-data：file 必填、doc_id 可选）。文件先进隔离区，扫描通过才可能进入解析；同内容重传幂等返回既有版本",
+          "上传文档（multipart/form-data：file 必填、doc_id 可选、space_id 可选——目标空间，留空落默认空间，只对本次新建的文档生效）。文件先进隔离区，扫描通过才可能进入解析；同内容重传幂等返回既有版本",
         response: {
           201: {
             type: "object",
@@ -123,6 +136,7 @@ export const documentsRoutes: FastifyPluginAsync<
               status: { type: "string" },
               duplicate: { type: "boolean" },
               job_id: { type: "integer" },
+              space_id: { type: "string" },
               request_id: { type: "string" },
             },
           },
@@ -133,6 +147,7 @@ export const documentsRoutes: FastifyPluginAsync<
       const principal = req.principal!;
       let file: { buffer: Buffer; filename: string; mime: string } | undefined;
       let docId: string | undefined;
+      let spaceId: string | undefined;
       try {
         const parts = req.parts({
           limits: {
@@ -144,6 +159,12 @@ export const documentsRoutes: FastifyPluginAsync<
         });
         for await (const part of parts) {
           if (part.type === "field") {
+            if (
+              part.fieldname === "space_id" &&
+              typeof part.value === "string"
+            ) {
+              spaceId = part.value;
+            }
             if (part.fieldname === "doc_id" && typeof part.value === "string") {
               docId = part.value;
               // 对既有文档追加版本前先过 PDP（上传者不可见即 404，fail closed）
@@ -195,6 +216,7 @@ export const documentsRoutes: FastifyPluginAsync<
           declaredMime: file.mime,
           bytes: file.buffer,
           docId,
+          spaceId,
         });
         reply.code(201);
         return { ...result, request_id: req.id };
@@ -210,6 +232,7 @@ export const documentsRoutes: FastifyPluginAsync<
       status?: string;
       domain?: string;
       q?: string;
+      space_id?: string;
       limit?: number;
       offset?: number;
     };
@@ -219,13 +242,14 @@ export const documentsRoutes: FastifyPluginAsync<
       preHandler: app.authenticate,
       schema: {
         description:
-          "文档列表（本租户）。kb-admin 全量；普通用户逐文档过 PDP，deny 的文档不进入结果。q=按 doc_id/文件名搜索",
+          "文档列表（本租户）。kb-admin 全量；普通用户逐文档过 PDP（含空间继承），deny 的文档不进入结果。q=按 doc_id/文件名搜索；space_id=只看某个空间",
         querystring: {
           type: "object",
           properties: {
             status: { type: "string", maxLength: 32 },
             domain: { type: "string", maxLength: 255 },
             q: { type: "string", maxLength: 255 },
+            space_id: { type: "string", maxLength: 64 },
             limit: { type: "integer", minimum: 1, maximum: 200 },
             offset: { type: "integer", minimum: 0 },
           },
@@ -250,6 +274,8 @@ export const documentsRoutes: FastifyPluginAsync<
                     latest_version_id: { type: ["string", "null"] },
                     latest_status: { type: ["string", "null"] },
                     latest_filename: { type: ["string", "null"] },
+                    space_id: { type: "string" },
+                    space_name: { type: "string" },
                     updated_at: { type: "string" },
                   },
                 },
@@ -264,10 +290,12 @@ export const documentsRoutes: FastifyPluginAsync<
     async (req) => {
       const principal = req.principal!;
       if (principal.roles.includes("kb-admin")) {
+        const spaceId = req.query.space_id?.trim() || undefined;
         const [items] = await listDocuments(pool, principal.tenant_id, {
           status: req.query.status,
           domain: req.query.domain,
           q: req.query.q,
+          spaceId,
           limit: req.query.limit ?? 20,
           offset: req.query.offset,
         });
@@ -275,6 +303,7 @@ export const documentsRoutes: FastifyPluginAsync<
           status: req.query.status,
           domain: req.query.domain,
           q: req.query.q,
+          spaceId,
           limit: 1,
         });
         return { items, total, request_id: req.id };
@@ -290,6 +319,7 @@ export const documentsRoutes: FastifyPluginAsync<
           status: req.query.status,
           domain: req.query.domain,
           q: req.query.q,
+          spaceId: req.query.space_id?.trim() || undefined,
           limit: WINDOW,
           offset,
         });

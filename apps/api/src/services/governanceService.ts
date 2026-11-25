@@ -29,12 +29,17 @@ export interface DocListItem {
   latest_status: string | null;
   /** 最新版本原始文件名（Step 7 复核反馈：列表保留用户可识别的文件名） */
   latest_filename: string | null;
+  /** 所属空间及其名称（产品化 P0-2，ADR-0007）。空间名随文档带出：文档本身可见时才返回 */
+  space_id: string;
+  space_name: string;
   updated_at: string;
 }
 
 interface DocRow {
   doc_id: string;
   domain: string | null;
+  space_id: string;
+  space_name: string;
   authority_level: string;
   owner: string | null;
   version_count: string;
@@ -53,6 +58,8 @@ export async function listDocuments(
     domain?: string;
     /** 搜索：doc_id 或最新版本原始文件名的子串（ILIKE；通配符转义） */
     q?: string;
+    /** 只看某个空间（产品化 P0-2）；留空 = 全部空间 */
+    spaceId?: string;
     limit?: number;
     offset?: number;
   } = {},
@@ -72,6 +79,10 @@ export async function listDocuments(
     clauses.push(
       `(d.doc_id ILIKE $${params.length} OR latest.original_filename ILIKE $${params.length})`,
     );
+  }
+  if (filter.spaceId) {
+    params.push(filter.spaceId);
+    clauses.push(`d.space_id = $${params.length}`);
   }
   const where = `WHERE ${clauses.join(" AND ")}`;
   const total = await pool.query<{ n: string }>(
@@ -93,8 +104,10 @@ export async function listDocuments(
             COALESCE(vc.n, 0) AS version_count,
             latest.version_id AS latest_version_id, latest.status AS latest_status,
             latest.original_filename AS latest_filename,
+            d.space_id, sp.name AS space_name,
             d.updated_at
      FROM source_document d
+     LEFT JOIN space sp ON sp.tenant_id = d.tenant_id AND sp.space_id = d.space_id
      LEFT JOIN LATERAL (
        SELECT version_id, status, original_filename FROM source_version v
        WHERE v.tenant_id = d.tenant_id AND v.doc_id = d.doc_id
@@ -119,6 +132,8 @@ export async function listDocuments(
       latest_version_id: r.latest_version_id,
       latest_status: r.latest_status,
       latest_filename: r.latest_filename,
+      space_id: r.space_id,
+      space_name: r.space_name,
       updated_at: new Date(r.updated_at).toISOString(),
     })),
     Number(total.rows[0]?.n ?? 0),
@@ -230,6 +245,9 @@ export interface DocumentDetail {
   domain: string | null;
   authority_level: string;
   owner: string | null;
+  /** 所属空间及其名称（产品化 P0-2） */
+  space_id: string;
+  space_name: string;
   source_type: string;
   created_at: string;
   updated_at: string;
@@ -253,12 +271,17 @@ export async function getDocument(
     domain: string | null;
     authority_level: string;
     owner: string | null;
+    space_id: string;
+    space_name: string;
     source_type: string;
     created_at: Date;
     updated_at: Date;
   }>(
-    `SELECT doc_id, domain, authority_level, owner, source_type, created_at, updated_at
-     FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
+    `SELECT d.doc_id, d.domain, d.authority_level, d.owner, d.source_type,
+            d.created_at, d.updated_at, d.space_id, sp.name AS space_name
+     FROM source_document d
+     LEFT JOIN space sp ON sp.tenant_id = d.tenant_id AND sp.space_id = d.space_id
+     WHERE d.tenant_id = $1 AND d.doc_id = $2`,
     [tenantId, docId],
   );
   if (doc.rows.length === 0) return null;
@@ -286,6 +309,8 @@ export async function getDocument(
     domain: d.domain,
     authority_level: d.authority_level,
     owner: d.owner,
+    space_id: d.space_id,
+    space_name: d.space_name,
     source_type: d.source_type,
     created_at: new Date(d.created_at).toISOString(),
     updated_at: new Date(d.updated_at).toISOString(),
