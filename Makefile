@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset
+.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -134,6 +134,13 @@ test-feedback: ## Step 7：反馈提交/校验/级联失效（真实 PG/Keycloak
 
 test-e2e: ## Step 7：Playwright E2E 全流程（登录/上传/问答/证据/反馈/撤权/管理页；需先 make up）
 	pnpm --filter @kb/web run test:e2e
+
+test-spaces-index: ## 产品化 P0-2：空间规则的索引令牌收敛（真实 PG/OS；mock 嵌入代际；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run test:spaces-index; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
 test-documents-preview: ## Step 7 复核反馈：文件名/搜索/解析预览/业务域过滤（真实 PG/OS；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
