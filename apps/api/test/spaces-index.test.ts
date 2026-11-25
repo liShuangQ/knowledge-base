@@ -9,9 +9,11 @@
  *
  * 本文件验证「token 侧」：只有空间级 allow 的文档可以进索引；空间规则进入 / 退出 token；
  * 文档移动后 token 与有效规则一致；对账能发现未收敛的 token。
+ * 最后一条验证检索结果与证据详情带出所属空间（ADR-0007 §6：文档可见时空间名才随之带出）。
  */
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PgPolicyStore, type PrincipalContext } from "@kb/policy";
 import {
   AclMissingError,
   DeterministicMockEmbedder,
@@ -21,6 +23,12 @@ import {
   reindexDocAcl,
   OpenSearchClient,
 } from "@kb/retrieval";
+import {
+  EvidenceNotFoundError,
+  openEvidence,
+  runQuery,
+} from "../src/services/queryService.js";
+import { DeterministicMockGenerator } from "../src/services/generationService.js";
 import { loadEnvFile } from "../src/lib/env.js";
 
 loadEnvFile();
@@ -202,6 +210,7 @@ async function aclSampleItems(): Promise<
 }
 
 async function cleanupTenant(): Promise<void> {
+  await client.query(`DELETE FROM query_run WHERE tenant_id = $1`, [TENANT]);
   await client.query(
     `DELETE FROM query_visibility_manifest WHERE tenant_id = $1`,
     [TENANT],
@@ -383,5 +392,67 @@ d("空间模型的索引令牌收敛（make test-spaces-index）", () => {
     await recompute("doc:sp-a");
     // deny 不进 token（只投影 allow）；finance 的 deny 由 PDP 在查询期拦截
     expect(await indexedTokens("doc:sp-a")).toEqual(sort([T_ALICE, T_HR]));
+  });
+
+  it("检索结果与证据详情带出所属空间；文档不可见时不带出，撤权后证据打不开", async () => {
+    // 此时的状态：空间规则 = hr allow + finance deny；doc:sp-a 只有文档级 alice；
+    // doc:sp-b 没有任何 allow；doc:sp-default 在默认空间，只有文档级 alice
+    const principalOf = (principalId: string): PrincipalContext => ({
+      tenant_id: TENANT,
+      principal_id: principalId,
+      group_ids: [],
+      roles: [],
+      classification_clearance: "internal",
+      authz_generation: 1,
+    });
+    const alice = principalOf(ALICE.principal_id);
+    const mallory = principalOf("mallory");
+    const queryDeps = () => ({
+      pool: client,
+      search: { pool: client, os, embedder },
+      store: new PgPolicyStore(client),
+      generator: new DeterministicMockGenerator(),
+    });
+
+    // alice 可见 doc:sp-a（空间）与 doc:sp-default（默认空间），看不见 doc:sp-b
+    const resp = await runQuery(queryDeps(), alice, {
+      question: "空间令牌用例正文",
+    });
+    expect(resp.evidence.some((e) => e.doc_id === "doc:sp-a")).toBe(true);
+    expect(resp.evidence.every((e) => e.doc_id !== "doc:sp-b")).toBe(true);
+    for (const e of resp.evidence) {
+      if (e.doc_id === "doc:sp-a") {
+        expect(e.space_id).toBe(SPACE);
+        expect(e.space_name).toBe("令牌用例空间");
+      } else {
+        expect(e.space_id).toBe("default");
+        expect(typeof e.space_name).toBe("string");
+      }
+    }
+    // 证据详情同样带出；打开时重新过 PDP
+    const opened = await openEvidence(
+      queryDeps(),
+      alice,
+      resp.evidence.find((e) => e.doc_id === "doc:sp-a")!.evidence_id,
+    );
+    expect(opened.space_id).toBe(SPACE);
+    expect(opened.space_name).toBe("令牌用例空间");
+
+    // 没有任何 allow 的主体：结果里没有本租户任何文档，空间名不泄露
+    const denied = await runQuery(queryDeps(), mallory, {
+      question: "空间令牌用例正文",
+    });
+    expect(denied.evidence.every((e) => e.tenant_id !== TENANT)).toBe(true);
+    expect(JSON.stringify(denied)).not.toContain("令牌用例空间");
+
+    // 撤掉 alice 对 doc:sp-a 的文档级 allow：旧证据立即打不开（空间名也不会带出）
+    await setDocRules("doc:sp-a", []);
+    await expect(
+      openEvidence(
+        queryDeps(),
+        alice,
+        resp.evidence.find((e) => e.doc_id === "doc:sp-a")!.evidence_id,
+      ),
+    ).rejects.toBeInstanceOf(EvidenceNotFoundError);
   });
 });

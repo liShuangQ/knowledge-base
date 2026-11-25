@@ -41,6 +41,11 @@ import {
 } from "./generationService.js";
 import { gateWikiClaims, type WikiServiceDeps } from "./wikiService.js";
 import {
+  DEFAULT_SPACE_ID,
+  spacesOfDocuments,
+  type DocumentSpace,
+} from "./spaceService.js";
+import {
   buildQueryCacheKey,
   type SecureQueryCache,
 } from "../lib/secureCache.js";
@@ -117,7 +122,8 @@ export interface QueryResponse {
   claims: VerifiedClaim[];
   gaps: string[];
   conflicts: { description: string; evidence_ids: string[] }[];
-  evidence: EvidenceItem[];
+  /** 证据都过了 manifest 终审与 PDP 批量复核，所属空间随文档带出（产品化 P0-2） */
+  evidence: (EvidenceItem & DocumentSpace)[];
   /** Step 9：Wiki claim 导航上下文（已过精确门；非事实引用） */
   wiki: WikiContextItem[];
   meta: {
@@ -579,12 +585,34 @@ async function executeQuery(
     claims,
     gaps,
     conflicts,
-    evidence,
+    evidence: await withEvidenceSpace(deps.pool, principal.tenant_id, evidence),
     wiki: wikiContext,
     meta: { ...baseMeta, dropped_claims: dropped },
   };
   await persistRun(deps, principal, resp);
   return resp;
+}
+
+/** 证据所属空间（ADR-0007 §6）：证据包里的文档都已对调用方可见，空间名才随之带出。
+ *  只加在返回给调用方的证据上；证据账本按文档 ID 记，打开时现取并重新过 PDP。 */
+async function withEvidenceSpace(
+  pool: Pool,
+  tenantId: string,
+  evidence: EvidenceItem[],
+): Promise<QueryResponse["evidence"]> {
+  if (evidence.length === 0) return [];
+  const spaces = await spacesOfDocuments(
+    pool,
+    tenantId,
+    evidence.map((e) => e.doc_id),
+  );
+  return evidence.map((e) => {
+    const space = spaces.get(e.doc_id) ?? {
+      space_id: DEFAULT_SPACE_ID,
+      space_name: null,
+    };
+    return { ...e, ...space };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -810,13 +838,14 @@ export async function openEvidence(
   principal: PrincipalContext,
   evidenceId: string,
 ): Promise<
-  EvidenceItem & {
-    query_id: string;
-    opened_at: string;
-    /** 当前 manifest 终审：打开时该证据版本是否仍是可见版本 */
-    version_current: boolean;
-    version_fallback: boolean;
-  }
+  EvidenceItem &
+    DocumentSpace & {
+      query_id: string;
+      opened_at: string;
+      /** 当前 manifest 终审：打开时该证据版本是否仍是可见版本 */
+      version_current: boolean;
+      version_fallback: boolean;
+    }
 > {
   const { rows } = await deps.pool.query<{
     id: string;
@@ -876,7 +905,12 @@ export async function openEvidence(
   if (!visible) {
     throw new EvidenceNotFoundError("证据不存在或不可访问");
   }
+  // 走到这里文档已对调用方可见：所属空间这时才可以带出（ADR-0007 §6）
+  const space = (
+    await spacesOfDocuments(deps.pool, principal.tenant_id, [row.doc_id])
+  ).get(row.doc_id) ?? { space_id: DEFAULT_SPACE_ID, space_name: null };
   return {
+    ...space,
     evidence_id: row.id,
     query_id: row.query_id,
     tenant_id: principal.tenant_id,

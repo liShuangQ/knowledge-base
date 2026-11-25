@@ -195,6 +195,37 @@ export async function listSpaceRulesBatch(
   return result;
 }
 
+/** 文档所属空间：列表 / 详情 / 检索结果带出空间维度时用 */
+export interface DocumentSpace {
+  space_id: string;
+  space_name: string | null;
+}
+
+/**
+ * 批量取文档所属空间。这里不做任何授权判断：调用方只能在文档本身已对调用方可见
+ * （PDP 已放行）之后才调用——空间名不单独泄露（ADR-0007 §6）。
+ */
+export async function spacesOfDocuments(
+  q: Pool | PoolClient,
+  tenantId: string,
+  docIds: string[],
+): Promise<Map<string, DocumentSpace>> {
+  const result = new Map<string, DocumentSpace>();
+  const ids = [...new Set(docIds)];
+  if (ids.length === 0) return result;
+  const { rows } = await q.query<DocumentSpace & { doc_id: string }>(
+    `SELECT d.doc_id, d.space_id, sp.name AS space_name
+       FROM source_document d
+       LEFT JOIN space sp ON sp.tenant_id = d.tenant_id AND sp.space_id = d.space_id
+      WHERE d.tenant_id = $1 AND d.doc_id = ANY($2)`,
+    [tenantId, ids],
+  );
+  for (const r of rows) {
+    result.set(r.doc_id, { space_id: r.space_id, space_name: r.space_name });
+  }
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // 空间生命周期
 // ---------------------------------------------------------------------------
