@@ -150,9 +150,14 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       );
     };
 
-    /** 直接经 Keycloak 管理接口删除本文件创建的身份（清理用；不经被测 API） */
+    /** 直接经 Keycloak 管理接口删除本文件创建的身份（清理用；不经被测 API）。
+     *  服务账号 token 有寿命：遇到 401 重新取一次再试（只重试一次） */
     let kcToken = "";
-    async function kc(method: string, path: string): Promise<number> {
+    async function kc(
+      method: string,
+      path: string,
+      retried = false,
+    ): Promise<number> {
       if (!kcToken) {
         const res = await fetch(
           `${KC}/realms/${REALM}/protocol/openid-connect/token`,
@@ -175,6 +180,10 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         method,
         headers: { authorization: `Bearer ${kcToken}` },
       });
+      if (res.status === 401 && !retried) {
+        kcToken = "";
+        return kc(method, path, true);
+      }
       return res.status;
     }
 
@@ -384,7 +393,14 @@ describe.skipIf(!hasDatabase || !hasChannel)(
 
     afterAll(async () => {
       await app?.close();
-      for (const id of createdGroups) await kc("DELETE", `/groups/${id}`);
+      // 删除失败不能吞掉：realm 是持久化的，一次静默失败就会在身份列表里永久留下测试身份。
+      // 404 不算失败：用例里已经经 API 删掉的组本来就不在了
+      const failed: string[] = [];
+      for (const id of createdGroups) {
+        const status = await kc("DELETE", `/groups/${id}`);
+        if (status >= 300 && status !== 404)
+          failed.push(`group ${id}: ${status}`);
+      }
       // 测试组在所有空间（含默认空间）里的规则一并清掉
       await db.query(
         `DELETE FROM space_acl WHERE tenant_id = $1 AND principal_id = ANY($2::text[])`,
@@ -393,7 +409,11 @@ describe.skipIf(!hasDatabase || !hasChannel)(
           [`group:${GROUP}`, `group:${GROUP2}`, `group:${GROUP2_RENAMED}`],
         ],
       );
-      for (const id of createdUsers) await kc("DELETE", `/users/${id}`);
+      for (const id of createdUsers) {
+        const status = await kc("DELETE", `/users/${id}`);
+        if (status >= 300 && status !== 404)
+          failed.push(`user ${id}: ${status}`);
+      }
       if (db) {
         const docs = createdDocs.length > 0 ? createdDocs : ["doc:none"];
         // 上传用例入队的扫描任务必须一起清掉：文档删了之后这些任务永远不可能成功，
@@ -433,6 +453,11 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         }
         await db.end();
         await pool.end();
+      }
+      if (failed.length > 0) {
+        throw new Error(
+          `Keycloak 清理失败（realm 里会留下测试身份，需手工删除）: ${failed.join(", ")}`,
+        );
       }
     });
 
@@ -1070,11 +1095,14 @@ describe.skipIf(!hasDatabase || !hasChannel)(
     });
 
     it("审计：空间与移动类动作可查到，只记 id 与原因码", async () => {
+      // 审计表是整个租户共享、只追加的：E2E 的固定文档、管理员在界面上的操作都在里面。
+      // 只看本文件创建的空间与文档，不假设时间窗口里只有自己
       const { rows } = await db.query(
         `SELECT action, resource_type, resource_id, decision, principal_id
            FROM security_audit_log
           WHERE tenant_id = $1 AND action = ANY($2::text[])
-            AND created_at > now() - interval '15 minutes'
+            AND ((resource_type = 'space' AND resource_id = ANY($3::text[]))
+                 OR (resource_type = 'document' AND resource_id = ANY($4::text[])))
           ORDER BY id`,
         [
           TENANT,
@@ -1084,6 +1112,8 @@ describe.skipIf(!hasDatabase || !hasChannel)(
             "document.moved",
             "space.deleted",
           ],
+          createdSpaces,
+          createdDocs,
         ],
       );
       const actions = new Set(rows.map((r) => r.action));
@@ -1100,7 +1130,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       );
       const moved = rows.find((r) => r.action === "document.moved");
       expect(moved).toMatchObject({ resource_type: "document" });
-      expect(String(moved!.resource_id)).toMatch(/^doc:sp-/);
+      expect(createdDocs).toContain(String(moved!.resource_id));
       const serialized = JSON.stringify(rows);
       for (const secret of [USER, "空间用例", `${USER}@kb.local`]) {
         expect(serialized.includes(secret)).toBe(false);

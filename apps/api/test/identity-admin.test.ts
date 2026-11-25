@@ -134,11 +134,13 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         headers: auth(token),
       });
 
-    /** 直接经 Keycloak 管理接口读取（只读断言与清理用；不经被测 API） */
+    /** 直接经 Keycloak 管理接口读取（只读断言与清理用；不经被测 API）。
+     *  服务账号 token 有寿命：遇到 401 重新取一次再试（只重试一次） */
     let kcToken = "";
     async function kc(
       method: string,
       path: string,
+      retried = false,
     ): Promise<{ status: number; json: unknown }> {
       if (!kcToken) {
         const res = await fetch(
@@ -162,6 +164,10 @@ describe.skipIf(!hasDatabase || !hasChannel)(
         method,
         headers: { authorization: `Bearer ${kcToken}` },
       });
+      if (res.status === 401 && !retried) {
+        kcToken = "";
+        return kc(method, path, true);
+      }
       const text = await res.text();
       return { status: res.status, json: text ? JSON.parse(text) : null };
     }
@@ -218,25 +224,44 @@ describe.skipIf(!hasDatabase || !hasChannel)(
 
     afterAll(async () => {
       await app?.close();
-      // 先删用户再删组（Keycloak 删组会连带解除成员关系）
-      for (const id of createdUsers) await kc("DELETE", `/users/${id}`);
-      for (const id of createdGroups) await kc("DELETE", `/groups/${id}`);
+      // 先删用户再删组（Keycloak 删组会连带解除成员关系）。删除失败不能吞掉：
+      // realm 是持久化的，一次静默失败就会在身份列表里永久留下测试身份。
+      // 404 不算失败：用例里已经经 API 删掉的组本来就不在了
+      const failed: string[] = [];
+      for (const id of createdUsers) {
+        const r = await kc("DELETE", `/users/${id}`);
+        if (r.status >= 300 && r.status !== 404)
+          failed.push(`user ${id}: ${r.status}`);
+      }
+      for (const id of createdGroups) {
+        const r = await kc("DELETE", `/groups/${id}`);
+        if (r.status >= 300 && r.status !== 404)
+          failed.push(`group ${id}: ${r.status}`);
+      }
       if (db) {
-        await db.query(
-          `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
-          [TENANT, docId],
+        try {
+          await db.query(
+            `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
+            [TENANT, docId],
+          );
+          await db.query(
+            `DELETE FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
+            [TENANT, docId],
+          );
+          // 审计表追加-only，不清理；只清本文件创建的主体的授权状态
+          await db.query(
+            `DELETE FROM principal_authz_state
+              WHERE tenant_id = $1 AND principal_id = ANY($2::text[])`,
+            [TENANT, createdUsers.map((id) => `user:${id}`)],
+          );
+        } finally {
+          await db.end();
+        }
+      }
+      if (failed.length > 0) {
+        throw new Error(
+          `Keycloak 清理失败（realm 里会留下测试身份，需手工删除）: ${failed.join(", ")}`,
         );
-        await db.query(
-          `DELETE FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
-          [TENANT, docId],
-        );
-        // 审计表追加-only，不清理；只清本文件创建的主体的授权状态
-        await db.query(
-          `DELETE FROM principal_authz_state
-            WHERE tenant_id = $1 AND principal_id = ANY($2::text[])`,
-          [TENANT, createdUsers.map((id) => `user:${id}`)],
-        );
-        await db.end();
       }
     });
 
