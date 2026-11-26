@@ -257,4 +257,28 @@ d("文档批量操作（集成，产品化 P0-3）", () => {
         .status,
     ).toBe(400);
   });
+
+  it("重复删除已删除的文档是空操作：不再新增墓碑与任务", async () => {
+    const count = async () =>
+      (
+        await db.query<{ t: number; j: number }>(
+          `SELECT
+             (SELECT count(*)::int FROM index_tombstone
+               WHERE tenant_id = $1 AND doc_id = ANY($2::text[]) AND scope = 'document') AS t,
+             (SELECT count(*)::int FROM job
+               WHERE tenant_id = $1 AND payload->>'doc_id' = ANY($2::text[])
+                 AND job_type IN ('apply_tombstone', 'wiki_invalidate_doc')) AS j`,
+          [TENANT, docs.slice(0, 2)],
+        )
+      ).rows[0]!;
+    const before = await count();
+    expect(before.t).toBe(2); // 前两条用例各留下一块整文档墓碑
+    const again = await api("POST", "/admin/documents/delete", admin, {
+      doc_ids: [docs[0]!, docs[1]!],
+    });
+    expect(again.status).toBe(200);
+    expect(again.body.deleted).toEqual([docs[0], docs[1]]);
+    expect(again.body.failed).toEqual([]);
+    expect(await count()).toEqual(before);
+  });
 });

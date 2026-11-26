@@ -21,6 +21,9 @@ function Notes({ note }: { note: string | null }) {
   );
 }
 
+/** 操作成功后整页刷新时，结果提示经 sessionStorage 带回，只显示一次 */
+const PENDING_NOTE_KEY = "kb.admin.docOps.note";
+
 export function AdminDocOps({ doc }: { doc: DocumentDetail }) {
   const router = useRouter();
   const [note, setNote] = useState<string | null>(null);
@@ -44,6 +47,13 @@ export function AdminDocOps({ doc }: { doc: DocumentDetail }) {
     doc.manifest.current_version_id ?? doc.versions[0]?.version_id ?? "",
   );
   const [reason, setReason] = useState("");
+
+  useEffect(() => {
+    const pending = window.sessionStorage.getItem(PENDING_NOTE_KEY);
+    if (!pending) return;
+    window.sessionStorage.removeItem(PENDING_NOTE_KEY);
+    setNote(pending);
+  }, []);
 
   // 标签与自定义元数据（产品化 P0-3）。标签在输入框里是逗号分隔；元数据是「键 → 值」行
   const [tagsText, setTagsText] = useState((doc.tags ?? []).join(", "));
@@ -168,11 +178,15 @@ export function AdminDocOps({ doc }: { doc: DocumentDetail }) {
     );
     if (res.ok) {
       const moved = spaces.find((s) => s.space_id === targetSpace);
-      setTargetSpace("");
-      setNote(
-        `文档已移到空间「${moved?.name ?? targetSpace}」：授权判定立即按新空间的规则执行，查询缓存已失效；检索索引异步更新`,
+      // 整页刷新而不是 router.refresh()：面板里「当前空间」与继承来的规则都来自服务端渲染的文档属性，
+      // 实测 router.refresh() 并不保证重新取数（E2E 里出现过移动成功但面板仍是旧空间的规则）
+      window.sessionStorage.setItem(
+        PENDING_NOTE_KEY,
+        JSON.stringify(
+          `文档已移到空间「${moved?.name ?? targetSpace}」：授权判定立即按新空间的规则执行，查询缓存已失效；检索索引异步更新`,
+        ),
       );
-      router.refresh();
+      window.location.reload();
     } else setError(errOf(res.data, res.status));
   }
 

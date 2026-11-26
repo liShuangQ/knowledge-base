@@ -245,6 +245,45 @@ test("alice 问答：答案带引用，可打开证据原文定位并提交反�
   await logout(page);
 });
 
+test("alice 文档库全文检索能按正文找到文档；bob 搜不到", async ({
+  page,
+  browser,
+}) => {
+  // 文档此刻已发布（上一条用例走到已发布）。全文检索与问答同一套安全结构：
+  // 关键词取 fixture 里的编号，文件名和 doc_id 里都没有它
+  await login(page, "alice");
+  await page.goto("/documents");
+  await page.locator("#filter-scope").selectOption("content");
+  await page.locator("#filter-q").fill(CODE);
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect(page.locator(".alert.info")).toContainText("按正文内容检索");
+  await expect(
+    page.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toBeVisible();
+  // 没有任何词命中：仍然是空结果，不标记放宽
+  await page.locator("#filter-q").fill("qzxwvutsrqponmlkjihg");
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect(
+    page.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toHaveCount(0);
+  await expect(page.locator(".alert.info")).not.toContainText("已放宽");
+  await logout(page);
+
+  const bobCtx = await browser.newContext();
+  const bob = await bobCtx.newPage();
+  await login(bob, "bob");
+  await bob.goto("/documents");
+  await bob.locator("#filter-scope").selectOption("content");
+  await bob.locator("#filter-q").fill(CODE);
+  await bob.getByRole("button", { name: "筛选" }).click();
+  await expect(bob.locator(".alert.info")).toContainText("按正文内容检索");
+  await expect(bob.locator("body")).not.toContainText(SECRET);
+  await expect(
+    bob.locator(`a[href*="${encodeURIComponent(docId)}"]`),
+  ).toHaveCount(0);
+  await bobCtx.close();
+});
+
 test("bob 无权限：列表/详情不可见、问答不泄露、管理页 403", async ({
   page,
 }) => {

@@ -214,6 +214,29 @@ export async function deleteDocument(
     if (doc.rowCount === 0) {
       throw new GovernanceIndexError(`文档不存在: ${input.docId}`);
     }
+    // 已经删过的文档：整文档墓碑已经在（落地中或已落地），这次是空操作。
+    // 不这样做的话，每重复删一次就再多一条墓碑任务和一批 Wiki 失效任务——
+    // 批量清理历史残留时会把任务队列塞满，后面新上传的文档要排在它们后面
+    const existing = await client.query<{
+      id: number;
+      fencing_token: number | string;
+    }>(
+      `SELECT t.id, COALESCE(m.fencing_token, 0) AS fencing_token
+         FROM index_tombstone t
+         LEFT JOIN query_visibility_manifest m
+           ON m.tenant_id = t.tenant_id AND m.doc_id = t.doc_id
+        WHERE t.tenant_id = $1 AND t.doc_id = $2 AND t.scope = 'document'
+        ORDER BY t.id DESC LIMIT 1`,
+      [input.tenantId, input.docId],
+    );
+    if (existing.rows.length > 0) {
+      await client.query("COMMIT");
+      return {
+        fencingToken: Number(existing.rows[0]!.fencing_token),
+        tombstoneId: existing.rows[0]!.id,
+        versions: 0,
+      };
+    }
     const { fencingToken } = await blockDocument(
       client,
       input.tenantId,
