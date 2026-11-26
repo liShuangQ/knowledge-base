@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index
+.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -249,6 +249,11 @@ backup: ## Step 12：备份 PG(pg_dump)/RustFS(卷 tar)/OS(mapping) → backups/
 
 backup-restore-check: ## Step 12：恢复演练：先备份再对账 PG 逐表/RustFS 字节/OS mapping+chunk 重建（写 drill-report.md）
 	./scripts/backup.sh && ./scripts/restore-drill.sh
+
+perf-list: ## 产品化 P0-3：文档列表万级规模压测（tenant:b 造 1 万篇 → 经应用实例请求列表 → 按前缀清理；超阈值非零退出）
+	LOG_LEVEL=error pnpm --filter @kb/api run perf:list seed --count 10000; \
+	LOG_LEVEL=error pnpm --filter @kb/api run perf:list run; rc=$$?; \
+	LOG_LEVEL=error pnpm --filter @kb/api run perf:list cleanup; exit $$rc
 
 perf-smoke: ## Step 12：k6 压测冒烟（缓存重放/唯一问题/上传/混合并发；真实数据写 docs/perf/perf-smoke.md）
 	mkdir -p perf/out docs/perf && 	PERF_REPORT_DIR=perf/out k6 run perf/k6/smoke.js && 	node scripts/perf-report.mjs perf/out/k6-summary.json docs/perf

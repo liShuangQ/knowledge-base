@@ -233,6 +233,11 @@ export const documentsRoutes: FastifyPluginAsync<
       domain?: string;
       q?: string;
       space_id?: string;
+      family?: string;
+      updated_from?: string;
+      updated_to?: string;
+      sort?: "updated_at" | "filename";
+      order?: "asc" | "desc";
       limit?: number;
       offset?: number;
     };
@@ -242,7 +247,9 @@ export const documentsRoutes: FastifyPluginAsync<
       preHandler: app.authenticate,
       schema: {
         description:
-          "文档列表（本租户）。kb-admin 全量；普通用户逐文档过 PDP（含空间继承），deny 的文档不进入结果。q=按 doc_id/文件名搜索；space_id=只看某个空间",
+          "文档列表（本租户）。kb-admin 全量（含已阻断的文档）；普通用户只看到对其可见的文档，deny 的文档不进入结果。" +
+          "q=按 doc_id/文件名搜索（内容检索用 GET /documents/search）；筛选：status / domain / space_id / family（文件家族）/ updated_from..updated_to（更新日期，含两端）；" +
+          "sort=updated_at（缺省，新的在前）或 filename，order=asc|desc。分页对管理员与普通用户一致",
         querystring: {
           type: "object",
           properties: {
@@ -250,6 +257,11 @@ export const documentsRoutes: FastifyPluginAsync<
             domain: { type: "string", maxLength: 255 },
             q: { type: "string", maxLength: 255 },
             space_id: { type: "string", maxLength: 64 },
+            family: { type: "string", maxLength: 32 },
+            updated_from: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+            updated_to: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+            sort: { type: "string", enum: ["updated_at", "filename"] },
+            order: { type: "string", enum: ["asc", "desc"] },
             limit: { type: "integer", minimum: 1, maximum: 200 },
             offset: { type: "integer", minimum: 0 },
           },
@@ -276,6 +288,8 @@ export const documentsRoutes: FastifyPluginAsync<
                     latest_filename: { type: ["string", "null"] },
                     space_id: { type: "string" },
                     space_name: { type: "string" },
+                    latest_family: { type: ["string", "null"] },
+                    latest_size: { type: ["integer", "null"] },
                     updated_at: { type: "string" },
                   },
                 },
@@ -289,59 +303,44 @@ export const documentsRoutes: FastifyPluginAsync<
     },
     async (req) => {
       const principal = req.principal!;
+      const spaceId = req.query.space_id?.trim() || undefined;
+      const filter = {
+        status: req.query.status,
+        domain: req.query.domain,
+        q: req.query.q,
+        spaceId,
+        family: req.query.family,
+        updatedFrom: req.query.updated_from,
+        updatedTo: req.query.updated_to,
+        sort: req.query.sort,
+        order: req.query.order,
+        limit: req.query.limit ?? 20,
+        offset: req.query.offset ?? 0,
+      };
       if (principal.roles.includes("kb-admin")) {
-        const spaceId = req.query.space_id?.trim() || undefined;
-        const [items] = await listDocuments(pool, principal.tenant_id, {
-          status: req.query.status,
-          domain: req.query.domain,
-          q: req.query.q,
-          spaceId,
-          limit: req.query.limit ?? 20,
-          offset: req.query.offset,
-        });
-        const [, total] = await listDocuments(pool, principal.tenant_id, {
-          status: req.query.status,
-          domain: req.query.domain,
-          q: req.query.q,
-          spaceId,
-          limit: 1,
-        });
+        const [items, total] = await listDocuments(
+          pool,
+          principal.tenant_id,
+          filter,
+        );
         return { items, total, request_id: req.id };
       }
-      // H2 分页修正：普通用户此前固定取 200 条候选再 PDP 过滤——
-      // 候选超 200 时第 201 篇起永久不可见。改为循环取全量候选
-      // （每窗 200，封顶 2000 防失控）后过滤，再按 offset/limit 分页。
-      const WINDOW = 200;
-      const MAX_CANDIDATES = 2000;
-      const items: Awaited<ReturnType<typeof listDocuments>>[0] = [];
-      for (let offset = 0; offset < MAX_CANDIDATES; offset += WINDOW) {
-        const [batch] = await listDocuments(pool, principal.tenant_id, {
-          status: req.query.status,
-          domain: req.query.domain,
-          q: req.query.q,
-          spaceId: req.query.space_id?.trim() || undefined,
-          limit: WINDOW,
-          offset,
-        });
-        items.push(...batch);
-        if (batch.length < WINDOW) break; // 候选取尽
-      }
+      // 普通用户（产品化 P0-3）：此前是「取最多 2000 篇候选再逐篇 PDP 过滤」——
+      // 候选超过 2000 之后第 2001 篇起永远看不到，而且每翻一页都要把全部候选裁决一遍。
+      // 现在 SQL 先按有效规则把候选缩到「有一条适用的允许、且没有适用的拒绝」的文档并分页，
+      // 这里再对当前页逐行过 PDP。裁决权仍在 PDP：SQL 那一步只是缩小范围（纵深防御）
+      const [items, total] = await listDocuments(pool, principal.tenant_id, {
+        ...filter,
+        viewer: {
+          principal_id: principal.principal_id,
+          group_ids: principal.group_ids,
+        },
+      });
       const facts = await store.resourceFactsBatch(
         principal.tenant_id,
         items.map((i) => i.doc_id),
       );
-      // 删除/阻断（manifest.blocked）的文档对普通用户从列表消失（admin 全量治理视图保留）
-      const blocked = new Set(
-        (
-          await pool.query<{ doc_id: string }>(
-            `SELECT doc_id FROM query_visibility_manifest
-              WHERE tenant_id = $1 AND doc_id = ANY($2) AND blocked`,
-            [principal.tenant_id, items.map((i) => i.doc_id)],
-          )
-        ).rows.map((r) => r.doc_id),
-      );
       const visible = items.filter((i) => {
-        if (blocked.has(i.doc_id)) return false;
         const d = decide(
           principal,
           { tenant_id: principal.tenant_id, doc_id: i.doc_id },
@@ -353,11 +352,7 @@ export const documentsRoutes: FastifyPluginAsync<
         );
         return d.decision === "allow";
       });
-      const limited = visible.slice(
-        req.query.offset ?? 0,
-        (req.query.offset ?? 0) + (req.query.limit ?? 20),
-      );
-      return { items: limited, total: visible.length, request_id: req.id };
+      return { items: visible, total, request_id: req.id };
     },
   );
 

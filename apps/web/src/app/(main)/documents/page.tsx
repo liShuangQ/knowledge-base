@@ -6,7 +6,7 @@
 import Link from "next/link";
 import { ApiError, apiJson } from "@/lib/api";
 import { AUTHORITY_LABELS, STATUS_LABELS } from "@/lib/constants";
-import { formatTime } from "@/lib/format";
+import { formatBytes, formatTime } from "@/lib/format";
 import type { DocumentListItem, SpaceView } from "@/lib/types";
 import { requireSession } from "@/lib/auth";
 import { ApiErrorState, EmptyState, Pager, StatusBadge } from "@/components/ui";
@@ -20,8 +20,28 @@ interface SearchParams {
   domain?: string;
   q?: string;
   space_id?: string;
+  family?: string;
+  updated_from?: string;
+  updated_to?: string;
+  sort?: string;
+  order?: string;
   offset?: string;
 }
+
+/** 实测文件家族（与 API 的 family 取值一致） */
+const FAMILY_LABELS: Record<string, string> = {
+  text: "文本（TXT / MD / CSV / HTML / 邮件…）",
+  pdf: "PDF",
+  ole: "Office 文档（Word / Excel / PowerPoint）",
+  zip: "ZIP 压缩包",
+  image: "图片",
+};
+
+/** 排序：字段与方向分开传，缺省是「更新时间、新的在前」 */
+const SORT_FIELDS = [
+  { value: "updated_at", label: "更新时间" },
+  { value: "filename", label: "文件名" },
+];
 
 export default async function DocumentsPage({
   searchParams,
@@ -34,6 +54,11 @@ export default async function DocumentsPage({
   const domain = params.domain?.trim() || undefined;
   const q = params.q?.trim() || undefined;
   const spaceId = params.space_id?.trim() || undefined;
+  const family = params.family?.trim() || undefined;
+  const updatedFrom = params.updated_from?.trim() || undefined;
+  const updatedTo = params.updated_to?.trim() || undefined;
+  const sort = params.sort === "filename" ? "filename" : undefined;
+  const order = params.order === "asc" ? "asc" : undefined;
   const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
 
   const qs = new URLSearchParams();
@@ -43,6 +68,11 @@ export default async function DocumentsPage({
   if (domain) qs.set("domain", domain);
   if (q) qs.set("q", q);
   if (spaceId) qs.set("space_id", spaceId);
+  if (family) qs.set("family", family);
+  if (updatedFrom) qs.set("updated_from", updatedFrom);
+  if (updatedTo) qs.set("updated_to", updatedTo);
+  if (sort) qs.set("sort", sort);
+  if (order) qs.set("order", order);
 
   try {
     const [data, spacesRes] = await Promise.all([
@@ -59,9 +89,7 @@ export default async function DocumentsPage({
     return (
       <div>
         <h1 className="page-title">文档</h1>
-        <p className="page-sub">
-          当前身份可见的全部知识库文档（按更新时间倒序）
-        </p>
+        <p className="page-sub">当前身份可见的知识库文档</p>
 
         <div className="card">
           <form method="get" className="form-row" action="/documents">
@@ -118,6 +146,68 @@ export default async function DocumentsPage({
                 ))}
               </select>
             </div>
+            <div className="field">
+              <label htmlFor="filter-family">类型</label>
+              <select
+                id="filter-family"
+                name="family"
+                defaultValue={family ?? ""}
+              >
+                <option value="">全部类型</option>
+                {Object.entries(FAMILY_LABELS).map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="filter-updated-from">
+                更新日期
+                <span className="hint">含两端</span>
+              </label>
+              <div className="form-row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                <input
+                  id="filter-updated-from"
+                  type="date"
+                  name="updated_from"
+                  defaultValue={updatedFrom ?? ""}
+                  aria-label="更新日期起"
+                />
+                <input
+                  id="filter-updated-to"
+                  type="date"
+                  name="updated_to"
+                  defaultValue={updatedTo ?? ""}
+                  aria-label="更新日期止"
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="filter-sort">排序</label>
+              <select
+                id="filter-sort"
+                name="sort"
+                defaultValue={sort ?? "updated_at"}
+              >
+                {SORT_FIELDS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="filter-order">方向</label>
+              <select
+                id="filter-order"
+                name="order"
+                defaultValue={order ?? "desc"}
+              >
+                <option value="desc">新的在前 / Z → A</option>
+                <option value="asc">旧的在前 / A → Z</option>
+              </select>
+            </div>
             <div className="field" style={{ flex: "0 0 auto" }}>
               <label>&nbsp;</label>
               <button className="btn" type="submit">
@@ -141,6 +231,7 @@ export default async function DocumentsPage({
                   <th>空间</th>
                   <th>业务域</th>
                   <th>权威级别</th>
+                  <th>大小</th>
                   <th>版本数</th>
                   <th>最新状态</th>
                   <th>更新时间</th>
@@ -163,6 +254,11 @@ export default async function DocumentsPage({
                       {AUTHORITY_LABELS[doc.authority_level] ??
                         doc.authority_level}
                     </td>
+                    <td className="nowrap">
+                      {doc.latest_size === null || doc.latest_size === undefined
+                        ? "—"
+                        : formatBytes(doc.latest_size)}
+                    </td>
                     <td>{doc.version_count}</td>
                     <td>
                       <StatusBadge status={doc.latest_status} />
@@ -179,7 +275,17 @@ export default async function DocumentsPage({
           offset={offset}
           limit={LIMIT}
           total={data.total}
-          baseParams={{ status, domain, q, space_id: spaceId }}
+          baseParams={{
+            status,
+            domain,
+            q,
+            space_id: spaceId,
+            family,
+            updated_from: updatedFrom,
+            updated_to: updatedTo,
+            sort,
+            order,
+          }}
           basePath="/documents"
         />
       </div>

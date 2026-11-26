@@ -30,6 +30,9 @@ export interface DocumentListItem {
   /** 所属空间（产品化 P0-2）：文档本身可见时才随文档带出 */
   space_id: string;
   space_name: string;
+  /** 最新版本的实测文件家族与大小（产品化 P0-3） */
+  latest_family?: string | null;
+  latest_size?: number | null;
   updated_at: string;
 }
 

@@ -32,7 +32,37 @@ export interface DocListItem {
   /** 所属空间及其名称（产品化 P0-2，ADR-0007）。空间名随文档带出：文档本身可见时才返回 */
   space_id: string;
   space_name: string;
+  /** 最新版本的实测文件家族与大小（产品化 P0-3：按类型筛选、排序） */
+  latest_family: string | null;
+  latest_size: number | null;
   updated_at: string;
+}
+
+export type DocumentSort = "updated_at" | "filename";
+
+/** 列表只看某个调用方能访问的文档时传入（普通用户）；管理员不传 */
+export interface DocumentViewer {
+  principal_id: string;
+  group_ids: string[];
+}
+
+export interface DocumentListFilter {
+  status?: string;
+  domain?: string;
+  /** 搜索：doc_id 或最新版本原始文件名的子串（ILIKE；通配符转义） */
+  q?: string;
+  /** 只看某个空间（产品化 P0-2）；留空 = 全部空间 */
+  spaceId?: string;
+  /** 按最新版本的实测文件家族筛选（text / pdf / zip / image / ole） */
+  family?: string;
+  /** 更新时间区间（YYYY-MM-DD，含两端） */
+  updatedFrom?: string;
+  updatedTo?: string;
+  sort?: DocumentSort;
+  order?: "asc" | "desc";
+  viewer?: DocumentViewer;
+  limit?: number;
+  offset?: number;
 }
 
 interface DocRow {
@@ -46,23 +76,23 @@ interface DocRow {
   latest_version_id: string | null;
   latest_status: string | null;
   latest_filename: string | null;
+  latest_family: string | null;
+  latest_size: string | null;
   updated_at: Date;
 }
 
-/** 文档列表（租户内）；返回 [items, total] */
+/**
+ * 文档列表（租户内）；返回 [items, total]。
+ *
+ * 普通用户传 viewer：SQL 先按有效规则把候选缩到「有一条适用的允许、且没有适用的拒绝」的文档，
+ * 再排除已被可见性栅栏阻断的。这里的适用判定与 PDP 的 isApplicable 是同一套（用户 / 组 / 租户三类主体），
+ * 但只是检索期的缩小范围——路由层对返回的每一行仍然逐篇过 PDP，裁决权不在这里。
+ * 管理员不传 viewer：看本租户全量（含已阻断的文档，治理视图需要）。
+ */
 export async function listDocuments(
   pool: Pool,
   tenantId: string,
-  filter: {
-    status?: string;
-    domain?: string;
-    /** 搜索：doc_id 或最新版本原始文件名的子串（ILIKE；通配符转义） */
-    q?: string;
-    /** 只看某个空间（产品化 P0-2）；留空 = 全部空间 */
-    spaceId?: string;
-    limit?: number;
-    offset?: number;
-  } = {},
+  filter: DocumentListFilter = {},
 ): Promise<[DocListItem[], number]> {
   const clauses = ["d.tenant_id = $1"];
   const params: unknown[] = [tenantId];
@@ -84,17 +114,72 @@ export async function listDocuments(
     params.push(filter.spaceId);
     clauses.push(`d.space_id = $${params.length}`);
   }
+  if (filter.family) {
+    params.push(filter.family);
+    clauses.push(`latest.detected_family = $${params.length}`);
+  }
+  const DAY = /^\d{4}-\d{2}-\d{2}$/;
+  if (filter.updatedFrom) {
+    if (!DAY.test(filter.updatedFrom)) {
+      throw new GovernanceValidationError("updated_from 须为 YYYY-MM-DD");
+    }
+    params.push(filter.updatedFrom);
+    clauses.push(`d.updated_at >= $${params.length}::date`);
+  }
+  if (filter.updatedTo) {
+    if (!DAY.test(filter.updatedTo)) {
+      throw new GovernanceValidationError("updated_to 须为 YYYY-MM-DD");
+    }
+    params.push(filter.updatedTo);
+    // 止日当天整夜都算在内：右端取次日零点（开区间）
+    clauses.push(`d.updated_at < $${params.length}::date + 1`);
+  }
+  if (filter.viewer) {
+    // 适用的规则 = 用户本人 / 所在的任一用户组 / 本租户全体（与 PDP 的 isApplicable 一致）
+    params.push(filter.viewer.principal_id, filter.viewer.group_ids);
+    const applicable = `((e.principal_type = 'user' AND e.principal_id = $${params.length - 1})
+       OR (e.principal_type = 'group' AND e.principal_id = ANY($${params.length}::text[]))
+       OR (e.principal_type = 'tenant' AND e.principal_id = d.tenant_id))`;
+    clauses.push(
+      `NOT EXISTS (SELECT 1 FROM query_visibility_manifest m
+                    WHERE m.tenant_id = d.tenant_id AND m.doc_id = d.doc_id AND m.blocked)`,
+    );
+    clauses.push(
+      `EXISTS (SELECT 1 FROM source_acl_effective e
+                WHERE e.tenant_id = d.tenant_id AND e.doc_id = d.doc_id
+                  AND e.effect = 'allow' AND ${applicable})`,
+    );
+    clauses.push(
+      `NOT EXISTS (SELECT 1 FROM source_acl_effective e
+                    WHERE e.tenant_id = d.tenant_id AND e.doc_id = d.doc_id
+                      AND e.effect = 'deny' AND ${applicable})`,
+    );
+  }
   const where = `WHERE ${clauses.join(" AND ")}`;
   const total = await pool.query<{ n: string }>(
     `SELECT COUNT(*) AS n FROM source_document d
      LEFT JOIN LATERAL (
-       SELECT version_id, status, original_filename FROM source_version v
+       SELECT version_id, status, original_filename, detected_family FROM source_version v
        WHERE v.tenant_id = d.tenant_id AND v.doc_id = d.doc_id
        ORDER BY recorded_at DESC, id DESC LIMIT 1
      ) latest ON true
      ${where}`,
     params,
   );
+  // 排序：更新时间（缺省，新的在前）或文件名；末位一律用 doc_id 定序，保证翻页稳定不重不漏
+  const desc = (filter.order ?? "desc") === "desc";
+  const dir = desc ? "DESC" : "ASC";
+  if (
+    filter.order !== undefined &&
+    filter.order !== "asc" &&
+    filter.order !== "desc"
+  ) {
+    throw new GovernanceValidationError("order 须为 asc 或 desc");
+  }
+  const orderBy =
+    filter.sort === "filename"
+      ? `ORDER BY latest.original_filename ${dir} NULLS LAST, d.doc_id ${dir}`
+      : `ORDER BY d.updated_at ${dir}, d.doc_id ${dir}`;
   const limit = Math.min(filter.limit ?? 20, MAX_PAGE_SIZE);
   const offset = Math.max(filter.offset ?? 0, 0);
   params.push(limit);
@@ -105,11 +190,13 @@ export async function listDocuments(
             latest.version_id AS latest_version_id, latest.status AS latest_status,
             latest.original_filename AS latest_filename,
             d.space_id, sp.name AS space_name,
+            latest.detected_family AS latest_family, latest.size_bytes AS latest_size,
             d.updated_at
      FROM source_document d
      LEFT JOIN space sp ON sp.tenant_id = d.tenant_id AND sp.space_id = d.space_id
      LEFT JOIN LATERAL (
-       SELECT version_id, status, original_filename FROM source_version v
+       SELECT version_id, status, original_filename, detected_family, size_bytes
+       FROM source_version v
        WHERE v.tenant_id = d.tenant_id AND v.doc_id = d.doc_id
        ORDER BY recorded_at DESC, id DESC LIMIT 1
      ) latest ON true
@@ -118,7 +205,7 @@ export async function listDocuments(
        WHERE v.tenant_id = d.tenant_id AND v.doc_id = d.doc_id
      ) vc ON true
      ${where}
-     ORDER BY d.updated_at DESC, d.doc_id
+     ${orderBy}
      LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params,
   );
@@ -134,6 +221,8 @@ export async function listDocuments(
       latest_filename: r.latest_filename,
       space_id: r.space_id,
       space_name: r.space_name,
+      latest_family: r.latest_family,
+      latest_size: r.latest_size === null ? null : Number(r.latest_size),
       updated_at: new Date(r.updated_at).toISOString(),
     })),
     Number(total.rows[0]?.n ?? 0),

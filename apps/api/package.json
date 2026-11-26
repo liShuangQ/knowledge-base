@@ -20,6 +20,7 @@
     "health": "tsx src/scripts/health.ts",
     "test:upload": "pnpm --filter @kb/policy run build && vitest run test/upload.test.ts",
     "test:index": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/indexing.test.ts",
+    "perf:list": "tsx src/scripts/perfList.ts",
     "test:spaces-index": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/spaces-index.test.ts",
     "test:visibility": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/visibility.test.ts",
     "test:retrieval": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/retrieval.test.ts test/pre-baseline.test.ts",
