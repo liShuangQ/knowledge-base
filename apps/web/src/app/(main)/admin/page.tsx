@@ -1,89 +1,202 @@
 /**
- * 文档治理（admin）：文档列表 + 选中文档的治理操作——
- * 业务属性（domain/authority）、ACL 规则集编辑（PUT /documents/:id/acl，变更后提升
- * 授权代际）、版本撤版/重建索引、删除文档。全部走真实管理 API。
+ * 文档治理（admin）：文档列表（筛选 / 搜索 / 分页）+ 选中文档的治理操作——
+ * 业务属性（domain/authority）、所属空间与移动、ACL 规则集编辑（PUT /documents/:id/acl，
+ * 变更后提升授权代际）、版本撤版/重建索引、删除文档。全部走真实管理 API。
+ * 批量移动与批量删除在文档库页面（勾选后批量操作），这里只做单篇治理。
  */
 import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
-import { AUTHORITY_LABELS } from "@/lib/constants";
+import { AUTHORITY_LABELS, STATUS_LABELS } from "@/lib/constants";
 import { formatTime } from "@/lib/format";
-import type { DocumentDetail, DocumentListItem } from "@/lib/types";
+import type { DocumentDetail, DocumentListItem, SpaceView } from "@/lib/types";
 import { AdminDocOps } from "./AdminDocOps";
-import { ApiErrorState, EmptyState, StatusBadge } from "@/components/ui";
+import { ApiErrorState, EmptyState, Pager, StatusBadge } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
+
+const LIMIT = 20;
+
+interface SearchParams {
+  doc?: string;
+  q?: string;
+  status?: string;
+  space_id?: string;
+  offset?: string;
+}
 
 export default async function AdminPage({
   searchParams,
 }: {
-  searchParams: Promise<{ doc?: string }>;
+  searchParams: Promise<SearchParams>;
 }) {
   const session = await requireSession();
-  const { doc: selected } = await searchParams;
+  const params = await searchParams;
+  const { doc: selected } = params;
+  const q = params.q?.trim() || undefined;
+  const status = params.status?.trim() || undefined;
+  const spaceId = params.space_id?.trim() || undefined;
+  const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
+  /** 选中文档时要带着当前筛选条件，治理面板里的操作不会把列表重置回第一页 */
+  const listParams: Record<string, string | undefined> = {
+    q,
+    status,
+    space_id: spaceId,
+    offset: offset > 0 ? String(offset) : undefined,
+  };
   try {
-    const list = await apiJson<{ items: DocumentListItem[]; total: number }>(
-      "/documents?limit=200",
-      { token: session.access_token },
-    );
+    const qs = new URLSearchParams({
+      limit: String(LIMIT),
+      offset: String(offset),
+    });
+    if (q) qs.set("q", q);
+    if (status) qs.set("status", status);
+    if (spaceId) qs.set("space_id", spaceId);
+    const [list, spacesRes] = await Promise.all([
+      apiJson<{ items: DocumentListItem[]; total: number }>(
+        `/documents?${qs.toString()}`,
+        {
+          token: session.access_token,
+        },
+      ),
+      apiJson<{ items: SpaceView[] }>("/spaces", {
+        token: session.access_token,
+      }).catch(() => null),
+    ]);
+    const spaces = spacesRes?.items ?? [];
     let detail: DocumentDetail | null = null;
     if (selected) {
       detail = await apiJson<DocumentDetail>(
         `/documents/${encodeURIComponent(selected)}`,
-        { token: session.access_token },
+        {
+          token: session.access_token,
+        },
       ).catch((err) => {
         if (err instanceof ApiError && err.status === 404) return null;
         throw err;
       });
     }
+    const selectHref = (docId: string) => {
+      const h = new URLSearchParams({ doc: docId });
+      for (const [k, v] of Object.entries(listParams)) {
+        if (v) h.set(k, v);
+      }
+      return `/admin?${h.toString()}`;
+    };
     return (
       <div>
         <div className="page-head">
           <h1 className="page-title">文档治理</h1>
           <p className="page-sub">
-            全部文档的业务属性、ACL 与版本操作（仅 kb-admin）
+            全部文档的业务属性、空间、ACL 与版本操作（仅
+            kb-admin）；批量操作在文档库勾选后进行
           </p>
         </div>
         <div className="grid-2">
-          <div className="card" style={{ overflowX: "auto" }}>
+          <div className="card">
+            <form method="get" action="/admin" className="form-row">
+              <div className="field" style={{ flex: "1.4 1 0" }}>
+                <label htmlFor="gov-q">
+                  搜索<span className="hint">文件名或文档 ID 子串</span>
+                </label>
+                <input
+                  id="gov-q"
+                  type="text"
+                  name="q"
+                  defaultValue={q ?? ""}
+                  placeholder="如 报销制度.md"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="gov-status">最新版本状态</label>
+                <select
+                  id="gov-status"
+                  name="status"
+                  defaultValue={status ?? ""}
+                >
+                  <option value="">全部</option>
+                  {Object.entries(STATUS_LABELS).map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="gov-space">空间</label>
+                <select
+                  id="gov-space"
+                  name="space_id"
+                  defaultValue={spaceId ?? ""}
+                >
+                  <option value="">全部空间</option>
+                  {spaces.map((s) => (
+                    <option key={s.space_id} value={s.space_id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field" style={{ flex: "0 0 auto" }}>
+                <label>&nbsp;</label>
+                <button className="btn" type="submit">
+                  筛选
+                </button>
+              </div>
+            </form>
             <h2 className="card-title">
               文档（{list.total}）
-              <span className="hint">点击行选中后进行治理</span>
+              <span className="hint">点击文档选中后进行治理</span>
             </h2>
             {list.items.length === 0 ? (
-              <EmptyState title="租户内暂无文档" hint="可先由用户上传文档。" />
+              <EmptyState
+                title="没有匹配的文档"
+                hint="换个条件，或可先由用户上传文档。"
+              />
             ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>文档 ID</th>
-                    <th>业务域</th>
-                    <th>权威级别</th>
-                    <th>最新状态</th>
-                    <th>更新时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.items.map((d) => (
-                    <tr key={d.doc_id}>
-                      <td className="mono">
-                        <a href={`/admin?doc=${encodeURIComponent(d.doc_id)}`}>
-                          {d.doc_id}
-                        </a>
-                      </td>
-                      <td>{d.domain ?? "—"}</td>
-                      <td>
-                        {AUTHORITY_LABELS[d.authority_level] ??
-                          d.authority_level}
-                      </td>
-                      <td>
-                        <StatusBadge status={d.latest_status} small />
-                      </td>
-                      <td className="muted">{formatTime(d.updated_at)}</td>
+              <div style={{ overflowX: "auto" }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>文档 ID / 文件名</th>
+                      <th>空间</th>
+                      <th>业务域</th>
+                      <th>权威级别</th>
+                      <th>最新状态</th>
+                      <th>更新时间</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {list.items.map((d) => (
+                      <tr key={d.doc_id}>
+                        <td className="mono">
+                          <a href={selectHref(d.doc_id)}>{d.doc_id}</a>
+                          {d.latest_filename ? (
+                            <div className="muted">{d.latest_filename}</div>
+                          ) : null}
+                        </td>
+                        <td className="sp-col">{d.space_name}</td>
+                        <td>{d.domain ?? "—"}</td>
+                        <td>
+                          {AUTHORITY_LABELS[d.authority_level] ??
+                            d.authority_level}
+                        </td>
+                        <td>
+                          <StatusBadge status={d.latest_status} small />
+                        </td>
+                        <td className="muted">{formatTime(d.updated_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
+            <Pager
+              offset={offset}
+              limit={LIMIT}
+              total={list.total}
+              baseParams={{ ...listParams, doc: selected }}
+              basePath="/admin"
+            />
           </div>
           {detail ? (
             <AdminDocOps doc={detail} />

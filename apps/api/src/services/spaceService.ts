@@ -536,6 +536,100 @@ export async function moveDocumentToSpace(
   return { doc_id: docId, from_space_id: from, space_id: spaceId };
 }
 
+/** 一次最多移动多少篇（产品化 P0-3 批量操作） */
+export const BATCH_MOVE_MAX = 200;
+
+/**
+ * 批量移动文档到另一个空间（产品化 P0-3）。全有或全无：在一个事务里锁住全部文档，
+ * 任何一篇不存在于本租户就整体不移动——否则管理员以为「都移过去了」，实际漏了几篇。
+ * 已经在目标空间的文档原地不动、不发事件；其余每篇一条 acl.replaced（与单篇移动同语义）。
+ */
+export async function moveDocumentsToSpace(
+  deps: SpaceDeps,
+  input: {
+    docIds: string[];
+    spaceId: string;
+    actorPrincipalId: string;
+    tenantId: string;
+    requestId: string;
+  },
+): Promise<{ moved: string[]; unchanged: number }> {
+  const { tenantId, spaceId } = input;
+  const docIds = [...new Set(input.docIds)];
+  if (docIds.length === 0) {
+    throw new SpaceError(400, "doc_ids 不能为空");
+  }
+  if (docIds.length > BATCH_MOVE_MAX) {
+    throw new SpaceError(400, `一次最多移动 ${BATCH_MOVE_MAX} 篇`);
+  }
+  const client = await deps.pool.connect();
+  const moved: string[] = [];
+  let unchanged = 0;
+  try {
+    await client.query("BEGIN");
+    await requireSpace(client, tenantId, spaceId);
+    // 按 doc_id 排序加锁，避免与并发批量移动互相等死锁
+    const docs = await client.query<{ doc_id: string; space_id: string }>(
+      `SELECT doc_id, space_id FROM source_document
+        WHERE tenant_id = $1 AND doc_id = ANY($2::text[])
+        ORDER BY doc_id
+        FOR UPDATE`,
+      [tenantId, docIds],
+    );
+    if (docs.rows.length !== docIds.length) {
+      // 只说少了几篇，不回显是哪几篇之外的存在性之外的信息（管理员本就能看全量，这里只是保持一致）
+      throw new SpaceError(
+        400,
+        `有 ${docIds.length - docs.rows.length} 篇文档不存在或不属于本租户，未移动任何文档`,
+      );
+    }
+    for (const doc of docs.rows) {
+      if (doc.space_id === spaceId) {
+        unchanged += 1;
+        continue;
+      }
+      await client.query(
+        `UPDATE source_document SET space_id = $3, updated_at = now()
+          WHERE tenant_id = $1 AND doc_id = $2`,
+        [tenantId, doc.doc_id, spaceId],
+      );
+      await insertOutboxEvent(client, {
+        event_type: "acl.replaced",
+        tenant_id: tenantId,
+        aggregate_type: "source_document",
+        aggregate_id: doc.doc_id,
+        payload: { doc_id: doc.doc_id, reason: "document_moved" },
+        priority: 2,
+      });
+      moved.push(doc.doc_id);
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+  if (moved.length > 0) {
+    await deps.store.bumpTenantAuthzGeneration(tenantId);
+    deps.cache?.invalidateTenant(tenantId);
+    // 逐篇留痕：审计的最小对象是一篇文档，批量操作不合并成一条
+    for (const docId of moved) {
+      await writeSecurityAudit(deps.pool, {
+        tenant_id: tenantId,
+        principal_id: input.actorPrincipalId,
+        action: "document.moved",
+        resource_type: "document",
+        resource_id: docId,
+        decision: "changed",
+        reason: `to=${spaceId}`,
+        request_id: input.requestId,
+      });
+    }
+  }
+  return { moved, unchanged };
+}
+
 /**
  * 上传写权限（在上传事务内调用）：管理员可传到本租户任意空间；非管理员只能传到默认空间，
  * 或对其有空间级 allow 且无 deny 的空间。对空间行加共享锁，事务提交前空间不会被删除。

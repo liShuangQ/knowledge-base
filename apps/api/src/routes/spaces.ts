@@ -17,12 +17,14 @@ import {
 import { AuthError } from "../plugins/auth.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
 import {
+  BATCH_MOVE_MAX,
   createSpace,
   deleteSpace,
   getSpace,
   listSpaceRules,
   listSpacesFor,
   moveDocumentToSpace,
+  moveDocumentsToSpace,
   replaceSpaceAcl,
   updateSpace,
 } from "../services/spaceService.js";
@@ -251,6 +253,48 @@ export const spaceRoutes: FastifyPluginAsync<SpaceRoutesOptions> = async (
         ...(await moveDocumentToSpace(deps, {
           tenantId: actor.tenant_id,
           docId: req.params.docId,
+          spaceId: req.body.space_id,
+          actorPrincipalId: actor.principal_id,
+          requestId: req.id,
+        })),
+        request_id: req.id,
+      };
+    },
+  );
+
+  // 批量移动（产品化 P0-3）：全有或全无
+  app.post<{
+    Body: { doc_ids: string[]; space_id: string };
+  }>(
+    "/admin/documents/move",
+    {
+      ...guard,
+      schema: {
+        description:
+          "把多篇文档移到另一个空间（kb-admin；全有或全无：任何一篇不存在于本租户则一篇都不移）。" +
+          "已经在目标空间的文档原地不动；其余每篇发 acl.replaced 并各记一条审计",
+        body: {
+          type: "object",
+          required: ["doc_ids", "space_id"],
+          properties: {
+            doc_ids: {
+              type: "array",
+              minItems: 1,
+              maxItems: BATCH_MOVE_MAX,
+              items: { type: "string", minLength: 3, maxLength: 255 },
+            },
+            space_id: spaceIdSchema,
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const actor = actorOf(req);
+      return {
+        ...(await moveDocumentsToSpace(deps, {
+          tenantId: actor.tenant_id,
+          docIds: req.body.doc_ids,
           spaceId: req.body.space_id,
           actorPrincipalId: actor.principal_id,
           requestId: req.id,

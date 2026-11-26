@@ -615,6 +615,73 @@ export const governanceRoutes: FastifyPluginAsync<
     },
   );
 
+  // 批量删除（产品化 P0-3）：逐篇走上面同一条删除闭环，不合并事务。
+  // 删除闭环本身是「栅栏 + 墓碑 + 版本终态化」的安全操作，每篇各自成立、各自审计；
+  // 一篇失败不影响其余篇，结果里逐篇如实返回，让管理员知道还有哪几篇要重试
+  app.post<{ Body: { doc_ids: string[]; reason?: string } }>(
+    "/admin/documents/delete",
+    {
+      ...guard,
+      schema: {
+        description:
+          "批量删除文档（kb-admin）：每篇走与单篇删除相同的闭环（阻断栅栏 + 墓碑 + 版本终态化），" +
+          "逐篇记审计。一篇失败不影响其余篇；响应逐篇返回成功与失败",
+        body: {
+          type: "object",
+          required: ["doc_ids"],
+          properties: {
+            doc_ids: {
+              type: "array",
+              minItems: 1,
+              maxItems: 50,
+              items: { type: "string", minLength: 3, maxLength: 255 },
+            },
+            reason: { type: "string", maxLength: 200 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const reason = req.body.reason?.trim() || "admin batch delete";
+      const deleted: string[] = [];
+      const failed: { doc_id: string; message: string }[] = [];
+      for (const docId of [...new Set(req.body.doc_ids)]) {
+        try {
+          await deleteDocument(requireIndexDeps(), {
+            tenantId: principal.tenant_id,
+            docId,
+            reason,
+            actor: principal.principal_id,
+          });
+        } catch (err) {
+          failed.push({
+            doc_id: docId,
+            message:
+              err instanceof GovernanceIndexError ? err.message : "删除失败",
+          });
+          continue;
+        }
+        deleted.push(docId);
+        await afterAuthzChange(
+          principal,
+          {
+            action: "document.deleted",
+            resource_id: docId,
+            decision: "changed",
+            reason: reason.slice(0, 200),
+          },
+          req.id,
+        );
+      }
+      if (deleted.length > 0) {
+        await store.bumpTenantAuthzGeneration(principal.tenant_id);
+      }
+      return { deleted, failed, request_id: req.id };
+    },
+  );
+
   app.post<{
     Params: { docId: string; versionId: string };
     Body?: { reason?: string };

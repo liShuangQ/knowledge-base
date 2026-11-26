@@ -9,6 +9,7 @@ import { AUTHORITY_LABELS, STATUS_LABELS } from "@/lib/constants";
 import { formatBytes, formatTime } from "@/lib/format";
 import type { DocumentListItem, SpaceView } from "@/lib/types";
 import { requireSession } from "@/lib/auth";
+import { DocumentBatchBar } from "./DocumentBatchBar";
 import { ApiErrorState, EmptyState, Pager, StatusBadge } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +51,8 @@ export default async function DocumentsPage({
   searchParams: Promise<SearchParams>;
 }) {
   const session = await requireSession();
+  // 管理员才有批量操作入口；接口侧另有 requireAdmin
+  const isAdmin = session.me?.roles.includes("kb-admin") ?? false;
   const params = await searchParams;
   const status = params.status?.trim() || undefined;
   const domain = params.domain?.trim() || undefined;
@@ -262,6 +265,8 @@ export default async function DocumentsPage({
           </div>
         ) : null}
 
+        {isAdmin && !searching ? <DocumentBatchBar spaces={spaces} /> : null}
+
         {data.items.length === 0 ? (
           <EmptyState
             title="暂无可见文档"
@@ -272,6 +277,9 @@ export default async function DocumentsPage({
             <table className="table">
               <thead>
                 <tr>
+                  {isAdmin && !searching ? (
+                    <th className="matrix-check">选</th>
+                  ) : null}
                   <th>文件名 / 文档 ID</th>
                   <th>空间</th>
                   <th>业务域</th>
@@ -285,6 +293,16 @@ export default async function DocumentsPage({
               <tbody>
                 {data.items.map((doc) => (
                   <tr key={doc.doc_id}>
+                    {isAdmin && !searching ? (
+                      <td className="matrix-check">
+                        <input
+                          type="checkbox"
+                          className="doc-pick"
+                          value={doc.doc_id}
+                          aria-label={`选择文档 ${doc.doc_id}`}
+                        />
+                      </td>
+                    ) : null}
                     <td>
                       <Link
                         href={`/documents/${encodeURIComponent(doc.doc_id)}`}
