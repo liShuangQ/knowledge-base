@@ -161,6 +161,36 @@ test("文档治理首页：按文件名搜索，显示所属空间", async ({ pa
   await expect(page).toHaveURL(/q=/);
 });
 
+test("标签与自定义元数据：治理面板里编辑，文档库按标签筛选", async ({
+  page,
+}) => {
+  await login(page, "admin");
+  await page.goto(`/admin?doc=${encodeURIComponent(docA)}`);
+  await page.locator("#doc-tags").fill(`  e2e-tag-${stamp} ,  财务  `);
+  await page.getByRole("button", { name: "添加元数据" }).click();
+  await page.getByLabel("元数据 1 的键").fill("cost_center");
+  await page.getByLabel("元数据 1 的值").fill("CC-001");
+  await page.getByRole("button", { name: "保存标签与元数据" }).click();
+  await expect(page.locator(".alert.info").first()).toContainText(
+    "已保存标签（2 个）与自定义元数据（1 对）",
+  );
+  // 治理面板重新读取后回显（规范化：去了首尾空白）
+  await expect(page.locator("#doc-tags")).toHaveValue(`e2e-tag-${stamp}, 财务`);
+  // 文档库按标签筛选：只有这一篇带这个标签
+  await page.goto(`/documents?tag=${encodeURIComponent(`e2e-tag-${stamp}`)}`);
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await expect(page.locator("tbody tr").first()).toContainText(NAME_A);
+  await expect(page.locator("tbody tr").first()).toContainText("财务");
+  // 非法键：服务端拒绝，界面原样说明，已保存的内容不变
+  await page.goto(`/admin?doc=${encodeURIComponent(docA)}`);
+  await page.getByRole("button", { name: "添加元数据" }).click();
+  await page.getByLabel("元数据 2 的键").fill("-bad key");
+  await page.getByRole("button", { name: "保存标签与元数据" }).click();
+  await expect(page.locator(".alert.danger").first()).toContainText(
+    "元数据的键只能是",
+  );
+});
+
 test("批量移动到空间，再批量删除", async ({ page }) => {
   await login(page, "admin");
   await page.goto(`/documents?q=${encodeURIComponent(`e2e-docs-${stamp}`)}`);

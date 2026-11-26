@@ -18,6 +18,12 @@ import type { JobStatus } from "@kb/contracts";
 import { JOB_STATUSES } from "@kb/contracts";
 import { assertOwnTenant, AuthError } from "../plugins/auth.js";
 import {
+  MetadataValidationError,
+  applyMetaPatch,
+  normalizeMetaPatch,
+  normalizeTags,
+} from "../services/documentMetadata.js";
+import {
   AUTHORITY_LEVELS,
   decideQualityReview,
   getQuota,
@@ -615,6 +621,133 @@ export const governanceRoutes: FastifyPluginAsync<
     },
   );
 
+  // 标签与自定义元数据（产品化 P0-3）：仅 kb-admin；只记条数的审计。
+  // tags 传了就整体替换；meta 是补丁（键 → 字符串，null 表示删除这个键）。都不传则 400
+  app.patch<{
+    Params: { docId: string };
+    Body: { tags?: string[]; meta?: Record<string, string | null> };
+  }>(
+    "/documents/:docId/metadata",
+    {
+      ...guard,
+      schema: {
+        description:
+          "设置文档的标签与自定义元数据（kb-admin）。tags 整体替换（最多 20 个，每个 1–32 个字符）；" +
+          "meta 是补丁：键为字母数字下划线点连字符（≤64），值为字符串（≤256），null 表示删除该键，合并后最多 20 对。" +
+          "标签与元数据不参与授权裁决。审计只记条数",
+        params: {
+          type: "object",
+          required: ["docId"],
+          properties: {
+            docId: { type: "string", pattern: docIdPattern.source },
+          },
+        },
+        body: {
+          type: "object",
+          minProperties: 1,
+          properties: {
+            tags: {
+              type: "array",
+              maxItems: 20,
+              items: { type: "string", maxLength: 32 },
+            },
+            meta: {
+              type: "object",
+              maxProperties: 20,
+              additionalProperties: {
+                type: ["string", "null"],
+                maxLength: 256,
+              },
+            },
+          },
+          additionalProperties: false,
+        },
+        response: {
+          200: {
+            type: "object",
+            required: ["doc_id", "tags", "meta"],
+            properties: {
+              doc_id: { type: "string" },
+              tags: { type: "array", items: { type: "string" } },
+              meta: {
+                type: "object",
+                additionalProperties: { type: "string" },
+              },
+              request_id: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const principal = req.principal!;
+      const { tenant_id: tenantId } = principal;
+      const { docId } = req.params;
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        // 校验先于任何读写：不合法的请求在事务里直接回滚，什么都不会改。
+        // 放在 try 里面是为了让校验错误走下面的 400 映射（在 try 外面抛会变成 500）
+        const tags =
+          req.body.tags === undefined ? null : normalizeTags(req.body.tags);
+        const metaPatch =
+          req.body.meta === undefined
+            ? null
+            : normalizeMetaPatch(req.body.meta);
+        const doc = await client.query<{
+          meta: Record<string, string>;
+          tags: string[];
+        }>(
+          `SELECT meta, tags FROM source_document
+            WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+          [tenantId, docId],
+        );
+        if (doc.rows.length === 0) {
+          throw new GovernanceValidationError(`文档不存在: ${docId}`);
+        }
+        const current = doc.rows[0]!.meta ?? {};
+        // 元数据是补丁；合并后超出「每篇最多 N 对」在这里判（要看到数据库里已有的）
+        const meta = metaPatch ? applyMetaPatch(current, metaPatch) : current;
+        const nextTags = tags ?? doc.rows[0]!.tags ?? [];
+        await client.query(
+          `UPDATE source_document
+              SET tags = $3::text[], meta = $4::jsonb, updated_at = now()
+            WHERE tenant_id = $1 AND doc_id = $2`,
+          [tenantId, docId, nextTags, JSON.stringify(meta)],
+        );
+        await client.query("COMMIT");
+        // 只记条数：标签与元数据的值是业务内容，不进审计
+        await writeSecurityAudit(pool, {
+          tenant_id: tenantId,
+          principal_id: principal.principal_id,
+          action: "document.metadata.updated",
+          resource_type: "document",
+          resource_id: docId,
+          decision: "changed",
+          reason: `tags=${nextTags.length};meta=${Object.keys(meta).length}`,
+          request_id: req.id,
+        });
+        return {
+          doc_id: docId,
+          tags: nextTags,
+          meta,
+          request_id: req.id,
+        };
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        if (err instanceof MetadataValidationError) {
+          throw new AuthError(400, "invalid_request", err.message);
+        }
+        if (err instanceof GovernanceValidationError) {
+          throw new AuthError(404, "not_found", err.message);
+        }
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+  );
+
   // 批量删除（产品化 P0-3）：逐篇走上面同一条删除闭环，不合并事务。
   // 删除闭环本身是「栅栏 + 墓碑 + 版本终态化」的安全操作，每篇各自成立、各自审计；
   // 一篇失败不影响其余篇，结果里逐篇如实返回，让管理员知道还有哪几篇要重试
@@ -844,6 +977,8 @@ export const governanceRoutes: FastifyPluginAsync<
                 "space.deleted",
                 "space.acl.replaced",
                 "document.moved",
+                // 产品化 P0-3：标签与元数据、批量操作（批量沿用 document.moved / document.deleted）
+                "document.metadata.updated",
               ],
             },
             limit: { type: "integer", minimum: 1, maximum: 200 },

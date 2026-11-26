@@ -35,6 +35,9 @@ export interface DocListItem {
   /** 最新版本的实测文件家族与大小（产品化 P0-3：按类型筛选、排序） */
   latest_family: string | null;
   latest_size: number | null;
+  /** 标签与自定义元数据（产品化 P0-3） */
+  tags: string[];
+  meta: Record<string, string>;
   updated_at: string;
 }
 
@@ -53,6 +56,8 @@ export interface DocumentListFilter {
   q?: string;
   /** 只看某个空间（产品化 P0-2）；留空 = 全部空间 */
   spaceId?: string;
+  /** 只看带某个标签的文档（产品化 P0-3；精确匹配） */
+  tag?: string;
   /** 按最新版本的实测文件家族筛选（text / pdf / zip / image / ole） */
   family?: string;
   /** 更新时间区间（YYYY-MM-DD，含两端） */
@@ -80,6 +85,8 @@ interface DocRow {
   latest_filename: string | null;
   latest_family: string | null;
   latest_size: string | null;
+  tags: string[];
+  meta: Record<string, string>;
   updated_at: Date;
 }
 
@@ -115,6 +122,10 @@ export async function listDocuments(
   if (filter.spaceId) {
     params.push(filter.spaceId);
     clauses.push(`d.space_id = $${params.length}`);
+  }
+  if (filter.tag) {
+    params.push(filter.tag);
+    clauses.push(`d.tags @> ARRAY[$${params.length}]::text[]`);
   }
   if (filter.family) {
     params.push(filter.family);
@@ -197,6 +208,7 @@ export async function listDocuments(
             latest.original_filename AS latest_filename,
             d.space_id, sp.name AS space_name,
             latest.detected_family AS latest_family, latest.size_bytes AS latest_size,
+            d.tags, d.meta,
             d.updated_at
      FROM source_document d
      LEFT JOIN space sp ON sp.tenant_id = d.tenant_id AND sp.space_id = d.space_id
@@ -229,6 +241,8 @@ export async function listDocuments(
       space_name: r.space_name,
       latest_family: r.latest_family,
       latest_size: r.latest_size === null ? null : Number(r.latest_size),
+      tags: r.tags ?? [],
+      meta: r.meta ?? {},
       updated_at: new Date(r.updated_at).toISOString(),
     })),
     Number(total.rows[0]?.n ?? 0),
@@ -343,6 +357,9 @@ export interface DocumentDetail {
   /** 所属空间及其名称（产品化 P0-2） */
   space_id: string;
   space_name: string;
+  /** 标签与自定义元数据（产品化 P0-3） */
+  tags: string[];
+  meta: Record<string, string>;
   source_type: string;
   created_at: string;
   updated_at: string;
@@ -368,12 +385,14 @@ export async function getDocument(
     owner: string | null;
     space_id: string;
     space_name: string;
+    tags: string[];
+    meta: Record<string, string>;
     source_type: string;
     created_at: Date;
     updated_at: Date;
   }>(
     `SELECT d.doc_id, d.domain, d.authority_level, d.owner, d.source_type,
-            d.created_at, d.updated_at, d.space_id, sp.name AS space_name
+            d.created_at, d.updated_at, d.space_id, sp.name AS space_name, d.tags, d.meta
      FROM source_document d
      LEFT JOIN space sp ON sp.tenant_id = d.tenant_id AND sp.space_id = d.space_id
      WHERE d.tenant_id = $1 AND d.doc_id = $2`,
@@ -406,6 +425,8 @@ export async function getDocument(
     owner: d.owner,
     space_id: d.space_id,
     space_name: d.space_name,
+    tags: d.tags ?? [],
+    meta: d.meta ?? {},
     source_type: d.source_type,
     created_at: new Date(d.created_at).toISOString(),
     updated_at: new Date(d.updated_at).toISOString(),

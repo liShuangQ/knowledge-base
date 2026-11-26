@@ -33,6 +33,9 @@ export interface DocumentListItem {
   /** 最新版本的实测文件家族与大小（产品化 P0-3） */
   latest_family?: string | null;
   latest_size?: number | null;
+  /** 标签与自定义元数据（产品化 P0-3） */
+  tags?: string[];
+  meta?: Record<string, string>;
   updated_at: string;
 }
 
@@ -98,6 +101,9 @@ export interface DocumentDetail {
   owner: string | null;
   space_id: string;
   space_name: string;
+  /** 标签与自定义元数据（产品化 P0-3） */
+  tags: string[];
+  meta: Record<string, string>;
   source_type: string;
   created_at: string;
   updated_at: string;

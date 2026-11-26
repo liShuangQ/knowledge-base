@@ -45,6 +45,40 @@ export function AdminDocOps({ doc }: { doc: DocumentDetail }) {
   );
   const [reason, setReason] = useState("");
 
+  // 标签与自定义元数据（产品化 P0-3）。标签在输入框里是逗号分隔；元数据是「键 → 值」行
+  const [tagsText, setTagsText] = useState((doc.tags ?? []).join(", "));
+  const [metaRows, setMetaRows] = useState(
+    Object.entries(doc.meta ?? {}).map(([key, value]) => ({ key, value })),
+  );
+
+  async function saveMetadata() {
+    setNote(null);
+    setError(null);
+    const tags = tagsText
+      .split(/[,，]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const meta: Record<string, string> = {};
+    for (const row of metaRows) {
+      const key = row.key.trim();
+      if (!key) continue;
+      meta[key] = row.value;
+    }
+    const res = await apiCall<
+      { tags: string[]; meta: Record<string, string> } & ApiErrorBody
+    >(`documents/${encodeURIComponent(doc.doc_id)}/metadata`, {
+      method: "PATCH",
+      body: jsonBody({ tags, meta }),
+    });
+    if (res.ok) {
+      setTagsText(res.data.tags.join(", "));
+      setNote(
+        `已保存标签（${res.data.tags.length} 个）与自定义元数据（${Object.keys(res.data.meta).length} 对）`,
+      );
+      router.refresh();
+    } else setError(errOf(res.data, res.status));
+  }
+
   /** 规则按层级读取（ADR-0007 §3）：编辑器里放文档自己的规则，继承来的单独只读展示。
    *  把两者混在一起再整体保存，会把继承来的规则固化成文档级规则——空间规则撤掉之后仍然生效。 */
   const loadRules = useCallback(async () => {
@@ -308,6 +342,92 @@ export function AdminDocOps({ doc }: { doc: DocumentDetail }) {
             onClick={() => void moveSpace()}
           >
             移动到该空间
+          </button>
+        </div>
+      </div>
+
+      <div className="section-divider">
+        <strong>标签与自定义元数据</strong>
+        <span className="hint" style={{ marginLeft: 8 }}>
+          最多 20 个标签（每个 1–32 个字符）；自定义元数据最多 20 对「键 →
+          值」。只用于归类与筛选， 不参与授权。
+        </span>
+        <div className="field" style={{ marginTop: 8, maxWidth: 520 }}>
+          <label htmlFor="doc-tags">
+            标签<span className="hint">用逗号分隔</span>
+          </label>
+          <input
+            id="doc-tags"
+            type="text"
+            value={tagsText}
+            onChange={(e) => setTagsText(e.target.value)}
+            placeholder="如 财务, 2026 年度"
+          />
+        </div>
+        <div style={{ maxWidth: 640 }}>
+          {metaRows.map((row, i) => (
+            <div className="form-row" key={i} style={{ marginBottom: 8 }}>
+              <div className="field" style={{ flex: "1 1 200px" }}>
+                <input
+                  type="text"
+                  aria-label={`元数据 ${i + 1} 的键`}
+                  value={row.key}
+                  maxLength={64}
+                  onChange={(e) =>
+                    setMetaRows((rows) =>
+                      rows.map((r, idx) =>
+                        idx === i ? { ...r, key: e.target.value } : r,
+                      ),
+                    )
+                  }
+                  placeholder="键，如 cost_center"
+                />
+              </div>
+              <div className="field" style={{ flex: "1 1 240px" }}>
+                <input
+                  type="text"
+                  aria-label={`元数据 ${i + 1} 的值`}
+                  value={row.value}
+                  maxLength={256}
+                  onChange={(e) =>
+                    setMetaRows((rows) =>
+                      rows.map((r, idx) =>
+                        idx === i ? { ...r, value: e.target.value } : r,
+                      ),
+                    )
+                  }
+                  placeholder="值"
+                />
+              </div>
+              <button
+                type="button"
+                className="btn link"
+                aria-label={`删除元数据 ${i + 1}`}
+                onClick={() =>
+                  setMetaRows((rows) => rows.filter((_, idx) => idx !== i))
+                }
+              >
+                删除
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn small ghost"
+            onClick={() =>
+              setMetaRows((rows) => [...rows, { key: "", value: "" }])
+            }
+          >
+            添加元数据
+          </button>
+          <button
+            className="btn small"
+            type="button"
+            onClick={() => void saveMetadata()}
+          >
+            保存标签与元数据
           </button>
         </div>
       </div>

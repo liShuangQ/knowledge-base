@@ -27,6 +27,7 @@ interface SearchParams {
   sort?: string;
   order?: string;
   scope?: string;
+  tag?: string;
   offset?: string;
 }
 
@@ -64,6 +65,7 @@ export default async function DocumentsPage({
   const sort = params.sort === "filename" ? "filename" : undefined;
   const order = params.order === "asc" ? "asc" : undefined;
   const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
+  const tag = params.tag?.trim() || undefined;
   // 搜索位置：缺省按文件名 / 文档 ID；选「正文内容」走全文检索（按相关度，最多前 200 篇）
   const contentSearch = params.scope === "content";
 
@@ -75,6 +77,7 @@ export default async function DocumentsPage({
   if (q) qs.set("q", q);
   if (spaceId) qs.set("space_id", spaceId);
   if (family) qs.set("family", family);
+  if (tag) qs.set("tag", tag);
   if (updatedFrom) qs.set("updated_from", updatedFrom);
   if (updatedTo) qs.set("updated_to", updatedTo);
   if (contentSearch) {
@@ -185,6 +188,19 @@ export default async function DocumentsPage({
               </select>
             </div>
             <div className="field">
+              <label htmlFor="filter-tag">
+                标签<span className="hint">精确匹配一个</span>
+              </label>
+              <input
+                id="filter-tag"
+                type="text"
+                name="tag"
+                defaultValue={tag ?? ""}
+                maxLength={32}
+                placeholder="如 财务"
+              />
+            </div>
+            <div className="field">
               <label htmlFor="filter-family">类型</label>
               <select
                 id="filter-family"
@@ -282,6 +298,7 @@ export default async function DocumentsPage({
                   ) : null}
                   <th>文件名 / 文档 ID</th>
                   <th>空间</th>
+                  <th>标签</th>
                   <th>业务域</th>
                   <th>权威级别</th>
                   <th>大小</th>
@@ -312,6 +329,15 @@ export default async function DocumentsPage({
                       <div className="mono muted">{doc.doc_id}</div>
                     </td>
                     <td className="sp-col">{doc.space_name}</td>
+                    <td>
+                      {(doc.tags ?? []).length === 0
+                        ? "—"
+                        : doc.tags!.map((t) => (
+                            <span key={t} className="badge muted">
+                              {t}
+                            </span>
+                          ))}
+                    </td>
                     <td>{doc.domain ?? "—"}</td>
                     <td>
                       {AUTHORITY_LABELS[doc.authority_level] ??
@@ -349,6 +375,7 @@ export default async function DocumentsPage({
             sort,
             order,
             scope: contentSearch ? "content" : undefined,
+            tag,
           }}
           basePath="/documents"
         />

@@ -99,6 +99,7 @@ export const documentsRoutes: FastifyPluginAsync<
     status: { type: "string", maxLength: 32 },
     domain: { type: "string", maxLength: 255 },
     space_id: { type: "string", maxLength: 64 },
+    tag: { type: "string", maxLength: 32 },
     family: { type: "string", maxLength: 32 },
     updated_from: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
     updated_to: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
@@ -130,6 +131,7 @@ export const documentsRoutes: FastifyPluginAsync<
       status?: string;
       domain?: string;
       space_id?: string;
+      tag?: string;
       family?: string;
       updated_from?: string;
       updated_to?: string;
@@ -186,6 +188,7 @@ export const documentsRoutes: FastifyPluginAsync<
               status: req.query.status,
               domain: req.query.domain,
               spaceId: req.query.space_id?.trim() || undefined,
+              tag: req.query.tag?.trim() || undefined,
               family: req.query.family,
               updatedFrom: req.query.updated_from,
               updatedTo: req.query.updated_to,
@@ -249,6 +252,11 @@ export const documentsRoutes: FastifyPluginAsync<
               duplicate: { type: "boolean" },
               job_id: { type: "integer" },
               space_id: { type: "string" },
+              tags: { type: "array", items: { type: "string" } },
+              meta: {
+                type: "object",
+                additionalProperties: { type: "string" },
+              },
               request_id: { type: "string" },
             },
           },
@@ -345,6 +353,7 @@ export const documentsRoutes: FastifyPluginAsync<
       domain?: string;
       q?: string;
       space_id?: string;
+      tag?: string;
       family?: string;
       updated_from?: string;
       updated_to?: string;
@@ -369,6 +378,7 @@ export const documentsRoutes: FastifyPluginAsync<
             domain: { type: "string", maxLength: 255 },
             q: { type: "string", maxLength: 255 },
             space_id: { type: "string", maxLength: 64 },
+            tag: { type: "string", maxLength: 32 },
             family: { type: "string", maxLength: 32 },
             updated_from: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             updated_to: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
@@ -399,6 +409,11 @@ export const documentsRoutes: FastifyPluginAsync<
                     latest_status: { type: ["string", "null"] },
                     latest_filename: { type: ["string", "null"] },
                     space_id: { type: "string" },
+                    tags: { type: "array", items: { type: "string" } },
+                    meta: {
+                      type: "object",
+                      additionalProperties: { type: "string" },
+                    },
                     space_name: { type: "string" },
                     latest_family: { type: ["string", "null"] },
                     latest_size: { type: ["integer", "null"] },
@@ -421,6 +436,7 @@ export const documentsRoutes: FastifyPluginAsync<
         domain: req.query.domain,
         q: req.query.q,
         spaceId,
+        tag: req.query.tag?.trim() || undefined,
         family: req.query.family,
         updatedFrom: req.query.updated_from,
         updatedTo: req.query.updated_to,
