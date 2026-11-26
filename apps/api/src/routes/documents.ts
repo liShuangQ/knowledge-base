@@ -23,6 +23,12 @@ import {
 } from "../services/uploadService.js";
 import { SpaceError } from "../services/spaceService.js";
 import {
+  DocumentSearchError,
+  SEARCH_MAX_DOCS,
+  searchDocuments,
+} from "../services/documentSearchService.js";
+import type { OpenSearchClient } from "@kb/retrieval";
+import {
   documentExists,
   getDocument,
   getVersion,
@@ -33,6 +39,8 @@ export interface DocumentRoutesOptions {
   store: PgPolicyStore;
   pool: Pool;
   objectStore: S3ObjectStore;
+  /** 全文检索用的检索客户端（产品化 P0-3）；缺省时该端点 503 */
+  os?: OpenSearchClient;
   clamav: ClamdConfig;
   limits?: UploadLimits;
 }
@@ -86,6 +94,110 @@ export const documentsRoutes: FastifyPluginAsync<
 > = async (app, opts) => {
   const { store, pool, objectStore } = opts;
   const limits = opts.limits ?? uploadLimitsFromEnv();
+
+  const listQueryProps = {
+    status: { type: "string", maxLength: 32 },
+    domain: { type: "string", maxLength: 255 },
+    space_id: { type: "string", maxLength: 64 },
+    family: { type: "string", maxLength: 32 },
+    updated_from: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+    updated_to: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+  } as const;
+  const listItemProps = {
+    type: "object",
+    required: ["doc_id", "version_count", "updated_at"],
+    properties: {
+      doc_id: { type: "string" },
+      domain: { type: ["string", "null"] },
+      authority_level: { type: "string" },
+      owner: { type: ["string", "null"] },
+      version_count: { type: "integer" },
+      latest_version_id: { type: ["string", "null"] },
+      latest_status: { type: ["string", "null"] },
+      latest_filename: { type: ["string", "null"] },
+      space_id: { type: "string" },
+      space_name: { type: "string" },
+      latest_family: { type: ["string", "null"] },
+      latest_size: { type: ["integer", "null"] },
+      updated_at: { type: "string" },
+    },
+  } as const;
+
+  // 全文检索（产品化 P0-3）。路径是静态段，优先于下面的 /documents/:docId
+  app.get<{
+    Querystring: {
+      q: string;
+      status?: string;
+      domain?: string;
+      space_id?: string;
+      family?: string;
+      updated_from?: string;
+      updated_to?: string;
+      limit?: number;
+      offset?: number;
+    };
+  }>(
+    "/documents/search",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "全文检索（本租户）：按内容关键词找文档，按相关度返回。与问答链路同一套安全结构——检索前置过滤（租户 / " +
+          "调用方的 ACL token / 只查可见 chunk）、manifest 终审、逐篇 PDP 复核；管理员没有例外。" +
+          `按相关度最多取前 ${SEARCH_MAX_DOCS} 篇文档，在这之内套用筛选并分页。` +
+          "全部关键词没有命中时自动放宽为任一关键词（响应里 relaxed=true）",
+        querystring: {
+          type: "object",
+          required: ["q"],
+          properties: {
+            q: { type: "string", minLength: 2, maxLength: 255 },
+            ...listQueryProps,
+            limit: { type: "integer", minimum: 1, maximum: 200 },
+            offset: { type: "integer", minimum: 0 },
+          },
+          additionalProperties: false,
+        },
+        response: {
+          200: {
+            type: "object",
+            required: ["items", "total", "relaxed"],
+            properties: {
+              items: { type: "array", items: listItemProps },
+              total: { type: "integer" },
+              relaxed: { type: "boolean" },
+              request_id: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      if (!opts.os) {
+        throw new DocumentSearchError(503, "检索服务暂时不可用，请稍后重试");
+      }
+      // DocumentSearchError 自带 400 / 503 状态码，由全局错误处理器映射成错误信封
+      return {
+        ...(await searchDocuments(
+          { pool, os: opts.os, store },
+          req.principal!,
+          {
+            q: req.query.q,
+            filter: {
+              status: req.query.status,
+              domain: req.query.domain,
+              spaceId: req.query.space_id?.trim() || undefined,
+              family: req.query.family,
+              updatedFrom: req.query.updated_from,
+              updatedTo: req.query.updated_to,
+            },
+            limit: req.query.limit ?? 20,
+            offset: req.query.offset ?? 0,
+          },
+        )),
+        request_id: req.id,
+      };
+    },
+  );
 
   /** PDP 逐文档裁决（deny 一律 404 化，不泄露存在性）。
    *  kb-admin 豁免：与列表级豁免一致（Step 3 起 admin 全量可见本租户文档元数据，

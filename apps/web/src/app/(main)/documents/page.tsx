@@ -25,6 +25,7 @@ interface SearchParams {
   updated_to?: string;
   sort?: string;
   order?: string;
+  scope?: string;
   offset?: string;
 }
 
@@ -60,6 +61,8 @@ export default async function DocumentsPage({
   const sort = params.sort === "filename" ? "filename" : undefined;
   const order = params.order === "asc" ? "asc" : undefined;
   const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
+  // 搜索位置：缺省按文件名 / 文档 ID；选「正文内容」走全文检索（按相关度，最多前 200 篇）
+  const contentSearch = params.scope === "content";
 
   const qs = new URLSearchParams();
   qs.set("limit", String(LIMIT));
@@ -71,15 +74,30 @@ export default async function DocumentsPage({
   if (family) qs.set("family", family);
   if (updatedFrom) qs.set("updated_from", updatedFrom);
   if (updatedTo) qs.set("updated_to", updatedTo);
-  if (sort) qs.set("sort", sort);
-  if (order) qs.set("order", order);
+  if (contentSearch) {
+    // 全文检索固定按相关度排序，接口不接受排序参数
+    qs.delete("sort");
+    qs.delete("order");
+  } else {
+    if (sort) qs.set("sort", sort);
+    if (order) qs.set("order", order);
+  }
+  const searching = contentSearch && Boolean(q);
 
   try {
     const [data, spacesRes] = await Promise.all([
-      apiJson<{ items: DocumentListItem[]; total: number }>(
-        `/documents?${qs.toString()}`,
-        { token: session.access_token },
-      ),
+      searching
+        ? apiJson<{
+            items: DocumentListItem[];
+            total: number;
+            relaxed: boolean;
+          }>(`/documents/search?${qs.toString()}`, {
+            token: session.access_token,
+          })
+        : apiJson<{ items: DocumentListItem[]; total: number }>(
+            `/documents?${qs.toString()}`,
+            { token: session.access_token },
+          ),
       // 筛选项只是便利：取不到空间列表时筛选框只有「全部空间」，不影响文档列表本身
       apiJson<{ items: SpaceView[] }>("/spaces", {
         token: session.access_token,
@@ -121,15 +139,32 @@ export default async function DocumentsPage({
             <div className="field" style={{ flex: "1.4 1 0" }}>
               <label htmlFor="filter-q">
                 搜索
-                <span className="hint">文件名或文档 ID 子串</span>
+                <span className="hint">
+                  {contentSearch
+                    ? "正文内容，按相关度排序"
+                    : "文件名或文档 ID 子串"}
+                </span>
               </label>
               <input
                 id="filter-q"
                 type="text"
                 name="q"
                 defaultValue={q ?? ""}
-                placeholder="如 报销制度.md"
+                placeholder={
+                  contentSearch ? "如 住宿报销上限" : "如 报销制度.md"
+                }
               />
+            </div>
+            <div className="field">
+              <label htmlFor="filter-scope">搜索位置</label>
+              <select
+                id="filter-scope"
+                name="scope"
+                defaultValue={contentSearch ? "content" : "name"}
+              >
+                <option value="name">文件名 / 文档 ID</option>
+                <option value="content">正文内容（全文检索）</option>
+              </select>
             </div>
             <div className="field">
               <label htmlFor="filter-space">空间</label>
@@ -217,6 +252,16 @@ export default async function DocumentsPage({
           </form>
         </div>
 
+        {searching ? (
+          <div className="alert info" role="status">
+            按正文内容检索，结果按相关度排序，最多取前 200
+            篇，再套用上面的筛选条件。
+            {"relaxed" in data && data.relaxed
+              ? " 没有同时包含全部关键词的文档，已放宽为包含任一关键词。"
+              : ""}
+          </div>
+        ) : null}
+
         {data.items.length === 0 ? (
           <EmptyState
             title="暂无可见文档"
@@ -285,6 +330,7 @@ export default async function DocumentsPage({
             updated_to: updatedTo,
             sort,
             order,
+            scope: contentSearch ? "content" : undefined,
           }}
           basePath="/documents"
         />

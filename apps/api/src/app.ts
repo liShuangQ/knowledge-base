@@ -321,6 +321,7 @@ export async function buildApp(
   await app.register(documentsRoutes, {
     store,
     pool,
+    os: indexDeps.os,
     objectStore,
     clamav,
     limits,

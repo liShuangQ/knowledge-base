@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "pnpm --filter @kb/policy run build && tsc --noEmit -p tsconfig.test.json",
-    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/spaces-index.test.ts' --exclude 'test/upload.test.ts' --exclude 'test/query-security.test.ts' --exclude 'test/visibility.test.ts' --exclude 'test/injection.test.ts' --exclude 'test/revocation.test.ts'",
+    "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/spaces-index.test.ts' --exclude 'test/documents-search.test.ts' --exclude 'test/upload.test.ts' --exclude 'test/query-security.test.ts' --exclude 'test/visibility.test.ts' --exclude 'test/injection.test.ts' --exclude 'test/revocation.test.ts'",
     "test:security": "pnpm --filter @kb/policy run build && vitest run test/security.test.ts",
     "test:acl-matrix": "pnpm --filter @kb/policy run build && vitest run test/acl-matrix.test.ts",
     "start": "node dist/server.js",
@@ -20,6 +20,7 @@
     "health": "tsx src/scripts/health.ts",
     "test:upload": "pnpm --filter @kb/policy run build && vitest run test/upload.test.ts",
     "test:index": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/indexing.test.ts",
+    "test:documents-search": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/documents-search.test.ts",
     "perf:list": "tsx src/scripts/perfList.ts",
     "test:spaces-index": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/spaces-index.test.ts",
     "test:visibility": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/visibility.test.ts",

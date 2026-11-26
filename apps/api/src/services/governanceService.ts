@@ -61,6 +61,8 @@ export interface DocumentListFilter {
   sort?: DocumentSort;
   order?: "asc" | "desc";
   viewer?: DocumentViewer;
+  /** 只在这些文档里取（全文检索：先定位文档，再套用其余筛选与排序） */
+  docIds?: string[];
   limit?: number;
   offset?: number;
 }
@@ -133,6 +135,10 @@ export async function listDocuments(
     params.push(filter.updatedTo);
     // 止日当天整夜都算在内：右端取次日零点（开区间）
     clauses.push(`d.updated_at < $${params.length}::date + 1`);
+  }
+  if (filter.docIds) {
+    params.push(filter.docIds);
+    clauses.push(`d.doc_id = ANY($${params.length}::text[])`);
   }
   if (filter.viewer) {
     // 适用的规则 = 用户本人 / 所在的任一用户组 / 本租户全体（与 PDP 的 isApplicable 一致）
