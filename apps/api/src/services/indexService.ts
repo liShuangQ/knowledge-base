@@ -5,7 +5,7 @@
  * - 治理：删除文档（栅栏+tombstone）、撤版（current 回退或阻断）
  * 日志只输出 id/状态/计数，不输出块文本与原文（硬规则 8）。
  */
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   AclMissingError,
   OpenSearchClient,
@@ -198,6 +198,70 @@ async function enqueueIndexJob(
 
 export class GovernanceIndexError extends Error {}
 
+/**
+ * 回收站的删除登记（ADR-0008）：与删除闭环同事务写入，记下原文件位置与保留期到期时间，
+ * 供回收站列表与恢复使用。同一篇文档同时至多一条「回收站中」的登记（部分唯一索引），
+ * 重复删除 / 并发删除用 ON CONFLICT DO NOTHING 吸收。
+ * currentRow 为 null（补登记路径：引入回收站之前删除的文档）时，取该文档最新版本的原文件位置。
+ */
+async function ensureDeletionRegistry(
+  client: PoolClient,
+  input: { tenantId: string; docId: string; reason: string; actor: string },
+  currentRow: {
+    version_id: string;
+    storage_key: string;
+    content_hash: string;
+    original_filename: string | null;
+    size_bytes: number | string;
+  } | null,
+): Promise<void> {
+  const retention = await client.query<{ recycle_retention_days: number }>(
+    `SELECT recycle_retention_days FROM tenant WHERE tenant_id = $1`,
+    [input.tenantId],
+  );
+  const days = Math.max(
+    1,
+    Number(retention.rows[0]?.recycle_retention_days ?? 30),
+  );
+  let snapshot = currentRow;
+  if (!snapshot) {
+    const fallback = await client.query<{
+      version_id: string;
+      storage_key: string;
+      content_hash: string;
+      original_filename: string | null;
+      size_bytes: number | string;
+    }>(
+      `SELECT version_id, storage_key, content_hash, original_filename, size_bytes
+         FROM source_version
+        WHERE tenant_id = $1 AND doc_id = $2
+        ORDER BY recorded_at DESC, id DESC LIMIT 1`,
+      [input.tenantId, input.docId],
+    );
+    snapshot = fallback.rows[0] ?? null;
+  }
+  if (!snapshot) return; // 没有任何版本（理论上删除前必有），不登记
+  await client.query(
+    `INSERT INTO document_deletion
+       (tenant_id, doc_id, version_id, storage_key, content_hash,
+        original_filename, size_bytes, deleted_by, reason, due_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(days => $10))
+     ON CONFLICT (tenant_id, doc_id) WHERE status = 'deleted' DO NOTHING`,
+    [
+      input.tenantId,
+      input.docId,
+      snapshot.version_id,
+      snapshot.storage_key,
+      snapshot.content_hash,
+      snapshot.original_filename,
+      Number(snapshot.size_bytes) || 0,
+      input.actor,
+      input.reason.slice(0, 200),
+      days,
+    ],
+  );
+}
+
 /** 删除文档：manifest 阻断 + token++ + 全版本终态化 + tombstone（物理清理异步） */
 export async function deleteDocument(
   deps: IndexServiceDeps,
@@ -206,8 +270,8 @@ export async function deleteDocument(
   const client = await deps.pool.connect();
   try {
     await client.query("BEGIN");
-    const doc = await client.query(
-      `SELECT 1 FROM source_document
+    const doc = await client.query<{ current_version_id: string | null }>(
+      `SELECT current_version_id FROM source_document
       WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
       [input.tenantId, input.docId],
     );
@@ -216,7 +280,9 @@ export async function deleteDocument(
     }
     // 已经删过的文档：整文档墓碑已经在（落地中或已落地），这次是空操作。
     // 不这样做的话，每重复删一次就再多一条墓碑任务和一批 Wiki 失效任务——
-    // 批量清理历史残留时会把任务队列塞满，后面新上传的文档要排在它们后面
+    // 批量清理历史残留时会把任务队列塞满，后面新上传的文档要排在它们后面。
+    // 唯一要做的是补登记：引入回收站之前删除的文档没有 document_deletion 行，
+    // 再删一次（幂等）把它们补进回收站，管理员才有恢复入口
     const existing = await client.query<{
       id: number;
       fencing_token: number | string;
@@ -230,6 +296,7 @@ export async function deleteDocument(
       [input.tenantId, input.docId],
     );
     if (existing.rows.length > 0) {
+      await ensureDeletionRegistry(client, input, null);
       await client.query("COMMIT");
       return {
         fencingToken: Number(existing.rows[0]!.fencing_token),
@@ -237,6 +304,22 @@ export async function deleteDocument(
         versions: 0,
       };
     }
+    // 删除时的当前版本：登记里记下它的原文件位置，恢复时按它取回
+    const current = doc.rows[0]!.current_version_id
+      ? await client.query<{
+          version_id: string;
+          storage_key: string;
+          content_hash: string;
+          original_filename: string | null;
+          size_bytes: number | string;
+        }>(
+          `SELECT version_id, storage_key, content_hash, original_filename, size_bytes
+             FROM source_version
+            WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3`,
+          [input.tenantId, input.docId, doc.rows[0]!.current_version_id],
+        )
+      : { rows: [] as [] };
+    const currentRow = current.rows[0];
     const { fencingToken } = await blockDocument(
       client,
       input.tenantId,
@@ -293,6 +376,7 @@ export async function deleteDocument(
       },
       priority: 2,
     });
+    await ensureDeletionRegistry(client, input, currentRow ?? null);
     await client.query("COMMIT");
     return {
       fencingToken,

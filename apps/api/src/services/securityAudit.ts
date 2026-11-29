@@ -37,7 +37,9 @@ export type SecurityAuditAction =
   | "space.acl.replaced"
   | "document.moved"
   // 产品化 P0-3：文档标签与自定义元数据。只记条数，不记标签与值
-  | "document.metadata.updated";
+  | "document.metadata.updated"
+  // 产品化 P0-3 / ADR-0008：回收站恢复。只记动作与对象
+  | "document.restored";
 
 export interface SecurityAuditEntry {
   tenant_id: string;

@@ -556,6 +556,8 @@ export interface QuotaInfo {
   tenant_id: string;
   quota_total_bytes: number;
   quota_max_files: number;
+  /** 回收站保留期（天）；到期清除第一版未实现，保留期只用于回收站展示与提示 */
+  recycle_retention_days: number;
   used_bytes: number;
   used_files: number;
 }
@@ -568,8 +570,10 @@ export async function getQuota(
     status: string;
     quota_total_bytes: string;
     quota_max_files: number;
+    recycle_retention_days: number;
   }>(
-    `SELECT status, quota_total_bytes, quota_max_files FROM tenant WHERE tenant_id = $1`,
+    `SELECT status, quota_total_bytes, quota_max_files, recycle_retention_days
+       FROM tenant WHERE tenant_id = $1`,
     [tenantId],
   );
   if (t.rows.length === 0) return null;
@@ -583,6 +587,7 @@ export async function getQuota(
     tenant_id: tenantId,
     quota_total_bytes: Number(row.quota_total_bytes),
     quota_max_files: Number(row.quota_max_files),
+    recycle_retention_days: row.recycle_retention_days,
     used_bytes: Number(usage.rows[0]!.used_bytes),
     used_files: Number(usage.rows[0]!.used_files),
   };
@@ -591,7 +596,11 @@ export async function getQuota(
 export async function setQuota(
   pool: Pool,
   tenantId: string,
-  patch: { quota_total_bytes?: number; quota_max_files?: number },
+  patch: {
+    quota_total_bytes?: number;
+    quota_max_files?: number;
+    recycle_retention_days?: number;
+  },
 ): Promise<QuotaInfo> {
   if (
     patch.quota_total_bytes !== undefined &&
@@ -605,13 +614,28 @@ export async function setQuota(
   ) {
     throw new GovernanceValidationError("quota_max_files 必须是正整数");
   }
+  if (
+    patch.recycle_retention_days !== undefined &&
+    (!Number.isInteger(patch.recycle_retention_days) ||
+      patch.recycle_retention_days < 1)
+  ) {
+    throw new GovernanceValidationError(
+      "recycle_retention_days 必须是正整数（天）",
+    );
+  }
   const r = await pool.query(
     `UPDATE tenant SET
        quota_total_bytes = COALESCE($2, quota_total_bytes),
        quota_max_files = COALESCE($3, quota_max_files),
+       recycle_retention_days = COALESCE($4, recycle_retention_days),
        updated_at = now()
      WHERE tenant_id = $1`,
-    [tenantId, patch.quota_total_bytes ?? null, patch.quota_max_files ?? null],
+    [
+      tenantId,
+      patch.quota_total_bytes ?? null,
+      patch.quota_max_files ?? null,
+      patch.recycle_retention_days ?? null,
+    ],
   );
   if (r.rowCount === 0) {
     throw new GovernanceValidationError(`租户不存在: ${tenantId}`);

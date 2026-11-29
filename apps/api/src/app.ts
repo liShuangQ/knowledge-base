@@ -45,6 +45,7 @@ import {
 } from "./lib/keycloakAdmin.js";
 import { accessRoutes } from "./routes/access.js";
 import { documentsRoutes } from "./routes/documents.js";
+import { recycleRoutes } from "./routes/recycle.js";
 import { governanceRoutes } from "./routes/governance.js";
 import { queryRoutes } from "./routes/query.js";
 import { agentRoutes } from "./routes/agent.js";
@@ -326,6 +327,8 @@ export async function buildApp(
     clamav,
     limits,
   });
+  // 产品化 P0-3 / ADR-0008：回收站（kb-admin）；恢复要读原文件，装配与 documents 同一个对象存储客户端
+  await app.register(recycleRoutes, { pool, objectStore });
   // Step 8：安全查询缓存已在上方构造（治理/Wiki/查询共享同一实例做租户级失效）
   await app.register(governanceRoutes, {
     store,

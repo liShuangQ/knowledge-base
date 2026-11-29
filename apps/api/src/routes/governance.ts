@@ -354,18 +354,24 @@ export const governanceRoutes: FastifyPluginAsync<
 
   app.put<{
     Params: { tenantId: string };
-    Body: { quota_total_bytes?: number; quota_max_files?: number };
+    Body: {
+      quota_total_bytes?: number;
+      quota_max_files?: number;
+      recycle_retention_days?: number;
+    };
   }>(
     "/admin/quotas/:tenantId",
     {
       ...guard,
       schema: {
-        description: "调整租户配额（只能调大调小上限，不影响已存内容）",
+        description:
+          "调整租户配额与回收站保留期（保留期只用于回收站展示与提示；到期清除第一版未实现）",
         body: {
           type: "object",
           properties: {
             quota_total_bytes: { type: "integer", minimum: 1 },
             quota_max_files: { type: "integer", minimum: 1 },
+            recycle_retention_days: { type: "integer", minimum: 1 },
           },
           additionalProperties: false,
         },
@@ -979,6 +985,8 @@ export const governanceRoutes: FastifyPluginAsync<
                 "document.moved",
                 // 产品化 P0-3：标签与元数据、批量操作（批量沿用 document.moved / document.deleted）
                 "document.metadata.updated",
+                // 产品化 P0-3 / ADR-0008：回收站恢复
+                "document.restored",
               ],
             },
             limit: { type: "integer", minimum: 1, maximum: 200 },
