@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Step 1 · 基础设施、数据库迁移与 API 骨架</title>
-<meta name="description" content="一条命令拉起九个容器（含一个只在首启前跑一次的渲染容器）：compose 逐服务拆解、23 个迁移逐个讲、.env 全量参数表、/healthz 与 /readyz、错误信封与迁移器防篡改。">
+<meta name="description" content="一条命令拉起九个容器（含一个只在首启前跑一次的渲染容器）：compose 逐服务拆解、24 个迁移逐个讲、.env 全量参数表、/healthz 与 /readyz、错误信封与迁移器防篡改。">
 <link rel="stylesheet" href="assets/docs.css">
 <script defer src="assets/docs.js"></script>
 </head>
@@ -58,7 +58,7 @@
         这一步不碰任何知识库业务，只解决三件事：依赖能不能一条命令起来、数据库结构能不能版本化、
         API 能不能在依赖没齐时诚实地说“我还没准备好”。后面所有能力，都踩在这块地基上。
         本页是 v2 深化版：把 compose 里九个服务逐个讲透（谁等谁、为什么这么等；其中一个是只在启动前跑一次的 realm 渲染容器），
-        把 <span class="mono">infra/migrations/</span> 里 23 个迁移逐个过一遍，
+        把 <span class="mono">infra/migrations/</span> 里 24 个迁移逐个过一遍，
         并给出 <span class="mono">.env</span> 全量参数表——照着就能复刻一套。
       </p>
       <div class="meta-chips">
@@ -433,12 +433,12 @@ Realm 'kb-local' already exists. Import skipped</code></pre>
         </div>
       </details>
 
-      <h2 data-kicker="Migrations">23 个迁移逐个过：表名、约束、一句话用途</h2>
+      <h2 data-kicker="Migrations">24 个迁移逐个过：表名、约束、一句话用途</h2>
       <p>
-        迁移目录最终有 23 个文件。001–009 属于 Step 1；
+        迁移目录最终有 24 个文件。001–009 属于 Step 1；
         010 起是后续各 Step 按需追加的（010→Step 3、011→Step 4、012→Step 5、013→Step 6、
         014→Step 7、015→Step 8、016→Step 9、017→Step 10、018→Step 13、019→评测中心、
-        020→产品化 P0-1、021→产品化 P0-2、022 / 023→产品化 P0-3）。一张表看全：
+        020→产品化 P0-1、021→产品化 P0-2、022 / 023→产品化 P0-3、024→回收站）。一张表看全：
       </p>
 
       <div class="table-wrap">
@@ -468,6 +468,7 @@ Realm 'kb-local' already exists. Import skipped</code></pre>
             <tr><td>021</td><td class="mono">021_spaces.sql</td><td><span class="mono">space(tenant_id, space_id, name 租户内唯一, is_default 每租户至多一个)</span>；<span class="mono">source_document.space_id NOT NULL DEFAULT 'default'</span>（外键指向空间）；<span class="mono">space_acl</span>（与 source_acl 同形，外键指向空间）；视图 <span class="mono">source_acl_effective</span>；触发器 <span class="mono">trg_tenant_default_space</span></td><td>空间模型：文档的有效规则 = 文档自己的规则 ∪ 所属空间的规则（ADR-0007，Step 2 详讲）。存量文档全部迁入默认空间，默认空间没有任何规则，所以迁移前后有效规则一致</td></tr>
             <tr><td>022</td><td class="mono">022_document_list_index.sql</td><td>索引 <span class="mono">idx_source_document_tenant_updated (tenant_id, updated_at DESC, doc_id DESC)</span></td><td>文档列表缺省按「租户内更新时间倒序」取一页；没有它时每页都要把该租户全部文档排一遍序（产品化 P0-3）</td></tr>
             <tr><td>023</td><td class="mono">023_document_metadata.sql</td><td><span class="mono">source_document.tags text[] NOT NULL DEFAULT '{}'</span>（GIN 索引）、<span class="mono">meta jsonb NOT NULL DEFAULT '{}'</span></td><td>文档标签与自定义元数据的最小集：标签最多 20 个、每个 1–32 个字符；元数据最多 20 对「键 → 字符串值」。都带缺省值，存量文档不需要回填（产品化 P0-3）</td></tr>
+            <tr><td>024</td><td class="mono">024_recycle_bin.sql</td><td><span class="mono">tenant.recycle_retention_days INT DEFAULT 30</span>；表 <span class="mono">document_deletion</span>（删除时的版本/对象键/删除人/原因/到期时间，状态 deleted/restored；部分唯一索引保证一篇文档同时至多一条「回收站中」登记）</td><td>回收站的删除登记：删除闭环不变（立即不可见），登记支撑列表、保留期展示与恢复；到期清除第一版未实现（ADR-0008，产品化 P0-3）</td></tr>
           </tbody>
         </table>
       </div>
@@ -1048,11 +1049,12 @@ $ make typecheck        <span class="c"># exit 0</span></code></pre>
 
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">017e2c6 step(1): 基础设施、数据库迁移与 API 骨架</span>。</p>
-        <p><b>关键文件：</b><span class="mono">infra/compose/docker-compose.yml</span>、<span class="mono">infra/migrations/001–023</span>、<span class="mono">apps/api/src/app.ts</span>、<span class="mono">apps/api/src/lib/checks.ts</span>、<span class="mono">apps/api/src/scripts/migrate-lib.ts</span>、<span class="mono">docs/adr/0002-object-storage-rustfs.md</span>。</p>
+        <p><b>关键文件：</b><span class="mono">infra/compose/docker-compose.yml</span>、<span class="mono">infra/migrations/001–024</span>、<span class="mono">apps/api/src/app.ts</span>、<span class="mono">apps/api/src/lib/checks.ts</span>、<span class="mono">apps/api/src/scripts/migrate-lib.ts</span>、<span class="mono">docs/adr/0002-object-storage-rustfs.md</span>。</p>
         <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。
         2026-11-24 勘误：Keycloak realm 改为首启导入 + 命名卷持久化，新增一次性渲染容器 keycloak-realm-render（ADR-0006 §6，见 <a href="#sec-realm-persist">realm 持久化</a>）；迁移表补 018–020；服务数、迁移数与 <span class="mono">docker-compose.yml</span> / <span class="mono">app.ts</span> 的行号锚点按当前代码校正。
         2026-11-25 勘误：迁移表补 021（空间模型，产品化 P0-2，ADR-0007）；迁移数 20 → 21。
-        2026-11-26 勘误：迁移表补 022（文档列表排序索引）与 023（文档标签与自定义元数据），产品化 P0-3；迁移数 21 → 23。</p>
+        2026-11-26 勘误：迁移表补 022（文档列表排序索引）与 023（文档标签与自定义元数据），产品化 P0-3；迁移数 21 → 23。
+        2026-11-29 勘误：迁移表补 024（回收站删除登记），ADR-0008；迁移数 23 → 24。</p>
       </div>
     </div>
   </main>

@@ -158,8 +158,11 @@ curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
 - **标签与自定义元数据**：`PATCH /documents/:docId/metadata`（`kb-admin`）。标签整体替换（最多 20 个，每个 1–32 个字符）；
   自定义元数据是补丁（键为字母数字下划线点连字符，值为字符串，`null` 表示删除该键，合并后最多 20 对）。
   不参与授权裁决；审计只记条数。文档库可按标签精确筛选。
-- **回收站没有实现**：删除是软删除（原文件保留），但没有保留期、没有恢复入口。
-  口径见 `docs/adr/0008-document-lifecycle-recycle-bin.md`（草案，待签收）。
+- **回收站已实现**（ADR-0008，2026-11-29）：删除立即生效不变；删除登记记下原文件位置、删除人与保留期到期时间
+  （默认 30 天，按租户在运维页配置）。`/admin/recycle`（仅 kb-admin）列出登记并支持恢复——
+  恢复 = 取回原文件落一个**新版本**重新走扫描、解析与发布（不翻转终态、不复用旧引用）。
+  到期自动清除第一版未实现：过期条目仍可恢复，原文件照旧保留。相关测试：`make test-recycle`（4 条）、
+  E2E `tests/e2e/recycle.spec.ts`（2 条）。
 
 相关测试与目标：
 
