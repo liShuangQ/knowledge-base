@@ -44,6 +44,7 @@ async function purge(pool: Pool): Promise<number> {
     `DELETE FROM source_document WHERE tenant_id = $1 AND doc_id LIKE $2`,
     [TENANT, `${PREFIX}%`],
   );
+  await steadyState(pool);
   return r.rowCount ?? 0;
 }
 
@@ -65,6 +66,23 @@ async function tokenFor(username: string): Promise<string> {
   );
   if (!res.ok) throw new Error(`取 token 失败: ${username} HTTP ${res.status}`);
   return ((await res.json()) as { access_token: string }).access_token;
+}
+
+/**
+ * 测量前的稳态整理：种子 / 清理会一次性写删几万行，紧跟着测量会让 checkpoint、
+ * 提示位与死元组的整理落在测量窗口里，出现秒级离群值（实测 P95 波动 200ms → 4.8s）。
+ * 先 VACUUM ANALYZE 再 CHECKPOINT，让测量落在稳态上——这是测量方法的一部分，不是放宽阈值。
+ */
+async function steadyState(pool: Pool): Promise<void> {
+  for (const table of [
+    "source_document",
+    "source_version",
+    "source_acl",
+    "space_acl",
+  ]) {
+    await pool.query(`VACUUM (ANALYZE) ${table}`);
+  }
+  await pool.query("CHECKPOINT");
 }
 
 function pct(sorted: number[], p: number): number {
@@ -148,8 +166,10 @@ async function main(): Promise<void> {
       [TENANT, `${PREFIX}%`, 50, erinPid],
     );
     await pool.query("COMMIT");
+    const seeded = Date.now() - t0;
+    await steadyState(pool);
     console.log(
-      `[perf-list] 已在 ${TENANT} 造 ${count} 篇（${PREFIX}*），耗时 ${Date.now() - t0}ms`,
+      `[perf-list] 已在 ${TENANT} 造 ${count} 篇（${PREFIX}*），耗时 ${seeded}ms（含稳态整理）`,
     );
     await pool.end();
     return;
@@ -159,6 +179,8 @@ async function main(): Promise<void> {
     throw new Error("用法: perfList.ts seed --count N | run | cleanup");
   }
 
+  // run 也可能单独执行：先做一次稳态整理，保证与「seed → run」连跑时同一测量前提
+  await steadyState(pool);
   const app = await buildApp();
   let failed = false;
   try {
