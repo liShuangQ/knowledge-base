@@ -204,6 +204,7 @@ Keycloak 连不上时登录态保留，页面停在「登录服务暂时不可�
 | 改了 realm 模板但不生效 | 数据卷里已有 realm 时启动日志是 `Import skipped`，不会重导；执行 `make keycloak-reset`（会丢失卷内身份变更） |
 | 身份与权限页面保存时报 503 | 身份管理通道不可用：核对 `.env` 的 `KEYCLOAK_IDENTITY_CLIENT_SECRET` 与 realm 里的是否一致（改过密钥要 `make keycloak-reset`）；API 日志里搜 `identity admin channel failure` 看错误类别 |
 | 页面停在「登录服务暂时不可用」 | Keycloak 连不上（不是登录态失效）。登录态已保留，等 Keycloak 恢复后点「重试」 |
+| 集成测试偶发「OpenSearch 不可达（fail closed）: fetch failed」 | Node 先把 localhost 解析到 ::1，podman 端口转发在复用的 IPv6 连接上堆积重复响应头（undici Headers Overflow Error） | 已在 OpenSearch 客户端把 localhost 归一为 127.0.0.1 并对只读请求重试一次；若仍出现，检查 opensearch 容器是否被内存压垮（`docker inspect kb-opensearch-1 --format '{{.RestartCount}}'`） |
 | API 容器反复重启 | `docker compose --env-file .env -f infra/compose/docker-compose.yml logs api`；多为依赖未就绪，等待后重试 |
 | 迁移报「文件已被修改」 | 不要改历史迁移；写新迁移。确需重置本地库：`down -v` 后重来 |
 

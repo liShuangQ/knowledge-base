@@ -729,7 +729,7 @@ lint / typecheck exit 0</code></pre>
           <thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead>
           <tbody>
             <tr><td>宿主 3000 被占用</td><td>本机其他 dev server</td><td><span class="mono">WEB_PORT</span> 固定 3300，env/compose/E2E 三处一致</td></tr>
-            <tr><td>web healthcheck 失败</td><td>node:20-alpine 新 digest（镜像版本指纹）的 busybox wget 把 localhost 解析为 ::1</td><td>healthcheck 改 127.0.0.1</td></tr>
+            <tr><td>web healthcheck 失败；集成测试偶发「OpenSearch 不可达: fetch failed」</td><td>同一个根源：Node / busybox 先把 localhost 解析为 ::1，podman 端口转发在复用的 IPv6 连接上堆积重复响应头（undici Headers Overflow Error），OS 本体零异常</td><td>healthcheck 与 OpenSearch 客户端一律用 127.0.0.1；客户端对只读请求失败重试一次（2026-11-29）</td></tr>
             <tr><td>文档详情 404/代理路径错</td><td>App Router 动态 params 是未解码原文，二次编码变 %253A</td><td>详情页与代理各解码一次</td></tr>
             <tr><td>上传 400</td><td>代理手工设置了 multipart boundary</td><td>把 <span class="mono">req.formData()</span> 交给 fetch 重新编码</td></tr>
             <tr><td>E2E 假通过</td><td>状态机常驻步骤标签被当作状态判据</td><td>只认当前步骤高亮/版本卡徽标</td></tr>

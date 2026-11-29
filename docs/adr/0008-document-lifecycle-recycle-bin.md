@@ -103,6 +103,9 @@
   过期条目仍可恢复（清除任务未实现）。
 - **到期清除未实现**：按本 ADR 裁定，第一版关闭；清除任务（对象存储 + 账本行 + 不可逆校验 + 审计）留待
   保留期运行一段时间确认后再立项。
+- 顺带修复（同一排查链路）：OpenSearch 客户端把 `localhost` 归一为 `127.0.0.1` 并对只读请求重试一次——
+  回收站的恢复取原文件走对象存储，联调中暴露的「偶发 fetch failed」根因是 Node 解析 `localhost` 到 ::1 后
+  podman 端口转发在复用 IPv6 连接上堆积重复响应头（undici Headers Overflow Error），与 web healthcheck 同根源。
 - 验证：`apps/api/test/recycle.test.ts` 4/4（删除登记与保留期、恢复重发布、授权一致、旧引用不复活、
   重复恢复 409、非管理员 403、保留期按租户配置生效）；E2E `tests/e2e/recycle.spec.ts` 2/2（界面删除 → 登记 →
   恢复 → 真实管线重新发布；普通用户无入口）。
