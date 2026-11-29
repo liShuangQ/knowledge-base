@@ -30,7 +30,10 @@ export class OpenSearchClient {
 
   constructor(node: string | undefined) {
     if (!node) throw new OpenSearchError("OPENSEARCH_NODE 未配置");
-    this.base = node.replace(/\/$/, "");
+    // localhost → 127.0.0.1：本机 Node 会先解析到 ::1，而 podman 的端口转发在复用的
+    // IPv6 连接上会堆积重复响应头，undici 抛 Headers Overflow Error（表现为偶发
+    // 「fetch failed」，OS 本体零异常）。与 web healthcheck 改 127.0.0.1 同一根源。
+    this.base = node.replace(/\/$/, "").replace("//localhost:", "//127.0.0.1:");
   }
 
   private async request(
@@ -40,40 +43,58 @@ export class OpenSearchClient {
     expectStatuses: number[] = [200],
     contentType = "application/json",
   ): Promise<Record<string, unknown>> {
-    let res: Response;
-    try {
-      res = await fetch(`${this.base}${path}`, {
-        method,
-        headers: body === undefined ? {} : { "content-type": contentType },
-        // 字符串体（NDJSON bulk）原样发送；对象体序列化为 JSON
-        body:
-          body === undefined
-            ? undefined
-            : typeof body === "string"
-              ? body
-              : JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
-      });
-    } catch (err) {
-      throw new OpenSearchError(
-        `OpenSearch 不可达（fail closed）: ${err instanceof Error ? err.message : String(err)}`,
-      );
+    // 只读请求可安全重试一次：本机 compose 下 podman 的端口转发会悄悄断开空闲的 keep-alive
+    // 连接，undici 复用旧 socket 时偶发 ECONNRESET（OS 本体零异常，curl 同请求毫秒级）。
+    // 实测会让集成测试在 OS count / search 上整文件失败。写请求不重试：bulk / index 不幂等，
+    // 盲目重放会写脏数据。
+    const retryable =
+      method === "GET" ||
+      method === "HEAD" ||
+      path.includes("/_count") ||
+      path.includes("/_search") ||
+      path.includes("/_mget");
+    let lastNetworkError: unknown;
+    for (let attempt = 0; attempt < (retryable ? 2 : 1); attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      let res: Response;
+      try {
+        res = await fetch(`${this.base}${path}`, {
+          method,
+          headers: body === undefined ? {} : { "content-type": contentType },
+          // 字符串体（NDJSON bulk）原样发送；对象体序列化为 JSON
+          body:
+            body === undefined
+              ? undefined
+              : typeof body === "string"
+                ? body
+                : JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (err) {
+        lastNetworkError = err;
+        continue; // 网络级失败：可重试的请求再试一次，否则走统一报错
+      }
+      const text = await res.text();
+      let json: Record<string, unknown> = {};
+      try {
+        json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        json = { raw: text };
+      }
+      if (!expectStatuses.includes(res.status)) {
+        throw new OpenSearchError(
+          `OpenSearch ${method} ${path} → ${res.status}: ${JSON.stringify(json).slice(0, 200)}`,
+          res.status,
+          json,
+        );
+      }
+      return json;
     }
-    const text = await res.text();
-    let json: Record<string, unknown> = {};
-    try {
-      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    } catch {
-      json = { raw: text };
-    }
-    if (!expectStatuses.includes(res.status)) {
-      throw new OpenSearchError(
-        `OpenSearch ${method} ${path} → ${res.status}: ${JSON.stringify(json).slice(0, 200)}`,
-        res.status,
-        json,
-      );
-    }
-    return json;
+    throw new OpenSearchError(
+      `OpenSearch 不可达（fail closed）: ${lastNetworkError instanceof Error ? lastNetworkError.message : String(lastNetworkError)}`,
+    );
   }
 
   async ping(): Promise<boolean> {

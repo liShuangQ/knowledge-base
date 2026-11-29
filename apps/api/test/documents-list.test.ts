@@ -409,47 +409,53 @@ describe.skipIf(!hasDeps)("文档列表（集成，产品化 P0-3）", () => {
     ).toBeTruthy();
   });
 
-  it("超过 2000 篇也可见：末页可达，翻页不重不漏", async () => {
-    const n = 2050;
-    await db.query(
-      `INSERT INTO source_document (tenant_id, doc_id, source_type, owner, domain, space_id)
+  // 共享环境里翻页请求会随索引代际积累与 I/O 抖动变慢（实测套件内每页 ~1.5s），
+  // 30 秒的默认超时不够——给这一条单独放宽到 90 秒，断言本身不变
+  it(
+    "超过 2000 篇也可见：末页可达，翻页不重不漏",
+    { timeout: 90_000 },
+    async () => {
+      const n = 2050;
+      await db.query(
+        `INSERT INTO source_document (tenant_id, doc_id, source_type, owner, domain, space_id)
        SELECT $1, $2 || '-' || lpad(g::text, 5, '0'), 'test_resource', 'seed', 'list-test', 'default'
        FROM generate_series(1, $3) AS g`,
-      [TENANT_B, PB, n],
-    );
-    await db.query(
-      `INSERT INTO source_version (tenant_id, doc_id, version_id, content_hash, storage_key,
+        [TENANT_B, PB, n],
+      );
+      await db.query(
+        `INSERT INTO source_version (tenant_id, doc_id, version_id, content_hash, storage_key,
           status, original_filename, size_bytes, parser_name, parser_version, ir_hash)
        SELECT tenant_id, doc_id, 'ver:' || doc_id, 'sha256:' || doc_id, 'test/' || doc_id,
               'quality_checked', doc_id || '.md', 10, 'test', '1.0.0', 'sha256:x'
        FROM source_document WHERE tenant_id = $1 AND doc_id LIKE $2`,
-      [TENANT_B, `${PB}%`],
-    );
-    await db.query(
-      `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, acl_source)
+        [TENANT_B, `${PB}%`],
+      );
+      await db.query(
+        `INSERT INTO source_acl (tenant_id, doc_id, principal_type, principal_id, effect, acl_source)
        SELECT tenant_id, doc_id, 'tenant', $1, 'allow', 'local-admin-api'
        FROM source_document WHERE tenant_id = $1 AND doc_id LIKE $2`,
-      [TENANT_B, `${PB}%`],
-    );
-    const erin = tokens["erin"]!;
-    const total = (await list(erin, { q: PB })).total;
-    expect(total).toBe(n);
-    // 第 2001 篇起（旧实现的封顶之外）
-    const tail = await list(erin, { q: PB, limit: 50, offset: 2000 });
-    expect(tail.items).toHaveLength(50);
-    // 翻完所有页：不重不漏
-    const seen = new Set<string>();
-    let pages = 0;
-    for (let offset = 0; offset < n; offset += 64) {
-      const page = await list(erin, { q: PB, limit: 64, offset });
-      expect(page.status).toBe(200);
-      for (const i of page.items) {
-        expect(seen.has(i.doc_id)).toBe(false);
-        seen.add(i.doc_id);
+        [TENANT_B, `${PB}%`],
+      );
+      const erin = tokens["erin"]!;
+      const total = (await list(erin, { q: PB })).total;
+      expect(total).toBe(n);
+      // 第 2001 篇起（旧实现的封顶之外）
+      const tail = await list(erin, { q: PB, limit: 50, offset: 2000 });
+      expect(tail.items).toHaveLength(50);
+      // 翻完所有页：不重不漏
+      const seen = new Set<string>();
+      let pages = 0;
+      for (let offset = 0; offset < n; offset += 64) {
+        const page = await list(erin, { q: PB, limit: 64, offset });
+        expect(page.status).toBe(200);
+        for (const i of page.items) {
+          expect(seen.has(i.doc_id)).toBe(false);
+          seen.add(i.doc_id);
+        }
+        pages += 1;
       }
-      pages += 1;
-    }
-    expect(seen.size).toBe(n);
-    expect(pages).toBe(Math.ceil(n / 64));
-  });
+      expect(seen.size).toBe(n);
+      expect(pages).toBe(Math.ceil(n / 64));
+    },
+  );
 });

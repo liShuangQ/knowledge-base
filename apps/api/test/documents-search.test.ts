@@ -234,7 +234,9 @@ d("文档全文检索（集成，make test-documents-search）", () => {
     // 共享租户里还有别的文档，放宽后的 OR 查询可能带出 alice 本来就可见的其它文档：只看本文件的两篇
     expect(mine(r.items)).toEqual([docA]);
     // 没有任何词命中：仍然是「没有结果」，不标记放宽
-    const none = await search(alice, { q: "毫不相关的词组zzqq" });
+    // 「无命中」的关键词必须是别的文档不可能含有的单个记号：放宽查询按任一词匹配，
+    // 含常用词（如「相关」）时，共享索引里其它文档命中任一词就会把 relaxed 置真
+    const none = await search(alice, { q: "qzxwvutsrqponmlkjihg" });
     expect(mine(none.items)).toEqual([]);
     expect(none.relaxed).toBe(false);
   });
