@@ -146,11 +146,18 @@ export function QuotaForm({
   quota,
 }: {
   tenantId: string;
-  quota: { quota_total_bytes: number; quota_max_files: number };
+  quota: {
+    quota_total_bytes: number;
+    quota_max_files: number;
+    recycle_retention_days: number;
+  };
 }) {
   const router = useRouter();
   const [bytes, setBytes] = useState(String(quota.quota_total_bytes));
   const [files, setFiles] = useState(String(quota.quota_max_files));
+  const [retention, setRetention] = useState(
+    String(quota.recycle_retention_days),
+  );
   const [note, setNote] = useState<string | null>(null);
   return (
     <div>
@@ -176,6 +183,19 @@ export function QuotaForm({
             onChange={(e) => setFiles(e.target.value)}
           />
         </div>
+        <div className="field">
+          <label>
+            回收站保留期（天）
+            <span className="hint">
+              到期清除尚未实现，保留期只用于回收站展示
+            </span>
+          </label>
+          <input
+            type="text"
+            value={retention}
+            onChange={(e) => setRetention(e.target.value)}
+          />
+        </div>
         <div className="field" style={{ flex: "0 0 auto" }}>
           <label>&nbsp;</label>
           <button
@@ -189,12 +209,16 @@ export function QuotaForm({
                   body: jsonBody({
                     quota_total_bytes: Number.parseInt(bytes, 10) || undefined,
                     quota_max_files: Number.parseInt(files, 10) || undefined,
+                    recycle_retention_days:
+                      Number.parseInt(retention, 10) || undefined,
                   }),
                 },
               );
               if (res.ok) {
                 setNote("配额已更新");
                 router.refresh();
+              } else {
+                setNote(res.data?.error?.message ?? "保存失败");
               }
             }}
           >

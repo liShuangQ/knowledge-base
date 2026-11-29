@@ -9,6 +9,7 @@ const CRUMBS: { prefix: string; label: string }[] = [
   { prefix: "/admin/feedback", label: "知识治理 / 反馈队列" },
   { prefix: "/admin/wiki", label: "知识治理 / Wiki 治理" },
   { prefix: "/admin/spaces", label: "平台 / 空间管理" },
+  { prefix: "/admin/recycle", label: "知识治理 / 回收站" },
   { prefix: "/admin/identity", label: "平台 / 身份与权限" },
   { prefix: "/admin/access", label: "平台 / 授权矩阵" },
   { prefix: "/admin/eval", label: "平台 / 评测中心" },

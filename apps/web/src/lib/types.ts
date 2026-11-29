@@ -213,6 +213,22 @@ export interface IdentityEffect {
   generation_bumped: number;
 }
 
+/** 回收站条目（GET /admin/recycle，产品化 P0-3 / ADR-0008） */
+export interface RecycleItem {
+  doc_id: string;
+  original_filename: string | null;
+  space_name: string | null;
+  deleted_by: string;
+  reason: string | null;
+  deleted_at: string;
+  due_at: string;
+  /** 到期清除第一版未实现；到期之后仍可恢复 */
+  overdue: boolean;
+  status: "deleted" | "restored";
+  restored_at: string | null;
+  restored_by: string | null;
+}
+
 /** 授权矩阵批量读取的一项（POST /admin/acl/lookup）。规则按层级分开：
  *  own 是文档自己的规则（矩阵里改的是这一层）；inherited 是所属空间的空间级规则，
  *  只读——把它混进 own 回写会把继承来的规则固化成文档级规则 */
@@ -268,6 +284,8 @@ export interface QuotaInfo {
   tenant_id: string;
   quota_total_bytes: number;
   quota_max_files: number;
+  /** 回收站保留期（天）；到期清除第一版未实现，保留期只用于回收站展示与提示 */
+  recycle_retention_days: number;
   used_bytes: number;
   used_files: number;
 }
