@@ -167,7 +167,7 @@ curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
 |---|---|
 | `apps/api/test/documents-list.test.ts`、`documents-batch.test.ts`、`documents-metadata.test.ts`（进 `make test`） | 列表与逐篇 PDP 等价、分页、筛选排序；批量移动与删除；标签与元数据 |
 | `make test-documents-search` | 全文检索的三道门（真实 PG + OpenSearch，mock 嵌入代际，所以要单独跑） |
-| `make perf-list` | 文档列表万级规模压测：在 `tenant:b` 造 1 万篇轻量文档 → 经应用实例请求列表 → 按前缀清理。阈值：管理员 P95 < 300ms、普通用户 P95 < 500ms，不足 4000 篇判不达标 |
+| `make perf-list` | 文档列表万级规模压测：在 `tenant:b` 造 1 万篇轻量文档 → 经应用实例请求列表 → 按前缀清理。阈值：管理员 P95 < 300ms、普通用户 P95 < 500ms，不足 4000 篇判不达标。测量前会先做 VACUUM ANALYZE + CHECKPOINT 稳态整理（否则秒级 I/O 毛刺会落进 P95，门禁不稳定） |
 
 ### Web 登录态（会话续期）
 

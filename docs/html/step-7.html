@@ -390,12 +390,17 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="card teal"><div class="card-kicker">documents-batch · 4/4　documents-metadata · 4/4</div><h4>批量操作与标签</h4><p>批量移动全有或全无、逐篇审计同 request_id；批量删除逐篇结果与审计。标签规范化与筛选、元数据补丁合并与删除、16 种非法输入 → 400 且什么都不改、审计不含标签与值。</p></div>
       </div>
       <div class="code-block">
-        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;万级规模（make perf-list：tenant:b 造 1 万篇，经应用实例注入，3 并发各 60 次）</span></div>
-        <pre><code>[perf-list] PASS admin /documents?limit=20                    total=10001 P50=36ms  P95=59ms
-[perf-list] PASS admin /documents?limit=20&offset=9980        total=10001 P50=103ms P95=116ms
-[perf-list] PASS user  /documents?limit=20                    total= 4534 P50=136ms P95=232ms   <span class="c">// 阈值：管理员 300ms，普通用户 500ms</span>
-[perf-list] PASS user  /documents?limit=20&sort=filename&order=asc  total=4534 P50=130ms P95=166ms</code></pre>
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;万级规模（make perf-list：tenant:b 造 1 万篇，经应用实例注入，3 并发各 60 次；2026-11-29 实测）</span></div>
+        <pre><code>[perf-list] PASS admin /documents?limit=20                    total=10001 P50=32ms  P95=39ms
+[perf-list] PASS admin /documents?limit=20&offset=9980        total=10001 P50=121ms P95=240ms
+[perf-list] PASS user  /documents?limit=20                    total= 4534 P50=140ms P95=182ms   <span class="c">// 阈值：管理员 300ms，普通用户 500ms</span>
+[perf-list] PASS user  /documents?limit=20&space_id=default   total= 4534 P50=146ms P95=263ms</code></pre>
       </div>
+      <p class="table-note">
+        测量前脚本会对涉及的表做 <span class="mono">VACUUM ANALYZE</span> 再 <span class="mono">CHECKPOINT</span>（稳态整理）：
+        种子一次性写删几万行，紧跟着测量会让 checkpoint 与死元组整理落进测量窗口，实测同一份代码的 P95
+        在 164ms 与 4.8s 之间波动、门禁不稳定。稳态化之后连跑两轮全部达标且读数接近——这是测量方法的一部分，不是放宽阈值。
+      </p>
 
       <h2 data-kicker="Flows" id="sec-flows">流程一：上传与状态机可视化</h2>
       <p>
