@@ -88,6 +88,13 @@ d("文档批量操作（集成，产品化 P0-3）", () => {
         `DELETE FROM index_tombstone WHERE tenant_id = $1 AND doc_id = ANY($2::text[])`,
         [TENANT, docs],
       );
+      // 删除闭环会入队 apply_tombstone / wiki_invalidate_doc：必须一起清掉。
+      // 测试期间容器是停的，这些任务没人消费；留着会被同一轮里后面的用例文件认领
+      // （jobs.test 按「优先级小的先认领」断言，认领到优先级 1 的墓碑任务就会失败——实测发生过）
+      await db.query(
+        `DELETE FROM job WHERE tenant_id = $1 AND payload->>'doc_id' = ANY($2::text[])`,
+        [TENANT, docs],
+      );
       await db.query(
         `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_id = ANY($2::text[])`,
         [TENANT, docs],

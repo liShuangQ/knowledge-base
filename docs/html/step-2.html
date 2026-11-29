@@ -448,6 +448,7 @@
             <tr><td>临时禁读某人</td><td><span class="mono">user:carol deny</span></td><td>即使 carol 在 finance 组，仍然拒绝</td></tr>
             <tr><td>租户全员可见</td><td><span class="mono">tenant:tenant:a allow</span></td><td>tenant:a 所有主体可读</td></tr>
             <tr><td>没有任何 allow</td><td>（空规则）</td><td>拒绝；文档也不能进入查询索引</td></tr>
+            <tr><td>普通用户的文档列表</td><td>SQL 先按有效规则只留「有一条适用的允许、且没有适用的拒绝」的文档（适用 = 用户本人 / 所在用户组 / 本租户全体，与 PDP 的适用判定同一套），路由再对当前页逐行过 PDP。裁决权仍在 PDP（产品化 P0-3，Step 7 详讲）</td><td>列表与逐篇裁决完全等价，有集成测试对四个主体、七种规则情形逐一比对</td></tr>
             <tr><td>整个空间共享</td><td>所属空间上：<span class="mono">group:finance allow</span></td><td>空间内每篇文档对 finance 组可读（产品化 P0-2，<a href="#sec-spaces">下文详讲</a>）</td></tr>
           </tbody>
         </table>
@@ -1235,6 +1236,8 @@ $ make typecheck     # exit 0</code></pre>
         <p>2026-11-25 勘误（产品化 P0-2，ADR-0007）：新增「<a href="#sec-spaces">空间与空间级授权</a>」一节；取规则的两个策略库函数改读有效规则视图；
         规则校验函数更名为 <span class="mono">validateAclEntries</span>（文档级与空间级共用）；<span class="mono">replaceAcl</span>、上传者授权与列表候选集的行号锚点按当前代码校正；
         <span class="mono">make test</span> 计数 315 → 332。</p>
+        <p>2026-11-26 勘误（产品化 P0-3）：普通用户的文档列表先由 SQL 按有效规则缩小范围、再逐行过 PDP（规则场景表补一行）；
+        组改名 / 删组的规则迁移同时覆盖文档级与空间级两张表，已在 P0-2 落实。</p>
       </div>
     </div>
   </main>

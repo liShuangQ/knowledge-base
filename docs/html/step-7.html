@@ -289,11 +289,11 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
           <thead><tr><th>页面</th><th>路径</th><th>做什么</th><th>调哪些 API</th><th>谁能看</th></tr></thead>
           <tbody>
             <tr><td><b>登录</b></td><td class="mono">/login</td><td>用户名/密码；错误态；登录后回跳</td><td class="mono">POST /api/auth/login（BFF）</td><td>所有人</td></tr>
-            <tr><td><b>文档列表</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、空间、业务域、更新时间；搜索 / 按状态、业务域、空间筛选 / 分页</td><td class="mono">GET /documents（服务端，逐文档 PDP；space_id 过滤）、GET /spaces（筛选项）</td><td>已登录</td></tr>
+            <tr><td><b>文档库</b></td><td class="mono">/documents</td><td>文件名、doc_id、状态、空间、标签、业务域、大小、更新时间；搜索（文件名 / 文档 ID，或正文全文检索）、按状态 / 业务域 / 空间 / 类型 / 标签 / 更新日期筛选、排序、分页；管理员可勾选后批量移动空间、批量删除</td><td class="mono">GET /documents（服务端）、GET /documents/search、GET /spaces（筛选项）；批量：<span class="mono">POST admin/documents/move、admin/documents/delete</span>（经 /api/proxy）</td><td>已登录（批量仅 kb-admin）</td></tr>
             <tr><td><b>文档详情</b></td><td class="mono">/documents/[docId]</td><td>状态机可视化（只认当前真实状态）、manifest（可见性清单表）与版本卡、解析预览、所属空间；admin 有删除/撤版/ACL/重索引入口</td><td class="mono">GET /documents/:id + GET /documents/:id/preview（仅 current/fallback；admin 可指定版本）；AutoRefresh 轮询直到状态稳定</td><td>可见者；admin 全量</td></tr>
             <tr><td><b>上传</b></td><td class="mono">/upload</td><td>multipart 选文件 + 目标空间 + 业务属性；提交后提示文档所在空间，可跳详情页看状态机</td><td class="mono">GET /spaces（服务端，列出当前身份可上传的空间）；POST documents（multipart，带 space_id，经 /api/proxy）；admin 可补 PATCH documents/:id/governance</td><td>已登录</td></tr>
             <tr><td><b>问答</b></td><td class="mono">/ask</td><td>问题、as_of、业务域；答案 claims、证据抽屉（证据带所属空间）、反馈按钮</td><td class="mono">POST query；GET query/evidence/:id（抽屉）；POST feedback</td><td>已登录</td></tr>
-            <tr><td><b>管理首页</b></td><td class="mono">/admin</td><td>文档治理：业务属性、所属空间（移动）、ACL 编辑（文档自己的规则可改，继承自空间的规则只读列出）、版本操作</td><td class="mono">GET /documents、GET /documents/:id、POST admin/acl/lookup、GET /spaces、PATCH documents/:id/space、PUT documents/:id/acl 等</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>文档治理</b></td><td class="mono">/admin</td><td>文档列表（搜索 / 状态 / 空间筛选、分页）+ 选中文档的治理操作：业务属性、所属空间（移动）、标签与自定义元数据、ACL 编辑（文档自己的规则可改，继承自空间的规则只读列出）、版本操作</td><td class="mono">GET /documents、GET /documents/:id、POST admin/acl/lookup、GET /spaces、PATCH documents/:id/space、PATCH documents/:id/metadata、PUT documents/:id/acl 等</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>空间管理</b></td><td class="mono">/admin/spaces</td><td>新建空间、改名称与描述、删除空空间；在空间上配置空间级授权（整体替换）；文档数可点到按空间筛选的文档列表</td><td class="mono">GET/POST/PATCH/DELETE /spaces、GET/PUT /spaces/:id/acl、GET admin/identity/groups|users（添加主体时搜索）</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>身份与权限</b></td><td class="mono">/admin/identity</td><td>用户与用户组管理（产品化 P0-1）</td><td class="mono">/admin/identity/*</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>授权矩阵</b></td><td class="mono">/admin/access</td><td>文档 × 用户的规则一览与批量编辑；格子里是文档自己的规则，格子下方标出从所属空间继承的允许/拒绝（只读）；可按空间筛选</td><td class="mono">POST admin/acl/lookup（own / inherited 分层）、PUT documents/:id/acl、POST admin/acl/batch、GET /spaces</td><td class="mono">kb-admin</td></tr>
@@ -319,6 +319,83 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <strong>2026-11-25 补充：</strong>侧边栏「平台」组现有 身份与权限 / 空间管理 / 授权矩阵 / 运维 / 评测中心 五项；
         空间管理的入口同样只对 admin 渲染，普通用户直达 <span class="mono">/admin/spaces</span> 得到 403。
       </p>
+
+      <h2 data-kicker="Library" id="sec-library">文档库：筛选、排序、全文检索、批量操作、标签（产品化 P0-3）</h2>
+      <p>
+        <strong>为什么加这一节：</strong>MVP 期的文档列表是「演示级」的：普通用户列表先取最多 2000 篇候选再逐篇过 PDP，
+        第 2001 篇起永远看不到，而且每翻一页都要把全部候选裁决一遍；搜索只认文件名和文档 ID；
+        没有批量操作，也没有任何归类手段。产品化 P0-3 把它做到日常可用。
+      </p>
+
+      <h3>普通用户列表：先缩小范围，再逐行裁决</h3>
+      <p>
+        列表的授权结构改成两段。<strong>第一段在 SQL 里</strong>：按有效规则视图，只留下「有一条适用于调用方的允许、
+        且没有适用于调用方的拒绝」的文档，并排除被可见性栅栏阻断的；适用规则 = 用户本人 / 所在的任一用户组 / 本租户全体，
+        与 PDP 的适用判定是同一套。<strong>第二段在路由里</strong>：对当前页的每一行重新过 PDP。
+        裁决权仍在 PDP——SQL 那一步只是缩小范围（纵深防御），所以分页对管理员和普通用户是同一套、都准确，不再有 2000 篇封顶。
+      </p>
+
+      <h3>全文检索：与问答链路同一套安全结构</h3>
+      <div class="diagram" data-anim>
+        <div class="flow wrap">
+          <span class="node" data-note="GET /documents/search，关键词至少 2 个字符。simple_query_string 只认关键词，借查询语法指定字段或正则的路径不存在。"><b>① 关键词进门</b><span>q ≥ 2 字符</span></span>
+          <span class="arrow">→</span>
+          <span class="node accent" data-note="检索前置过滤：租户 + 调用方的 ACL token + 只查可见 chunk。打分之前就把无权文档排除，它不会出现在结果里，也不会出现在响应里。"><b>② 检索前置过滤</b><span>租户 / ACL token / 可见</span></span>
+          <span class="arrow">→</span>
+          <span class="node teal" data-note="按文档折叠取最高分，最多取前 200 篇；全部关键词没有命中时自动放宽为任一关键词。"><b>③ 按文档折叠</b><span>前 200 篇</span></span>
+          <span class="arrow">→</span>
+          <span class="node purple" data-note="manifest 终审：文档被阻断、或命中的那个版本已退出可见集，这篇文档不进结果。"><b>④ manifest 终审</b><span>版本仍在可见集</span></span>
+          <span class="arrow">→</span>
+          <span class="node amber" data-note="逐篇 PDP 复核：token 里有调用方、但被空间级拒绝挡住的文档在这里被拦下。管理员没有例外。"><b>⑤ PDP 复核</b><span>逐篇裁决</span></span>
+          <span class="arrow">→</span>
+          <span class="node dark" data-note="过了三道门的文档才去取元数据，套用列表筛选并按相关度分页。"><b>⑥ 取元数据、筛选、分页</b><span>按相关度</span></span>
+        </div>
+      </div>
+      <div class="timeline">
+        <div class="timeline-item"><b>① 关键词进门</b><span><strong>触发：</strong><span class="mono">GET /documents/search?q=…</span>。<strong>代码：</strong><span class="mono">apps/api/src/routes/documents.ts</span>。<strong>失败：</strong>关键词过短 400；未认证 401。</span></div>
+        <div class="timeline-item"><b>② 检索前置过滤</b><span><strong>做什么：</strong>在当前索引代际上检索，过滤条件与问答链路的 BM25 召回相同（租户、调用方的 ACL token、只查 active 的 chunk），检索字段也相同。<strong>代码：</strong><span class="mono">apps/api/src/services/documentSearchService.ts</span>、<span class="mono">packages/retrieval/src/search.ts</span> 的 <span class="mono">buildPrefilter</span>。<strong>失败：</strong>检索引擎不可用 → 整体 503，不返回「没有结果」冒充。</span></div>
+        <div class="timeline-item"><b>③ 按文档折叠</b><span><strong>做什么：</strong>一篇文档可能有多个 chunk 命中，按文档折叠取最高分，最多取前 200 篇；全部关键词（AND）没有命中时放宽为任一关键词（OR）再查一次。<strong>数据：</strong>响应里 <span class="mono">relaxed=true</span> 如实标记这次是放宽后的结果。</span></div>
+        <div class="timeline-item ok"><b>④ manifest 终审</b><span><strong>做什么：</strong>逐篇看可见性栅栏：被阻断、或命中的那个版本已不在可见集（current / fallback），这篇文档不进结果。<strong>代码：</strong><span class="mono">documentSearchService.ts</span>。<strong>失败：</strong>不进结果，不解释。</span></div>
+        <div class="timeline-item"><b>⑤ PDP 复核</b><span><strong>做什么：</strong>对每篇候选重新取有效规则并裁决。<strong>为什么要这一道：</strong>token 只是检索的预过滤，规则刚改、token 还没重算的那段时间里只靠 token 会漏；空间级拒绝就是例子。管理员没有例外：问答链路里管理员的豁免只限元数据，「因内容匹配而出现在结果里」同样是从内容推出来的信息。</span></div>
+        <div class="timeline-item warn"><b>⑥ 取元数据、筛选、分页</b><span><strong>做什么：</strong>过了三道门的文档才去取元数据，套用列表筛选（状态 / 业务域 / 空间 / 类型 / 标签 / 日期），按相关度分页。<strong>上限：</strong>按相关度最多取前 200 篇文档，超出这个范围的长尾不提供翻页——这是有意的上限，界面与接口说明里都写明了。</span></div>
+      </div>
+
+      <div class="callout decision">
+        <div class="callout-title">设计决策：批量移动全有或全无，批量删除逐篇独立</div>
+        <p>
+          批量移动在一个事务里锁住全部文档：任何一篇不存在于本租户，一篇都不移。否则管理员会以为「都移过去了」而实际漏了几篇。
+          批量删除则逐篇走与单篇删除相同的闭环、不合并事务：删除闭环本身是「栅栏 + 墓碑 + 版本终态化」的安全操作，
+          每篇各自成立；一篇失败不影响其余篇，结果逐篇如实返回。两种批量操作都逐篇记审计，同一次操作共用一个
+          <span class="mono">request_id</span>，能把 N 条记录串成一次操作。
+        </p>
+      </div>
+
+      <h3>数据长什么样</h3>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;GET /documents/search?q=住宿报销 → 200　·　PATCH /documents/:id/metadata → 200（示意样例）</span></div>
+        <pre><code>{ <span class="s">"items"</span>: [{
+    <span class="s">"doc_id"</span>: <span class="s">"doc:travel-policy"</span>, <span class="s">"latest_filename"</span>: <span class="s">"差旅报销制度.md"</span>,
+    <span class="s">"space_id"</span>: <span class="s">"default"</span>, <span class="s">"space_name"</span>: <span class="s">"默认空间"</span>,
+    <span class="s">"latest_family"</span>: <span class="s">"text"</span>, <span class="s">"latest_size"</span>: <span class="n">2048</span>,
+    <span class="s">"tags"</span>: [<span class="s">"财务"</span>, <span class="s">"2026 年度"</span>], <span class="s">"meta"</span>: { <span class="s">"cost_center"</span>: <span class="s">"CC-001"</span> } }],
+  <span class="s">"total"</span>: <span class="n">1</span>, <span class="s">"relaxed"</span>: <span class="k">false</span>, <span class="s">"request_id"</span>: <span class="s">"..."</span> }
+
+{ <span class="s">"doc_id"</span>: <span class="s">"doc:travel-policy"</span>,           <span class="c">// tags 整体替换；meta 是补丁：键 → 字符串，null 表示删除该键</span>
+  <span class="s">"tags"</span>: [<span class="s">"财务"</span>], <span class="s">"meta"</span>: { <span class="s">"cost_center"</span>: <span class="s">"CC-001"</span> }, <span class="s">"request_id"</span>: <span class="s">"..."</span> }</code></pre>
+      </div>
+
+      <h3>验收证据（2026-11-26，真实命令输出）</h3>
+      <div class="grid grid-2">
+        <div class="card accent"><div class="card-kicker">documents-list · 3/3　documents-search · 6/6</div><h4>列表与全文检索</h4><p>列表集合恰好等于「逐篇 PDP 放行且未被阻断」的集合（四个主体、七种规则情形）；2050 篇末页可达、翻页不重不漏。全文检索：无权文档在打分前被排除、空间级拒绝由 PDP 复核拦下、撤权后搜不到。</p></div>
+        <div class="card teal"><div class="card-kicker">documents-batch · 4/4　documents-metadata · 4/4</div><h4>批量操作与标签</h4><p>批量移动全有或全无、逐篇审计同 request_id；批量删除逐篇结果与审计。标签规范化与筛选、元数据补丁合并与删除、16 种非法输入 → 400 且什么都不改、审计不含标签与值。</p></div>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;万级规模（make perf-list：tenant:b 造 1 万篇，经应用实例注入，3 并发各 60 次）</span></div>
+        <pre><code>[perf-list] PASS admin /documents?limit=20                    total=10001 P50=36ms  P95=59ms
+[perf-list] PASS admin /documents?limit=20&offset=9980        total=10001 P50=103ms P95=116ms
+[perf-list] PASS user  /documents?limit=20                    total= 4534 P50=136ms P95=232ms   <span class="c">// 阈值：管理员 300ms，普通用户 500ms</span>
+[perf-list] PASS user  /documents?limit=20&sort=filename&order=asc  total=4534 P50=130ms P95=166ms</code></pre>
+      </div>
 
       <h2 data-kicker="Flows" id="sec-flows">流程一：上传与状态机可视化</h2>
       <p>
@@ -496,13 +573,14 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
         <div class="note">auth/logout/route.ts — 登出：吊销 refresh token → 清 Cookie</div>
         <div class="note">proxy/[...path]/route.ts — 代理：附加 Bearer、401 刷新重试一次、no-store、multipart 透传</div>
         <div class="dir">apps/web/src/app/(main)/ — 页面（App Router 路由组）</div>
-        <div class="note">documents/page.tsx — 文档列表（服务端 apiJson + 逐文档 PDP 结果渲染）</div>
+        <div class="note">documents/page.tsx — 文档库（服务端渲染）：筛选、排序、分页；搜索位置可选文件名或正文全文检索（产品化 P0-3）</div>
+        <div class="note">documents/DocumentBatchBar.tsx — 批量操作条（客户端组件）：批量移动空间、批量删除；成功后整页刷新，提示经 sessionStorage 带回</div>
         <div class="note">documents/[docId]/page.tsx — 详情：状态机可视化 + manifest + 预览 + AutoRefresh</div>
         <div class="note">upload/UploadForm.tsx — multipart 上传表单（客户端组件；目标空间下拉，留空落默认空间）</div>
         <div class="note">ask/AskPanel.tsx — 问答 + 证据抽屉（openEvidence）+ 反馈提交；证据与抽屉里显示所属空间</div>
         <div class="note">admin/spaces/SpacesPanel.tsx — 空间管理（客户端组件）：增删改 + 空间级授权编辑（整体替换）</div>
         <div class="note">admin/access/AccessMatrix.tsx — 授权矩阵：格子是文档自己的规则，继承的规则只读标出，不参与写回</div>
-        <div class="note">admin/AdminDocOps.tsx — 文档治理面板：规则按 own / inherited 分层读取，移动空间后重读继承的规则</div>
+        <div class="note">admin/AdminDocOps.tsx — 文档治理面板：规则按 own / inherited 分层读取，移动空间后重读继承的规则；标签与自定义元数据编辑（产品化 P0-3）</div>
         <div class="note">admin/ + admin/{review,feedback,ops,wiki…} — 管理系列页面</div>
         <div class="dir">apps/web/src/components/ — 共享组件</div>
         <div class="note">SafeMarkdown.tsx — 无 dangerouslySetInnerHTML 的安全 Markdown 渲染器</div>
@@ -655,6 +733,9 @@ lint / typecheck exit 0</code></pre>
             <tr><td>续期后浏览器打不开页面</td><td>重定向用了绝对地址，而请求里的 origin 是容器内部的 <span class="mono">0.0.0.0:3000</span></td><td>跳转用相对地址</td></tr>
             <tr><td>测出来「修复后调用反而更多」</td><td>用 <span class="mono">docker compose logs --since &lt;UTC 时间戳&gt;</span> 截时间窗，实际返回的是整段日志</td><td>在脚本里记录精确时间窗，按日志里的时间戳过滤</td></tr>
             <tr><td>上传页选了文件，「上传」按钮一直是灰的（E2E 点按钮超时）</td><td>页面是服务端渲染的，脚本加载完成之前表单已经能操作；这期间选的文件触发不了 React 的 onChange，状态停在「没有文件」。实测注水完成比 load 事件晚约 300 毫秒（三轮 373 / 378 / 370 毫秒），慢网络下真人也会遇到</td><td>表单挂载后以 <span class="mono">&lt;input&gt;</span> 里的实际内容补一次状态（<span class="mono">upload/UploadForm.tsx</span>）</td></tr>
+            <tr><td>批量操作成功后表格停在操作前的内容</td><td>用了 <span class="mono">router.refresh()</span>，实测它并不保证重新取数：三次里有两次没有发出请求（服务端渲染的表格数据只有重新取数才会变）</td><td>成功后整页刷新，结果提示经 <span class="mono">sessionStorage</span> 跨过刷新带回、只显示一次</td></tr>
+            <tr><td>标签校验不通过时返回 500</td><td>校验写在 <span class="mono">try</span> 外面，校验错误没走到 400 的映射</td><td>校验放进事务里（在任何读写之前），统一走 400 映射</td></tr>
+            <tr><td>以为「类型不对」会被 400 拒掉</td><td>Fastify 默认做类型归一：裸字符串归一成单元素数组、数字归一成字符串；未声明的字段被静默剥掉</td><td>这是全仓库一致的既有行为，如实记在测试里；真正的上限与非法内容仍由服务层校验拒绝</td></tr>
             <tr><td>文档移到别的空间后，治理面板里「继承自空间的规则」没跟着变</td><td>移动只刷新了文档属性，客户端组件实例没变，状态里还是旧空间的规则</td><td>继承的规则跟着「所属空间」重读（<span class="mono">admin/AdminDocOps.tsx</span>）</td></tr>
           </tbody>
         </table>

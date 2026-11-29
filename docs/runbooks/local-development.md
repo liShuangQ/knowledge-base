@@ -143,6 +143,32 @@ curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
   单独跑 wiki 套件却是绿的）。要验证默认空间，用文档很少的租户并先读后还原；测试入队的 job / outbox 行要在
   `afterAll` 清掉。
 
+### 文档库：筛选、全文检索、批量操作、标签（产品化 P0-3）
+
+`/documents`（文档库）对所有人可用：搜索位置可选「文件名 / 文档 ID」或「正文内容（全文检索）」；
+可按状态、业务域、空间、类型、标签、更新日期筛选，按更新时间或文件名排序。分页对管理员与普通用户一致
+（普通用户的列表先由 SQL 按有效规则缩小范围，再对当前页逐行过 PDP）。
+
+- **全文检索**（`GET /documents/search`）与问答链路同一套安全结构：检索前置过滤、manifest 终审、逐篇 PDP 复核，
+  管理员没有例外。按相关度最多取前 200 篇；全部关键词没有命中时自动放宽为任一关键词（响应里 `relaxed=true`）。
+- **批量操作**（仅 `kb-admin`，文档库里勾选后出现批量条）：
+  - `POST /admin/documents/move`：一次最多 200 篇，**全有或全无**——任何一篇不存在于本租户，一篇都不移。
+  - `POST /admin/documents/delete`：一次最多 50 篇，逐篇走与单篇删除相同的闭环，一篇失败不影响其余篇，结果逐篇返回。
+  - 两种操作都逐篇记审计，同一次操作共用一个 `request_id`。
+- **标签与自定义元数据**：`PATCH /documents/:docId/metadata`（`kb-admin`）。标签整体替换（最多 20 个，每个 1–32 个字符）；
+  自定义元数据是补丁（键为字母数字下划线点连字符，值为字符串，`null` 表示删除该键，合并后最多 20 对）。
+  不参与授权裁决；审计只记条数。文档库可按标签精确筛选。
+- **回收站没有实现**：删除是软删除（原文件保留），但没有保留期、没有恢复入口。
+  口径见 `docs/adr/0008-document-lifecycle-recycle-bin.md`（草案，待签收）。
+
+相关测试与目标：
+
+| 命令 | 覆盖什么 |
+|---|---|
+| `apps/api/test/documents-list.test.ts`、`documents-batch.test.ts`、`documents-metadata.test.ts`（进 `make test`） | 列表与逐篇 PDP 等价、分页、筛选排序；批量移动与删除；标签与元数据 |
+| `make test-documents-search` | 全文检索的三道门（真实 PG + OpenSearch，mock 嵌入代际，所以要单独跑） |
+| `make perf-list` | 文档列表万级规模压测：在 `tenant:b` 造 1 万篇轻量文档 → 经应用实例请求列表 → 按前缀清理。阈值：管理员 P95 < 300ms、普通用户 P95 < 500ms，不足 4000 篇判不达标 |
+
 ### Web 登录态（会话续期）
 
 登录态是否有效以 API 是否仍接受当前 access token 为准。凭证失效时（过期，或被控制台改组/禁用），
@@ -158,6 +184,9 @@ Keycloak 连不上时登录态保留，页面停在「登录服务暂时不可�
 
 `tests/e2e/spaces.spec.ts` 同样用固定名：用户 `e2e-spaces-user`（tenant:a，保留复用）、文档资源 `doc:e2e-spaces`；
 用户组 `e2e-spaces-group` 与空间 `e2e-spaces-qa` 每次运行结束即删除，所以「新建空间」每轮都走真实界面。
+
+`tests/e2e/documents.spec.ts` 使用固定名的空间 `e2e-docs-qa` 与两篇以 `aaa-` / `zzz-e2e-docs-<时间戳>.md` 命名的上传文档
+（经 API 以 alice 身份上传，结束时删除）；空间每次运行结束即删除。
 
 ## 故障排查
 

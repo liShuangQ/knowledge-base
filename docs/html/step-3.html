@@ -1001,6 +1001,8 @@ socket.write(Buffer.from([<span class="n">0</span>, <span class="n">0</span>, <s
           <thead><tr><th>方法 + 路径</th><th>要点</th></tr></thead>
           <tbody>
             <tr><td class="mono">POST /documents</td><td>上传（multipart，可选 doc_id 追新版、可选 space_id 指定目标空间）——仅需认证；能不能写某个空间在服务端裁决</td></tr>
+            <tr><td class="mono">GET /documents</td><td>文档列表：筛选（状态 / 业务域 / 空间 / 文件家族 / 标签 / 更新日期）、排序、分页。普通用户先由 SQL 按有效规则缩小范围，再对当前页逐行过 PDP；不再有 2000 篇封顶（产品化 P0-3，Step 7 详讲）</td></tr>
+            <tr><td class="mono">GET /documents/search</td><td>全文检索：检索前置过滤 → manifest 终审 → PDP 复核，按相关度取前 200 篇（产品化 P0-3）</td></tr>
             <tr><td class="mono">PATCH /documents/:docId/governance</td><td>业务域 domain / 权威级别 authority_level（normal/official/authoritative）/ version_id / effective_from/to；bump 代际 + 审计</td></tr>
             <tr><td class="mono">PUT /documents/:docId/acl</td><td>整体替换 ACL ≤200 条；bump 代际；outbox acl.replaced（priority 2）；审计</td></tr>
             <tr><td class="mono">GET / PUT /admin/quotas/:tenantId</td><td>租户配额读写（2GiB / 1000 文件的默认值就存在这里）</td></tr>
@@ -1196,7 +1198,8 @@ $ make typecheck     # exit 0</code></pre>
         <p><b>关键文件：</b><span class="mono">apps/api/src/services/{uploadService,scanService}.ts</span>、<span class="mono">apps/api/src/lib/{fileGuards,clamd,queue,stateMachine,objectStore}.ts</span>、<span class="mono">infra/migrations/010_upload_governance.sql</span>。</p>
         <p>本页事实来源：真实代码勘误（2026-11）。
         2026-11-25 勘误：上传支持指定目标空间（multipart 字段 <span class="mono">space_id</span>，产品化 P0-2），事务内多一步空间校验与写权限裁决；
-        事务主体里的建档语句按当前代码更正（用 <span class="mono">RETURNING</span> 判定是否本事务创建者）；上传测试 22 → 24 条。</p>
+        事务主体里的建档语句按当前代码更正（用 <span class="mono">RETURNING</span> 判定是否本事务创建者）；上传测试 22 → 24 条。
+        2026-11-26 勘误（产品化 P0-3）：文档列表增加筛选、排序与全文检索端点；普通用户列表的授权结构改为「SQL 缩小范围 + 逐行 PDP」，见 Step 7「文档库」一节。</p>
       </div>
     </div>
   </main>

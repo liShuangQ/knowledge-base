@@ -718,14 +718,16 @@ make test</code></pre>
             <tr><td><b>服务账号</b>（service account）</td><td>属于某个客户端而不是某个人的身份。这里指 <span class="mono">kb-identity-mgmt</span>：API 用它经 Keycloak 管理接口管用户与组，只有 <span class="mono">manage-users</span> 一个角色</td><td>不是管理员账号，也不能改 realm 配置</td></tr>
             <tr><td><b>授权矩阵</b>（access matrix）</td><td>「文档 × 主体」的规则一览表，行是文档、列是用户组或用户，格子里是允许/拒绝/未设置（<span class="mono">/admin/access</span>）；格子里只放文档自己的规则，从所属空间继承来的规则标在格子下方，只读</td><td>不是新的授权机制——写的仍是文档级 ACL 规则，裁决仍由 PDP 执行</td></tr>
             <tr><td><b>空间</b>（space）</td><td>租户下的第一级分区（v1 扁平、不嵌套）。文档属于一个空间；有效规则 = 文档自己的规则 ∪ 所属空间的规则，任一级的拒绝都生效（ADR-0007）</td><td>不是用户组——空间规则存在数据库里、改动即时生效，与 Keycloak 里的组成员关系是两回事；也不是目录树</td></tr>
-            <tr><td><b>有效规则</b>（<span class="mono">source_acl_effective</span>）</td><td>一个视图：文档自己的全部规则，并上每条空间规则展开到空间内的每篇文档。授权判定与索引 token 都只从这里取规则</td><td>不是第三张规则表——它不存数据；写规则只写文档级或空间级两张表</td></tr>
+            <tr><td><b>全文检索</b>（<span class="mono">GET /documents/search</span>）</td><td>按正文内容关键词找文档，按相关度返回。与问答链路同一套安全结构：检索前置过滤、manifest 终审、逐篇 PDP 复核，管理员没有例外；最多取前 200 篇</td><td>不是「列表搜索」——列表搜索只认文件名和文档 ID；也不是问答——它只返回文档，不生成答案</td></tr>
+            <tr><td><b>标签 / 自定义元数据</b></td><td>文档的归类信息：标签最多 20 个（每个 1–32 个字符），自定义元数据最多 20 对「键 → 字符串值」。用于筛选与人工归类（产品化 P0-3）</td><td>不是授权规则——不参与任何权限裁决</td></tr>
+<tr><td><b>有效规则</b>（<span class="mono">source_acl_effective</span>）</td><td>一个视图：文档自己的全部规则，并上每条空间规则展开到空间内的每篇文档。授权判定与索引 token 都只从这里取规则</td><td>不是第三张规则表——它不存数据；写规则只写文档级或空间级两张表</td></tr>
             <tr><td><b>RRF</b></td><td>Reciprocal Rank Fusion（倒数排名融合）：用排名而非原始分融合多路召回</td><td>不是简单加权平均</td></tr>
             <tr><td><b>fail closed</b></td><td>无法确认安全时选择拒绝/阻断</td><td>不是“报错后继续跑”</td></tr>
           </tbody>
         </table>
       </div>
 
-      <p class="table-note">产品化阶段的增补不另起页面，分别记在对应 Step 页：Keycloak realm 持久化与一次性渲染容器见 <a href="step-1.html#sec-realm-persist">Step 1</a>；身份变更栅栏与身份管理通道见 <a href="step-2.html#sec-identity">Step 2</a>；空间与空间级授权见 <a href="step-2.html#sec-spaces">Step 2</a>（上传时选空间在 <a href="step-3.html">Step 3</a>，索引 token 的规则来源在 <a href="step-5.html">Step 5</a>）；页面请求的会话校验与续期见 <a href="step-7.html#sec-session">Step 7</a>。决策依据见 <span class="mono">docs/adr/0006-identity-management-channel.md</span>、<span class="mono">docs/adr/0007-space-acl-semantics.md</span>。</p>
+      <p class="table-note">产品化阶段的增补不另起页面，分别记在对应 Step 页：Keycloak realm 持久化与一次性渲染容器见 <a href="step-1.html#sec-realm-persist">Step 1</a>；身份变更栅栏与身份管理通道见 <a href="step-2.html#sec-identity">Step 2</a>；空间与空间级授权见 <a href="step-2.html#sec-spaces">Step 2</a>（上传时选空间在 <a href="step-3.html">Step 3</a>，索引 token 的规则来源在 <a href="step-5.html">Step 5</a>）；页面请求的会话校验与续期见 <a href="step-7.html#sec-session">Step 7</a>。文档库的筛选、排序、全文检索、批量操作与标签见 <a href="step-7.html#sec-library">Step 7</a>（迁移 022 / 023 见 <a href="step-1.html">Step 1</a>）。决策依据见 <span class="mono">docs/adr/0006-identity-management-channel.md</span>、<span class="mono">docs/adr/0007-space-acl-semantics.md</span>；回收站的草案见 <span class="mono">docs/adr/0008-document-lifecycle-recycle-bin.md</span>（待签收）。</p>
 
       <h2 data-kicker="Boundaries">已知边界：这份基线不承诺什么</h2>
       <p>
