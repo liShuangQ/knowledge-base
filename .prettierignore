@@ -14,3 +14,6 @@ tests/fixtures/golden/
 # 设计参考与原型产物（非代码，不入格式化门禁；2026-11-20 视觉改造时加入）
 design.md
 原型/
+
+# AI 会话记忆（Markdown，不属于工程格式化对象；2026-12-13 修复 lint 红门禁）
+.workbuddy/

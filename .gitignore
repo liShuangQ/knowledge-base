@@ -3,6 +3,9 @@
 .v2c/
 .video_agent/
 
+# ---- AI 会话记忆（本地工作区内部数据，绝不提交）----
+.workbuddy/
+
 # ---- 依赖与构建产物 ----
 node_modules/
 dist/
