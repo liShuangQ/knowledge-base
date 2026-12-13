@@ -67,7 +67,8 @@ echo "[backup] 元数据清单 → $OUT/backup-meta.txt"
   docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -t -c \
     "SELECT 'source_version=' || count(*) FROM source_version;
      SELECT 'raw_chunk_active=' || count(*) FROM raw_chunk WHERE state='active';
-     SELECT 'wiki_claim=' || count(*) FROM wiki_claim;"
+     SELECT 'wiki_claim=' || count(*) FROM wiki_claim;
+     SELECT 'revocation_journal=' || count(*) FROM revocation_journal;"
 } > "$OUT/backup-meta.txt"
 
 (cd "$OUT" && shasum -a 256 pg.dump rustfs.tgz os-mappings.json os-indices.json backup-meta.txt > SHA256SUMS)

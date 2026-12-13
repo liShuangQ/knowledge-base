@@ -25,6 +25,7 @@ import {
 } from "@kb/retrieval";
 import type { JobRecord, OutboxRecord } from "../lib/queue.js";
 import { enqueueJob, insertOutboxEvent } from "../lib/queue.js";
+import { appendRevocation } from "./revocationJournal.js";
 
 export interface IndexServiceDeps {
   pool: Pool;
@@ -297,6 +298,16 @@ export async function deleteDocument(
     );
     if (existing.rows.length > 0) {
       await ensureDeletionRegistry(client, input, null);
+      // ADR-0010：幂等重删也补 journal——首次删除的事务若在 journal 落盘前失败，
+      // 重删是唯一的补录机会（追加-only 表，ON CONFLICT 语义由查询侧保证）
+      await appendRevocation(client, {
+        event_type: "document.deleted",
+        tenant_id: input.tenantId,
+        doc_id: input.docId,
+        version_id: null,
+        content_hash: null,
+        actor: input.actor,
+      });
       await client.query("COMMIT");
       return {
         fencingToken: Number(existing.rows[0]!.fencing_token),
@@ -377,6 +388,32 @@ export async function deleteDocument(
       priority: 2,
     });
     await ensureDeletionRegistry(client, input, currentRow ?? null);
+    // ADR-0010：撤销台账——与删除同事务落一条 journal，供备份恢复后重放（幂等），
+    // 防止快照把「已删除」状态回滚成可见。版本定位优先取删除时的当前版本；
+    // 上传后未发布即删（current 为空）则取该 doc 任意最新版本行——保证回放时
+    // 能补齐回收站登记（登记需要 version_id/storage_key/content_hash）
+    const journalRow = currentRow
+      ? currentRow
+      : ((
+          await client.query<{
+            version_id: string;
+            storage_key: string;
+            content_hash: string;
+          }>(
+            `SELECT version_id, storage_key, content_hash FROM source_version
+              WHERE tenant_id = $1 AND doc_id = $2
+              ORDER BY recorded_at DESC, id DESC LIMIT 1`,
+            [input.tenantId, input.docId],
+          )
+        ).rows[0] ?? null);
+    await appendRevocation(client, {
+      event_type: "document.deleted",
+      tenant_id: input.tenantId,
+      doc_id: input.docId,
+      version_id: journalRow?.version_id ?? null,
+      content_hash: journalRow?.content_hash ?? null,
+      actor: input.actor,
+    });
     await client.query("COMMIT");
     return {
       fencingToken,

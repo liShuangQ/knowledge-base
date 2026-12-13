@@ -29,7 +29,7 @@ python3 scripts/security_incident.py block \
 |---|---|---|---|
 | 单文档泄露 | `block`（§0） | `verify` 零命中 | 评估重发版或永久删除；导出审计 |
 | 某主体不应再有权限（撤权） | 管理端 `PUT /documents/:id/acl` 移除对应 allow（或加 deny） | 该主体 verify 零命中 + 旧引用 404 | 检查其会话内历史引用是否被复制出系统 |
-| 整租户事件 | 逐文档 block 或直接下线租户（`tenant.enabled=false` → PDP tenant_inactive 全拒） | 跨租户探测零返回 | 法务保全：security_audit_log 只增不减 |
+| 整租户事件 | 逐文档 block，或下线租户（`UPDATE tenant SET status='inactive' WHERE tenant_id='tenant:xx'` → PDP tenant_inactive 全拒；注意列名是 `status` 不是 `enabled`） | 跨租户探测零返回 | 法务保全：security_audit_log 只增不减；恢复用 `UPDATE tenant SET status='active'` |
 | 注入内容试图操纵答案 | 无需应急动作（防线自动删 claim）；确认 `make test-injection` 绿 | 检查该文档证据是否仍按授权可见（可见是正确行为） | 若内容本身违规 → 走单文档泄露流程 block |
 | tombstone 任务失败（清理卡死） | **不需要额外动作**：阻断来自同步栅栏，不依赖物理清理 | verify 仍零命中 | 管理端 `GET /admin/jobs?status=dead` → `POST /admin/jobs/:id/retry` |
 

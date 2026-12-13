@@ -1,9 +1,14 @@
 # Runbook：备份与恢复（Step 12）
 
 > 事实基线：**PG 是唯一权威存储**（文档元数据/版本/ACL/DocumentIR/raw_chunk
-> 含向量/Wiki 血缘/索引代际/审计），**RustFS 存不可变原文**，
+> 含向量/Wiki 血缘/索引代际/审计/**撤销台账**），**RustFS 存不可变原文**，
 > **OpenSearch 是可从 PG 全量重建的派生索引**。因此恢复优先级：
-> PG → RustFS → OpenSearch（重建）。
+> PG → **撤销回放（ADR-0010）** → RustFS → OpenSearch（重建）。
+>
+> **恢复语义（ADR-0010，2026-12-13）**：恢复以「当前撤销状态」为准——备份时刻
+> 之后发生的删除/禁用（记录在 `revocation_journal`，随备份带走）在 PG 恢复后
+> **必须重放**：已删文档保持不可见、被禁用用户的旧 token 仍被拒。不回放就放流量
+> 等于让撤销被快照回滚。回放幂等（栅栏只升不降、阻断标记重复无害）。
 
 ## 1. 备份
 
@@ -54,21 +59,27 @@ docker compose --env-file .env -f infra/compose/docker-compose.yml stop api inge
 # 1) PG
 docker exec -i kb-postgres-1 pg_restore -U kb --no-owner -d kb < backups/<ts>/pg.dump
 
-# 2) RustFS（停容器 → 换卷内容 → 起容器）
+# 2) 撤销回放（ADR-0010）：备份时刻之后的删除/禁用重放，防止快照复活已删内容与已失效凭证
+cd apps/api && DATABASE_URL=<恢复库> pnpm exec tsx src/scripts/restoreReplay.ts \
+  --backup-ts "<备份目录 backup-meta.txt 的 date= 值>"
+
+# 3) RustFS（停容器 → 换卷内容 → 起容器）
 docker compose --env-file .env -f infra/compose/docker-compose.yml stop rustfs
 docker run --rm -v kb_rustfs_data:/data -v "$PWD/backups/<ts>":/backup node:20-alpine \
   sh -c "rm -rf /data/* && tar xzf /backup/rustfs.tgz -C /data"
 docker compose --env-file .env -f infra/compose/docker-compose.yml start rustfs
 
-# 3) OpenSearch：从 PG 全量重建（蓝绿重建即恢复路径）
+# 4) OpenSearch：从 PG 全量重建（蓝绿重建即恢复路径）
 pnpm --filter @kb/api run reindex:env --force   # 或 make 后按 bluegreen-rollback.md §1
 
-# 4) 验证
+# 5) 验证
 make migrate && make reconcile && make eval-ci && make eval-security
 ```
 
 恢复验证清单：
 - [ ] `make reconcile` 5 项检查通过（文档数/chunk 数/ACL 抽样/当前版本数）；
+- [ ] **撤销回放已执行**（ADR-0010）：`revocation_replay` 最新一行的 `backup_meta_ts`
+      与本次备份一致；抽查「备份后删除的文档」在恢复库中 `blocked=true`；
 - [ ] `make eval-ci` / `make eval-security` 全门禁 PASS；
 - [ ] Web 登录后历史文档可检索、引用可打开（抽样）；
 - [ ] Wiki 页面与血缘视图可读（若此前有 Wiki）；

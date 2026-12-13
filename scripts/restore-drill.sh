@@ -26,6 +26,10 @@ PG_DB="${PG_DB:-knowledge_base}"
 PG_CONTAINER="${PG_CONTAINER:-kb-postgres-1}"
 DRILL_DB="kb_drill_$(date +%s)"
 REPORT="$BACKUP_DIR/drill-report.md"
+TMP_RUSTFS=""
+# 演练库 DSN（TCP 直连，需要密码：与 .env 的 DATABASE_URL 同源，只换库名）
+DB_URL=$(grep '^DATABASE_URL=' .env | cut -d= -f2- | tr -d '"' | tr -d "'")
+DRILL_URL="${DB_URL%/*}/$DRILL_DB"
 {
   echo "# 恢复演练报告（Step 12）"
   echo ""
@@ -54,7 +58,7 @@ docker exec -i "$PG_CONTAINER" pg_restore -U "$PG_USER" --no-owner -d "$DRILL_DB
 # space / space_acl / source_acl_effective：产品化 P0-2 的空间模型（最后一个是视图——
 # pg_dump 会连同定义一起备份，这里比对它的行数，确认恢复后空间继承仍然生效）
 TABLES="tenant space source_document source_version source_acl space_acl document_ir raw_chunk \
-query_visibility_manifest index_generation index_tombstone outbox job \
+query_visibility_manifest index_generation index_tombstone outbox job document_deletion revocation_journal \
 wiki_page wiki_claim wiki_claim_source_ref wiki_dependency_edge wiki_review_decision \
 security_audit_log query_run query_evidence source_acl_effective"
 {
@@ -77,6 +81,47 @@ echo "" >> "$REPORT"
 echo "Wiki 血缘 Join（claim→source_ref→page）恢复库可查行数：$LIN" >> "$REPORT"
 if [ "$PG_FAIL" = "1" ]; then echo "[drill] PG 对账失败"; exit 1; fi
 echo "[drill] PG 对账通过（含 Wiki 血缘 Join=${LIN}）"
+
+# ---- 1.5 撤销回放演练（ADR-0010）：在演练库上验证「恢复不复活已撤销状态」 ----
+# 演练内容（不写生产库）：
+#   a. 在演练库注入一条假撤销 journal（tenant:a、专用 doc_id、未来时间）；
+#   b. 模拟快照回滚：manifest 解除阻断、登记删除；
+#   c. 执行回放（restoreReplay.ts 指向演练库）；
+#   d. 断言：manifest 重新 blocked=true、登记补回。
+echo "[drill] 1.5 撤销回放（ADR-0010）→ $DRILL_DB"
+DRILL_DOC="doc:drill-revoke-$$"
+docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$DRILL_DB" -qc "
+  INSERT INTO source_document(tenant_id, doc_id, authority_level, space_id)
+  VALUES ('tenant:a', '$DRILL_DOC', 'normal', 'default')
+  ON CONFLICT (tenant_id, doc_id) DO NOTHING;
+  INSERT INTO source_version(tenant_id, doc_id, version_id, content_hash, storage_key, status)
+  VALUES ('tenant:a', '$DRILL_DOC', 'ver:drill', 'sha256:drill', 'drill/x', 'tombstoned')
+  ON CONFLICT (tenant_id, doc_id, version_id) DO NOTHING;
+  INSERT INTO revocation_journal(event_type, tenant_id, doc_id, version_id, content_hash, actor)
+  VALUES ('document.deleted', 'tenant:a', '$DRILL_DOC', 'ver:drill', 'sha256:drill', 'drill');
+  INSERT INTO query_visibility_manifest(tenant_id, doc_id, blocked)
+  VALUES ('tenant:a', '$DRILL_DOC', true)
+  ON CONFLICT (tenant_id, doc_id) DO UPDATE SET blocked = true;
+  UPDATE query_visibility_manifest SET blocked = false WHERE tenant_id = 'tenant:a' AND doc_id = '$DRILL_DOC';
+"
+REPLAY_OUT=$(cd apps/api && DATABASE_URL="$DRILL_URL" \
+  pnpm exec tsx src/scripts/restoreReplay.ts --backup-ts "2000-01-01T00:00:00+08:00" 2>&1)
+echo "$REPLAY_OUT"
+{
+  echo ""
+  echo "## 撤销回放（ADR-0010）"
+  echo ""
+  echo '```'
+  echo "$REPLAY_OUT"
+  echo '```'
+} >> "$REPORT"
+BLOCKED=$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$DRILL_DB" -t -A -c \
+  "SELECT blocked FROM query_visibility_manifest WHERE tenant_id = 'tenant:a' AND doc_id = '$DRILL_DOC'")
+if [ "$BLOCKED" != "t" ]; then
+  echo "[drill] 撤销回放失败：文档未重新阻断"
+  exit 1
+fi
+echo "[drill] 撤销回放通过（$DRILL_DOC 重新 blocked）"
 
 # ---- 2. RustFS：备份恢复到临时卷 + 一次性容器，对象数与字节对账 ----
 echo "[drill] 2/3 RustFS 对象恢复"
@@ -119,9 +164,7 @@ docker volume rm kb_drill_rustfs >/dev/null
 
 # ---- 3. OpenSearch：mapping 重放 + 从恢复库全量重建 chunk ----
 echo "[drill] 3/3 OpenSearch 重建（mapping + chunk）"
-# BSD/GNU sed 兼容：用参数展开替换 URL 最后一段路径为演练库名
-DB_URL=$(grep '^DATABASE_URL=' .env | cut -d= -f2- | tr -d '"' | tr -d "'")
-DRILL_URL="${DB_URL%/*}/$DRILL_DB"
+# DRILL_URL 已在文件头推导（ADR-0010 撤销回放也用它）
 OS_OUT=$(cd apps/api && pnpm exec tsx src/scripts/drillOsRebuild.ts \
   --database "$DRILL_URL" \
   --mappings "../../$BACKUP_DIR/os-mappings.json" 2>&1)

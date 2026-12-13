@@ -22,6 +22,7 @@ import {
   type KeycloakAdminClient,
 } from "../lib/keycloakAdmin.js";
 import { migrateGroupPrincipalInAcl } from "./aclService.js";
+import { appendRevocation } from "./revocationJournal.js";
 import { writeSecurityAudit } from "./securityAudit.js";
 
 /** 面向管理员的错误：message 可直接回显（均为固定文案，不含用户数据） */
@@ -240,6 +241,15 @@ async function applyIdentityChanges(
       tenant_id: tenantId,
       principal_id,
       token_not_before,
+    });
+    // ADR-0010：撤销台账——栅栏是库内状态，会被备份快照回滚；journal 让恢复后
+    // 能重放（取 max，只升不降），被禁用/改组用户的旧 token 在恢复后仍失效
+    await appendRevocation(deps.pool, {
+      event_type: "identity.fenced",
+      tenant_id: tenantId,
+      principal_id,
+      token_not_before,
+      actor: `identity:${principal_id}`,
     });
   }
 
