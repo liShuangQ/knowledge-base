@@ -159,7 +159,6 @@ async function main(): Promise<void> {
     );
 
     let status: "passed" | "failed" = "passed";
-    let evalError: Error | null = null;
     try {
       if (isBuiltin) {
         await seedEvalCorpus(deps);
@@ -206,9 +205,6 @@ async function main(): Promise<void> {
       console.log(
         `[eval-child] ${runId} 完成 status=${status} gates=${result.gates.map((g) => `${g.pass ? "PASS" : "FAIL"}:${g.name}`).join(" | ")}`,
       );
-    } catch (err) {
-      evalError = err instanceof Error ? err : new Error(String(err));
-      throw err;
     } finally {
       if (isBuiltin) {
         await cleanupEvalCorpus(deps).catch((err) => {
@@ -230,7 +226,9 @@ async function main(): Promise<void> {
           await alignGeneration(pool, os, `${runId}:restore`);
         } catch (restoreErr) {
           const msg =
-            restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+            restoreErr instanceof Error
+              ? restoreErr.message
+              : String(restoreErr);
           console.error(
             `[eval-child] ${runId} 代际恢复失败（活跃代际可能停留在 mock，需人工执行 pnpm --filter @kb/api run reindex:env 对齐）: ${msg}`,
           );

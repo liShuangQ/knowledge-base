@@ -107,7 +107,11 @@ export function requireAdmin() {
 export function requirePlatform() {
   return async (req: FastifyRequest, _reply: FastifyReply): Promise<void> => {
     if (!req.principal?.roles.includes("kb-platform")) {
-      throw new AuthError(403, "forbidden", "需要 kb-platform 角色（平台操作）");
+      throw new AuthError(
+        403,
+        "forbidden",
+        "需要 kb-platform 角色（平台操作）",
+      );
     }
   };
 }
