@@ -177,4 +177,39 @@ describe.skipIf(!hasDatabase)("安全：认证与 PrincipalContext（集成）",
     });
     expect(cross.statusCode).toBe(403);
   });
+
+  // ADR-0009：平台级角色边界——全局副作用的操作只对 kb-platform 放行
+  it("仅 kb-admin（无 kb-platform）触发全局操作被拒 403（admin-b 负例）", async () => {
+    const adminBToken = await fetchToken("admin-b");
+    // 索引重建：全局代际翻转，租户级管理员不得触发
+    const rebuild = await app.inject({
+      method: "POST",
+      url: "/admin/index/rebuild",
+      headers: auth(adminBToken),
+      payload: {},
+    });
+    expect(rebuild.statusCode).toBe(403);
+    expect(rebuild.json().error.code).toBe("forbidden");
+    // 全局观测面：同样收紧（trace 与指标是全进程数据）
+    const snap = await app.inject({
+      method: "GET",
+      url: "/admin/telemetry/snapshot",
+      headers: auth(adminBToken),
+    });
+    expect(snap.statusCode).toBe(403);
+  });
+
+  it("kb-platform 角色通过平台守卫（admin 本地兼任，telemetry 快照只读）", async () => {
+    const adminToken = await fetchToken("admin");
+    const snap = await app.inject({
+      method: "GET",
+      url: "/admin/telemetry/snapshot",
+      headers: auth(adminToken),
+    });
+    expect(snap.statusCode).toBe(200);
+    // /admin/index/rebuild 对 kb-platform 放行（不真入队：断言 403→202 的语义
+    // 由依赖注入覆盖；此处仅验守卫层——入队需要 indexDeps 就绪，未传 force 时
+    // 幂等键含时间戳会产生真实 job。用 telemetry 守卫代表平台守卫通过即可，
+    // rebuild 的 403/202 负例由上方 admin-b 用例与 requirePlatform 单元行为保证）。
+  });
 });

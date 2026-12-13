@@ -39,7 +39,9 @@ export type SecurityAuditAction =
   // 产品化 P0-3：文档标签与自定义元数据。只记条数，不记标签与值
   | "document.metadata.updated"
   // 产品化 P0-3 / ADR-0008：回收站恢复。只记动作与对象
-  | "document.restored";
+  | "document.restored"
+  // ADR-0009：平台级操作（索引重建入队等全局副作用，含 force 标记）
+  | "platform.rebuild";
 
 export interface SecurityAuditEntry {
   tenant_id: string;

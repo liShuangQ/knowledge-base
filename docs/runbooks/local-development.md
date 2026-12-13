@@ -62,12 +62,16 @@ pnpm --filter @kb/api run dev   # 本地热重载跑 API（调试用，勿与容
 
 | 用户 | 密码 | 租户 | 组 | 角色 | 用途 |
 |---|---|---|---|---|---|
-| `admin` | `admin-local-dev` | tenant:a | — | `kb-admin` | 管理 API（租户/资源/ACL/代际） |
-| `admin-b` | `adminb-local-dev` | tenant:b | — | `kb-admin` | 管理面跨租户负例对照 |
+| `admin` | `admin-local-dev` | tenant:a | — | `kb-admin` + `kb-platform` | 管理 API（租户/资源/ACL/代际）；**平台级操作**（索引重建、全局观测面、租户开通——ADR-0009） |
+| `admin-b` | `adminb-local-dev` | tenant:b | — | `kb-admin` | 管理面跨租户负例对照；**无 kb-platform**（平台操作 403 负例） |
 | `alice` | `alice-local-dev` | tenant:a | finance | — | 可见 finance 资源 |
 | `bob` | `bob-local-dev` | tenant:a | hr | — | 不可见 finance 资源 |
 | `carol` | `carol-local-dev` | tenant:a | finance + hr | — | 多组与 deny 优先验证 |
 | `erin` | `erin-local-dev` | tenant:b | finance | — | 跨租户对照 |
+
+> **ADR-0009（2026-12-13）**：`admin` 的 `kb_roles` 加入 `kb-platform`。realm 卷里若还是旧模板
+> 签发的用户（属性里没有该角色），需 `make keycloak-reset` 重导后生效——本地一键可重建，
+> 会丢卷内控制台身份变更（见下节）。
 
 ### realm 持久化与重置（ADR-0006）
 

@@ -186,7 +186,8 @@
           "tenant:a"
         ],
         "kb_roles": [
-          "kb-admin"
+          "kb-admin",
+          "kb-platform"
         ],
         "kb_clearance": [
           "internal"

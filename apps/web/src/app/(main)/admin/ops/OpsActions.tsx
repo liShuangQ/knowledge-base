@@ -5,7 +5,14 @@ import { useState } from "react";
 import { apiCall, jsonBody } from "@/lib/client";
 import type { ApiErrorBody } from "@/lib/types";
 
-export function OpsActions({ tenantId }: { tenantId: string }) {
+export function OpsActions({
+  tenantId,
+  isPlatform,
+}: {
+  tenantId: string;
+  /** ADR-0009：索引重建是平台操作（全局代际翻转），仅 kb-platform 显示入口 */
+  isPlatform: boolean;
+}) {
   const router = useRouter();
   const [principalIds, setPrincipalIds] = useState("");
   const [groupId, setGroupId] = useState("");
@@ -107,15 +114,17 @@ export function OpsActions({ tenantId }: { tenantId: string }) {
           </button>
         </div>
       </div>
-      <div className="row-actions">
-        <button
-          className="btn ghost"
-          type="button"
-          onClick={() => void rebuild()}
-        >
-          触发索引蓝绿重建…
-        </button>
-      </div>
+      {isPlatform ? (
+        <div className="row-actions">
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={() => void rebuild()}
+          >
+            触发索引蓝绿重建…
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -152,7 +152,14 @@ async function main(): Promise<void> {
         }
       : undefined;
 
+    /** 代际互斥（ADR-0009 §3）：mock/real 都先取评测入队同一把 advisory lock，
+     *  防止与平台索引重建并发对齐互相踩代际。session 级锁在 pool.end() 后自动释放。 */
+    await pool.query(
+      `SELECT pg_advisory_lock(hashtext('kb-eval-run-enqueue'))`,
+    );
+
     let status: "passed" | "failed" = "passed";
+    let evalError: Error | null = null;
     try {
       if (isBuiltin) {
         await seedEvalCorpus(deps);
@@ -199,6 +206,9 @@ async function main(): Promise<void> {
       console.log(
         `[eval-child] ${runId} 完成 status=${status} gates=${result.gates.map((g) => `${g.pass ? "PASS" : "FAIL"}:${g.name}`).join(" | ")}`,
       );
+    } catch (err) {
+      evalError = err instanceof Error ? err : new Error(String(err));
+      throw err;
     } finally {
       if (isBuiltin) {
         await cleanupEvalCorpus(deps).catch((err) => {
@@ -207,16 +217,35 @@ async function main(): Promise<void> {
           );
         });
       }
-    }
-
-    // mock 运行后恢复原代际（Makefile eval-ci 的 reindex:env 同语义）
-    if (provider === "mock") {
-      for (const k of ENV_PIPELINE_KEYS) {
-        const v = envSnapshot.get(k);
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
+      // ADR-0009 §3：mock 运行后**无条件**恢复原代际——恢复此前在 runEvalSuite 的
+      // try/finally 之外，评测中途抛错会让全局活跃代际永久停在 mock 指纹，
+      // 生产侧索引任务全部 fail closed。恢复本身失败也要可见，不得静默。
+      if (provider === "mock") {
+        for (const k of ENV_PIPELINE_KEYS) {
+          const v = envSnapshot.get(k);
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        try {
+          await alignGeneration(pool, os, `${runId}:restore`);
+        } catch (restoreErr) {
+          const msg =
+            restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+          console.error(
+            `[eval-child] ${runId} 代际恢复失败（活跃代际可能停留在 mock，需人工执行 pnpm --filter @kb/api run reindex:env 对齐）: ${msg}`,
+          );
+          await pool
+            .query(
+              `UPDATE eval_run SET error = $2, finished_at = now()
+               WHERE id = $1 AND status IN ('queued','running')`,
+              [
+                runId,
+                `代际恢复失败（需人工对齐 reindex:env）: ${msg.slice(0, 300)}`,
+              ],
+            )
+            .catch(() => undefined);
+        }
       }
-      await alignGeneration(pool, os, `${runId}:restore`);
     }
   } catch (err) {
     const message = (err instanceof Error ? err.message : String(err)).slice(

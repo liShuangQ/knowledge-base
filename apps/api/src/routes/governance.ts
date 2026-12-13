@@ -919,10 +919,12 @@ export const governanceRoutes: FastifyPluginAsync<
   app.post<{ Body?: { force?: boolean } }>(
     "/admin/index/rebuild",
     {
-      ...guard,
+      // ADR-0009：全局代际翻转是平台操作——rebuildGeneration 的 SQL 不带租户条件，
+      // 索引重建会触及全部租户（真实嵌入下含费用与出境），租户级 kb-admin 一律 403
+      preHandler: [app.authenticate, app.requirePlatform],
       schema: {
         description:
-          "索引蓝绿重建：新代际全量构建（building）→ 校验文档数/chunk 数/ACL 抽样（ready）" +
+          "索引蓝绿重建（平台级 kb-platform）：新代际全量构建（building）→ 校验文档数/chunk 数/ACL 抽样（ready）" +
           "→ manifest 激活 + 别名切换（active）；管线指纹未变更时需 force=true",
         body: {
           type: "object",
@@ -940,6 +942,17 @@ export const governanceRoutes: FastifyPluginAsync<
         priority: 2,
         max_attempts: 2,
         payload: { force: req.body?.force === true },
+      });
+      // ADR-0009：平台操作留痕（谁触发了全局重建，force 与否影响代价）
+      await writeSecurityAudit(pool, {
+        tenant_id: req.principal!.tenant_id,
+        principal_id: req.principal!.principal_id,
+        action: "platform.rebuild",
+        resource_type: "index_generation",
+        resource_id: String(job.id),
+        decision: "changed",
+        reason: `force=${req.body?.force === true}`,
+        request_id: req.id,
       });
       return { job_id: job.id, request_id: req.id };
     },

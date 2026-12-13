@@ -101,6 +101,17 @@ export function requireAdmin() {
   };
 }
 
+/** 平台级守卫（ADR-0009）：全局副作用的操作（索引重建、全局观测面、租户开通）
+ *  要求 kb-platform——kb-admin 是租户级角色，不得触碰其它租户的代际与费用。
+ *  kb-platform 蕴含 kb-admin，但仅 kb-admin 的主体在此被拒。 */
+export function requirePlatform() {
+  return async (req: FastifyRequest, _reply: FastifyReply): Promise<void> => {
+    if (!req.principal?.roles.includes("kb-platform")) {
+      throw new AuthError(403, "forbidden", "需要 kb-platform 角色（平台操作）");
+    }
+  };
+}
+
 /** 管理端点租户边界（H1 加固）：kb-admin 只能管理本租户。
  *  此前仅 requireAdmin 查角色，body/params 里的 tenant_id 未校验归属，
  *  任意租户的 kb-admin 可读写他租户 ACL/配额/任务/outbox——统一在此收口。 */
@@ -110,18 +121,20 @@ export function assertOwnTenant(req: FastifyRequest, tenantId: string): void {
   }
 }
 
-/** 在 app 上挂载 authenticate / requireAdmin 装饰器 */
+/** 在 app 上挂载 authenticate / requireAdmin / requirePlatform 装饰器 */
 export async function registerAuth(
   app: FastifyInstance,
   deps: AuthDependencies,
 ): Promise<void> {
   app.decorate("authenticate", authenticate(deps));
   app.decorate("requireAdmin", requireAdmin());
+  app.decorate("requirePlatform", requirePlatform());
 }
 
 declare module "fastify" {
   interface FastifyInstance {
     authenticate: ReturnType<typeof authenticate>;
     requireAdmin: ReturnType<typeof requireAdmin>;
+    requirePlatform: ReturnType<typeof requirePlatform>;
   }
 }

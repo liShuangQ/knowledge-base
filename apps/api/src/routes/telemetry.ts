@@ -4,10 +4,10 @@
  *   H2 加固：未配置 token 时 fail closed 401——此前未配置即完全开放，
  *   实测匿名可读路由拓扑/token 消耗画像；比较用 timingSafeEqual 防时序探测；
  *   指标只含计数/耗时/存量，无内容字段）
- * - GET /admin/telemetry/snapshot：kb-admin——指标文本 + 最近 trace 树
- * - GET /admin/telemetry/dashboard：kb-admin——内置本地看板（零外部依赖，
+ * - GET /admin/telemetry/snapshot：kb-platform（ADR-0009：全局数据）——指标文本 + 最近 trace 树
+ * - GET /admin/telemetry/dashboard：kb-platform——内置本地看板（零外部依赖，
  *   轮询 snapshot 渲染；区分简单查询与 Agent 查询、任务积压、撤权、token）
- * 管理端出口全走 authenticate+requireAdmin；trace 数据构造层即脱敏。
+ * 管理端出口走 authenticate+requirePlatform（ADR-0009）；trace 数据构造层即脱敏。
  */
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
@@ -27,7 +27,12 @@ function tokenEquals(actual: string, expected: string): boolean {
 export const telemetryRoutes: FastifyPluginAsync<
   TelemetryRoutesOptions
 > = async (app, opts) => {
+  // ADR-0009：指标与 trace 是全进程全局数据（跨租户），租户级 kb-admin 不得读取；
+  // 平台观测面收紧到 kb-platform（蕴含 kb-admin）
+  const guard = { preHandler: [app.authenticate, app.requirePlatform] };
+
   app.get("/metrics", { schema: { hide: true } }, async (req, reply) => {
+    // /metrics 保持静态 token（Prometheus 抓取口径，与用户角色体系正交；ADR-0009 §2）
     // fail closed：token 未配置 → 拒绝（此前是"未配置即开放"，方向反了）
     const expected = opts.metricsToken;
     const provided = req.headers.authorization?.startsWith("Bearer ")
@@ -47,8 +52,6 @@ export const telemetryRoutes: FastifyPluginAsync<
     reply.header("content-type", "text/plain; version=0.0.4; charset=utf-8");
     return registry.render();
   });
-
-  const guard = { preHandler: [app.authenticate, app.requireAdmin] };
 
   app.get(
     "/admin/telemetry/snapshot",

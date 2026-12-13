@@ -31,7 +31,10 @@ export default async function OpsPage() {
             授权代际与索引重建
             <span className="hint">authz_generation 操作入口（缓存失效）</span>
           </h2>
-          <OpsActions tenantId={tenantId} />
+          <OpsActions
+            tenantId={tenantId}
+            isPlatform={session.me?.roles?.includes("kb-platform") ?? false}
+          />
         </div>
 
         <div className="card" style={{ overflowX: "auto" }}>
