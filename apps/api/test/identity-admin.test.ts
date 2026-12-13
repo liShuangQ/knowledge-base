@@ -652,7 +652,8 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       expect(byAction.get("acl.replaced")).toMatchObject({
         resource_type: "document",
         resource_id: docId,
-        reason: "entries=1",
+        // 批次3：reason 记变更主体（principal_type:principal_id），不再只记条数
+        reason: `+group:group:${groupName}(a)`,
       });
 
       // 红线：姓名、邮箱、密码一律不进审计

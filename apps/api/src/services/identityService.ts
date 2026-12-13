@@ -23,7 +23,7 @@ import {
 } from "../lib/keycloakAdmin.js";
 import { migrateGroupPrincipalInAcl } from "./aclService.js";
 import { appendRevocation } from "./revocationJournal.js";
-import { writeSecurityAudit } from "./securityAudit.js";
+import { writeSecurityAuditHard } from "./securityAudit.js";
 
 /** 面向管理员的错误：message 可直接回显（均为固定文案，不含用户数据） */
 export class IdentityError extends Error {
@@ -317,9 +317,10 @@ export function generatePassword(): string {
 
 async function audit(
   deps: IdentityDeps,
-  entry: Parameters<typeof writeSecurityAudit>[1],
+  entry: Parameters<typeof writeSecurityAuditHard>[1],
 ): Promise<void> {
-  await writeSecurityAudit(deps.pool, entry);
+  // 批次3：身份管理动作全部属权限变更类，硬模式（写失败即抛，不再吞错）
+  await writeSecurityAuditHard(deps.pool, entry);
 }
 
 // ---------------------------------------------------------------------------
@@ -844,7 +845,12 @@ export async function setGroupMembers(
       resource_type: "group",
       resource_id: id,
       decision: "changed",
-      reason: `added=${toAdd.length};removed=${toRemove.length}`,
+      // P0-4 地基：记「哪些用户进了/出了组」——「张三何时进的 HR 组」可从审计直接回答
+      reason: `+${toAdd
+        .map((u) => principalIdOfUser(u).slice(0, 24))
+        .join(",")} -${toRemove
+        .map((u) => principalIdOfUser(u).slice(0, 24))
+        .join(",")}`.slice(0, 200),
       request_id: reqId,
     });
   }

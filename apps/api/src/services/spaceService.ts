@@ -30,7 +30,8 @@ import {
 } from "@kb/policy";
 import { insertOutboxEvent } from "../lib/queue.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
-import { writeSecurityAudit } from "./securityAudit.js";
+import { writeSecurityAuditHard } from "./securityAudit.js";
+import { summarizeEntries } from "./aclService.js";
 
 /** 每个租户的默认空间固定用这个 ID（迁移 021 回填 + 触发器保证存在） */
 export const DEFAULT_SPACE_ID = "default";
@@ -254,7 +255,7 @@ export async function createSpace(
       [actor.tenant_id, spaceId, name, description],
     );
     const space = rows[0]!;
-    await writeSecurityAudit(pool, {
+    await writeSecurityAuditHard(pool, {
       tenant_id: actor.tenant_id,
       principal_id: actor.principal_id,
       action: "space.created",
@@ -313,7 +314,7 @@ export async function updateSpace(
       [actor.tenant_id, spaceId, name, description],
     );
     await client.query("COMMIT");
-    await writeSecurityAudit(pool, {
+    await writeSecurityAuditHard(pool, {
       tenant_id: actor.tenant_id,
       principal_id: actor.principal_id,
       action: "space.updated",
@@ -364,7 +365,7 @@ export async function deleteSpace(
       [actor.tenant_id, spaceId],
     );
     await client.query("COMMIT");
-    await writeSecurityAudit(pool, {
+    await writeSecurityAuditHard(pool, {
       tenant_id: actor.tenant_id,
       principal_id: actor.principal_id,
       action: "space.deleted",
@@ -452,14 +453,18 @@ export async function replaceSpaceAcl(
   }
   const bumped = await deps.store.bumpTenantAuthzGeneration(tenantId);
   deps.cache?.invalidateTenant(tenantId);
-  await writeSecurityAudit(deps.pool, {
+  await writeSecurityAuditHard(deps.pool, {
     tenant_id: tenantId,
     principal_id: input.actorPrincipalId,
     action: "space.acl.replaced",
     resource_type: "space",
     resource_id: spaceId,
     decision: "changed",
-    reason: `entries=${input.entries.length};docs=${affectedDocs}`,
+    // P0-4 地基：记空间规则「谁被授予/撤销」（docs=N 为受影响文档数，附在尾部）
+    reason: `${summarizeEntries(input.entries)};docs=${affectedDocs}`.slice(
+      0,
+      200,
+    ),
     request_id: input.requestId,
   });
   return {
@@ -522,14 +527,15 @@ export async function moveDocumentToSpace(
   if (from !== spaceId) {
     await deps.store.bumpTenantAuthzGeneration(tenantId);
     deps.cache?.invalidateTenant(tenantId);
-    await writeSecurityAudit(deps.pool, {
+    await writeSecurityAuditHard(deps.pool, {
       tenant_id: tenantId,
       principal_id: input.actorPrincipalId,
       action: "document.moved",
       resource_type: "document",
       resource_id: docId,
       decision: "changed",
-      reason: `to=${spaceId}`,
+      // 批次3：移动会改变继承规则，记 from→to（此前只记 to，无法回答「从哪来」）
+      reason: `from=${from}->to=${spaceId}`,
       request_id: input.requestId,
     });
   }
@@ -564,6 +570,7 @@ export async function moveDocumentsToSpace(
   }
   const client = await deps.pool.connect();
   const moved: string[] = [];
+  const movedDocs: { doc_id: string; from_space: string }[] = [];
   let unchanged = 0;
   try {
     await client.query("BEGIN");
@@ -601,6 +608,7 @@ export async function moveDocumentsToSpace(
         payload: { doc_id: doc.doc_id, reason: "document_moved" },
         priority: 2,
       });
+      movedDocs.push({ doc_id: doc.doc_id, from_space: doc.space_id });
       moved.push(doc.doc_id);
     }
     await client.query("COMMIT");
@@ -613,16 +621,17 @@ export async function moveDocumentsToSpace(
   if (moved.length > 0) {
     await deps.store.bumpTenantAuthzGeneration(tenantId);
     deps.cache?.invalidateTenant(tenantId);
-    // 逐篇留痕：审计的最小对象是一篇文档，批量操作不合并成一条
-    for (const docId of moved) {
-      await writeSecurityAudit(deps.pool, {
+    // 逐篇留痕：审计的最小对象是一篇文档，批量操作不合并成一条；
+    // from 从锁定行取（批次3：移动会改变继承规则，from→to 都要可追溯）
+    for (const doc of movedDocs) {
+      await writeSecurityAuditHard(deps.pool, {
         tenant_id: tenantId,
         principal_id: input.actorPrincipalId,
         action: "document.moved",
         resource_type: "document",
-        resource_id: docId,
+        resource_id: doc.doc_id,
         decision: "changed",
-        reason: `to=${spaceId}`,
+        reason: `from=${doc.from_space}->to=${spaceId}`,
         request_id: input.requestId,
       });
     }

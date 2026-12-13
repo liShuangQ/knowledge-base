@@ -15,7 +15,7 @@
 import type { Pool } from "pg";
 import { S3ObjectStore } from "../lib/objectStore.js";
 import { enqueueJob, insertOutboxEvent } from "../lib/queue.js";
-import { writeSecurityAudit } from "./securityAudit.js";
+import { writeSecurityAuditHard } from "./securityAudit.js";
 
 export class RecycleError extends Error {
   constructor(
@@ -312,7 +312,7 @@ export async function restoreDocument(
   } finally {
     client.release();
   }
-  await writeSecurityAudit(deps.pool, {
+  await writeSecurityAuditHard(deps.pool, {
     tenant_id: tenantId,
     principal_id: input.actor,
     action: "document.restored",

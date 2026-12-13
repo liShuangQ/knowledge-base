@@ -1,11 +1,17 @@
 /**
  * 安全审计写入（Step 8）：授权相关事件落 security_audit_log（追加-only）。
  * 与普通请求日志（pino）分离：审计表可独立导出/保留/访问受控（§12.2）。
- * 写失败只记错误日志、绝不让主流程失败（审计可用性不阻断业务/治理路径）；
- * 但治理类写入在路由层 await（成功响应 = 审计已落，测试可断言）。
+ *
+ * 两种写入模式（2026-12-13 批次3 起口径）：
+ * 1. **事务模式**（`writeSecurityAuditInTx`）：传入事务内客户端——审计与授权变更
+ *    同事务提交或回滚，写失败即**变更失败**。所有「权限变更」类调用点必须用这个：
+ *    「成功响应 = 审计已落」对失败路径也成立（此前 catch 吞错让 200 与审计缺失并存）。
+ * 2. **独立模式**（`writeSecurityAudit`）：传入池——用于低风险观测类事件
+ *    （access.denied 等），写失败只记错误日志，不阻断业务（原 Step 8 口径）。
  */
 import type { Pool } from "pg";
 import { metrics as tm } from "@kb/telemetry";
+import type { Querier } from "../lib/queue.js";
 
 export type SecurityAuditAction =
   | "access.denied"
@@ -49,18 +55,16 @@ export interface SecurityAuditEntry {
   action: SecurityAuditAction;
   resource_id?: string | null;
   decision: "deny" | "changed" | "allow";
-  /** 原因码（PDP deny reason / 简短治理说明），不得含内容原文 */
+  /** 原因码（PDP deny reason / 简短治理说明），不得含内容原文。
+   *  权限变更类动作应记「变更了谁」的摘要（如 +u:alice,-g:finance），不只是条数 */
   reason?: string | null;
   request_id?: string | null;
   /** 资源类型（缺省 document；Wiki 审核为 wiki_claim） */
   resource_type?: string;
 }
 
-export async function writeSecurityAudit(
-  pool: Pool,
-  entry: SecurityAuditEntry,
-): Promise<void> {
-  // Step 12：审计事件计数（action 仅枚举值，无内容）
+/** 指标计数（两种模式共用；action 仅枚举值，无内容） */
+function countMetrics(entry: SecurityAuditEntry): void {
   tm.securityAudit.inc({ action: entry.action, decision: entry.decision });
   // 撤权/删除/撤版三类传播单独计量（§14.2 撤权传播）
   if (
@@ -70,26 +74,62 @@ export async function writeSecurityAudit(
   ) {
     tm.revocations.inc({ kind: entry.action });
   }
+}
+
+const INSERT_SQL = `INSERT INTO security_audit_log
+   (tenant_id, principal_id, action, resource_type, resource_id, decision, reason, request_id)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`;
+
+function paramsOf(entry: SecurityAuditEntry): unknown[] {
+  return [
+    entry.tenant_id,
+    entry.principal_id,
+    entry.action,
+    entry.resource_type ?? "document",
+    entry.resource_id ?? null,
+    entry.decision,
+    (entry.reason ?? "").slice(0, 200) || null,
+    entry.request_id ?? null,
+  ];
+}
+
+/**
+ * 事务模式（权限变更类专用）：审计与主变更同事务——写失败抛错，
+ * 主变更随事务回滚。**不再吞错**：规则生效而审计缺失的状态从此不可能。
+ */
+export async function writeSecurityAuditInTx(
+  client: Querier,
+  entry: SecurityAuditEntry,
+): Promise<void> {
+  countMetrics(entry);
+  await client.query(INSERT_SQL, paramsOf(entry));
+}
+
+/** 独立模式（观测类事件）：写失败只记错误日志，不阻断业务 */
+export async function writeSecurityAudit(
+  pool: Pool,
+  entry: SecurityAuditEntry,
+): Promise<void> {
+  countMetrics(entry);
   try {
-    await pool.query(
-      `INSERT INTO security_audit_log
-         (tenant_id, principal_id, action, resource_type, resource_id, decision, reason, request_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [
-        entry.tenant_id,
-        entry.principal_id,
-        entry.action,
-        entry.resource_type ?? "document",
-        entry.resource_id ?? null,
-        entry.decision,
-        (entry.reason ?? "").slice(0, 200) || null,
-        entry.request_id ?? null,
-      ],
-    );
+    await pool.query(INSERT_SQL, paramsOf(entry));
   } catch (err) {
-    // 审计写入失败不得阻断主流程；错误进普通日志（只有错误消息，无内容）
     console.error(
       `[security-audit] 写入失败 action=${entry.action} tenant=${entry.tenant_id}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+}
+
+/**
+ * 硬模式（权限变更类，规则在独立事务已提交后调用）：写审计失败**抛错**，
+ * 调用方返回 5xx 而不是 200——「成功响应 = 审计已落」对失败路径成立。
+ * 与事务模式的差别：主变更不会回滚（已提交），但客户端收到错误可重试
+ * （各变更操作幂等），不会出现「规则生效而审计缺失且无人知晓」。
+ */
+export async function writeSecurityAuditHard(
+  pool: Pool,
+  entry: SecurityAuditEntry,
+): Promise<void> {
+  countMetrics(entry);
+  await pool.query(INSERT_SQL, paramsOf(entry));
 }

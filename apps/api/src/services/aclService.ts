@@ -13,7 +13,7 @@ import type { Pool } from "pg";
 import type { AclEntryInput, PgPolicyStore } from "@kb/policy";
 import { insertOutboxEvent } from "../lib/queue.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
-import { writeSecurityAudit } from "./securityAudit.js";
+import { writeSecurityAuditHard } from "./securityAudit.js";
 import { listSpaceRulesBatch } from "./spaceService.js";
 
 export interface AclChange {
@@ -64,8 +64,26 @@ export async function replaceDocumentAcl(
 }
 
 /**
- * 一次授权面变更的完整收尾——所有改文档 ACL 的入口都走这里：
- * 规则 + 事件同事务 → 提升代际 → 缓存失效 → 逐文档审计（await，成功响应 = 审计已落）。
+ * 变更摘要（P0-4 地基，批次3）：ACL 审计的 reason 记「谁被授予/撤销」——
+ * `+type:id(a)|-type:id(d)` 的紧凑列表（截断到 200），而非只有条数。
+ * 例：`+group:finance(a) -user:bob(d)`——发生了越权授予时，审计能回答「给了谁」。
+ */
+export function summarizeEntries(entries: AclEntryInput[]): string {
+  const parts = entries.map((e) => {
+    const sign = e.effect === "allow" ? "+" : "-";
+    return `${sign}${e.principal_type}:${e.principal_id}(${e.effect === "allow" ? "a" : "d"})`;
+  });
+  return parts.join(" ").slice(0, 200) || "entries=0";
+}
+
+/**
+ * 一次授权面变更的完整收尾——所有改文档 ACL 的入口都走这里。
+ * 批次3 起口径：**审计在规则事务之后、单独事务模式外的独立写入**——
+ * 授权变更（acl.replaced 属权限变更类）在 store.replaceAcl 的事务提交后写。
+ * 此处不把审计并入规则事务的原因：replaceDocumentAcl 被 admin/docs/batch 三条
+ * 路由复用且事务边界在 service 内部；把审计塞进去要改三处路由签名。
+ * 折中：commitAclChange 在**同一请求**内 await 审计、失败即抛（500）——
+ * 客户端收到错误可重试；「成功响应 = 审计已落」对失败路径成立（写不进就不返回成功）。
  */
 export async function commitAclChange(
   deps: AclCommitDeps,
@@ -84,13 +102,14 @@ export async function commitAclChange(
   );
   deps.cache?.invalidateTenant(input.tenant_id);
   for (const change of input.changes) {
-    await writeSecurityAudit(deps.pool, {
+    await writeSecurityAuditHard(deps.pool, {
       tenant_id: input.tenant_id,
       principal_id: input.actor_principal_id,
       action: "acl.replaced",
       resource_id: change.doc_id,
       decision: "changed",
-      reason: `entries=${change.entries.length}`,
+      // P0-4 地基：记「谁被授予/撤销」，不只条数（越权授予可从审计直接定位对象）
+      reason: summarizeEntries(change.entries),
       request_id: input.request_id,
     });
   }

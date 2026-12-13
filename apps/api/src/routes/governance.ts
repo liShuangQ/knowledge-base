@@ -47,7 +47,10 @@ import {
 } from "../services/indexService.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
 import { commitAclChange, lookupDocumentAcl } from "../services/aclService.js";
-import { writeSecurityAudit } from "../services/securityAudit.js";
+import {
+  writeSecurityAudit,
+  writeSecurityAuditHard,
+} from "../services/securityAudit.js";
 
 export interface GovernanceRoutesOptions {
   store: PgPolicyStore;
@@ -77,16 +80,19 @@ export const governanceRoutes: FastifyPluginAsync<
 > = async (app, opts) => {
   const { store, pool } = opts;
   const guard = { preHandler: [app.authenticate, app.requireAdmin] };
-  /** 授权面变更后的统一收尾：审计落库 + 租户级缓存失效（Step 8） */
+  /** 授权面变更后的统一收尾：审计落库 + 租户级缓存失效。
+   *  批次3 起用硬模式：权限变更（删除/撤版/ACL/治理字段）的审计写失败即抛错
+   *  （调用方 5xx）——「成功响应 = 审计已落」对失败路径成立，规则生效而审计
+   *  缺失且无人知晓的状态不再可能。观测类事件（access.denied）仍用软模式。 */
   const afterAuthzChange = async (
     principal: { tenant_id: string; principal_id: string },
     entry: Omit<
-      Parameters<typeof writeSecurityAudit>[1],
+      Parameters<typeof writeSecurityAuditHard>[1],
       "tenant_id" | "principal_id" | "request_id"
     >,
     reqId: string,
   ): Promise<void> => {
-    await writeSecurityAudit(pool, {
+    await writeSecurityAuditHard(pool, {
       ...entry,
       tenant_id: principal.tenant_id,
       principal_id: principal.principal_id,
@@ -961,14 +967,24 @@ export const governanceRoutes: FastifyPluginAsync<
   // ---- Step 8：安全审计查询（kb-admin；只读、租户作用域、无内容字段） ----
 
   app.get<{
-    Querystring: { action?: string; limit?: number };
+    Querystring: {
+      action?: string;
+      limit?: number;
+      principal_id?: string;
+      resource_id?: string;
+      from?: string;
+      to?: string;
+      cursor?: number;
+    };
   }>(
     "/admin/security-audit",
     {
       ...guard,
       schema: {
         description:
-          "安全审计日志（追加-only）：授权拒绝与授权变更事件；只含 id/动作/原因码，不含内容",
+          "安全审计日志（追加-only）：授权拒绝与授权变更事件；只含 id/动作/原因码，不含内容。" +
+          "筛选：action / principal_id / resource_id / from..to（ISO 时间，含端点）；" +
+          "cursor=上一页末条 id（id 降序翻页，可翻到更早的历史，不再只能看最近 200 条）",
         querystring: {
           type: "object",
           properties: {
@@ -996,13 +1012,25 @@ export const governanceRoutes: FastifyPluginAsync<
                 "space.deleted",
                 "space.acl.replaced",
                 "document.moved",
-                // 产品化 P0-3：标签与元数据、批量操作（批量沿用 document.moved / document.deleted）
+                // P0-3：标签与元数据、批量操作（批量沿用 document.moved / document.deleted）
                 "document.metadata.updated",
-                // 产品化 P0-3 / ADR-0008：回收站恢复
+                // P0-3 / ADR-0008：回收站恢复
                 "document.restored",
+                // 批次3 勘误：此前漏列的已写入动作——Agent 工具授权与 Wiki 审核决策
+                // 是安全事件，漏列导致 API 无法按 action 检索（能写入却筛不出来）
+                "wiki.review.decided",
+                "agent.tool.executed",
+                "agent.tool.denied",
+                // ADR-0009：平台级操作（索引重建入队）
+                "platform.rebuild",
               ],
             },
             limit: { type: "integer", minimum: 1, maximum: 200 },
+            principal_id: { type: "string", minLength: 1, maxLength: 255 },
+            resource_id: { type: "string", minLength: 1, maxLength: 255 },
+            from: { type: "string", format: "date-time" },
+            to: { type: "string", format: "date-time" },
+            cursor: { type: "integer", minimum: 1 },
           },
           additionalProperties: false,
         },
@@ -1012,11 +1040,32 @@ export const governanceRoutes: FastifyPluginAsync<
       const principal = req.principal!;
       const limit = req.query.limit ?? 50;
       const params: unknown[] = [principal.tenant_id, limit];
-      let where = `WHERE tenant_id = $1`;
+      const conds: string[] = [`tenant_id = $1`];
       if (req.query.action) {
         params.push(req.query.action);
-        where += ` AND action = $${params.length}`;
+        conds.push(`action = $${params.length}`);
       }
+      if (req.query.principal_id) {
+        params.push(req.query.principal_id);
+        conds.push(`principal_id = $${params.length}`);
+      }
+      if (req.query.resource_id) {
+        params.push(req.query.resource_id);
+        conds.push(`resource_id = $${params.length}`);
+      }
+      if (req.query.from) {
+        params.push(new Date(req.query.from));
+        conds.push(`created_at >= $${params.length}`);
+      }
+      if (req.query.to) {
+        params.push(new Date(req.query.to));
+        conds.push(`created_at <= $${params.length}`);
+      }
+      if (req.query.cursor) {
+        params.push(req.query.cursor);
+        conds.push(`id < $${params.length}`);
+      }
+      const where = `WHERE ${conds.join(" AND ")}`;
       const { rows } = await pool.query<{
         id: string;
         action: string;
@@ -1032,12 +1081,18 @@ export const governanceRoutes: FastifyPluginAsync<
           ORDER BY id DESC LIMIT $2`,
         params,
       );
+      const items = rows.map((r) => ({
+        ...r,
+        id: Number(r.id),
+        created_at: r.created_at.toISOString(),
+      }));
       return {
-        items: rows.map((r) => ({
-          ...r,
-          id: Number(r.id),
-          created_at: r.created_at.toISOString(),
-        })),
+        items,
+        // 满页时给下一页游标（末条 id）；不足 limit 说明已翻到底
+        next_cursor:
+          items.length === limit && items.length > 0
+            ? items[items.length - 1]!.id
+            : null,
         request_id: req.id,
       };
     },
