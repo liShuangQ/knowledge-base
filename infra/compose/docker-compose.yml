@@ -227,6 +227,9 @@ services:
       CLAMAV_HOST: clamav
       CLAMAV_PORT: "3310"
       JOB_RUNNER_ENABLED: "true"
+      # 批次4（ADR-0008 §4）：到期清除时钟投递——每小时窗口投递 purge_due job。
+      # 缺省 fail closed（测试直调 runJobBatch 不误投递）；生产部署显式开启
+      PURGE_SCHEDULER_ENABLED: "true"
       # 签发者按固定 hostname 校验（与测试取 token 的地址一致）；JWKS/发现端点走容器网内地址
       KEYCLOAK_REALM: kb-local
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8081}/realms/kb-local

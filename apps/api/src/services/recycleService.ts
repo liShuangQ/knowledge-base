@@ -10,7 +10,8 @@
  *
  * 安全要点：只有 kb-admin 能看、能恢复（路由层 requireAdmin）；恢复事务里解除删除时竖起的
  * 阻断栅栏（blocked=false + 栅栏令牌 +1，迟到的旧任务仍然失效）；旧版本保持 tombstoned。
- * 到期清除（硬删除）第一版不实现：原文件一直保留，行为与引入本服务之前一致。
+ * 恢复占用配额（与上传同一口径：恢复 = 一次新上传；批次4 补上此前绕过配额检查的缺口）。
+ * 到期/手动清除见 purgeService（批次4，ADR-0008 §4）。
  */
 import type { Pool } from "pg";
 import { S3ObjectStore } from "../lib/objectStore.js";
@@ -35,11 +36,14 @@ export interface RecycleItem {
   reason: string | null;
   deleted_at: string;
   due_at: string;
-  /** 到期清除第一版未实现；到期之后仍可恢复，界面据此提示 */
+  /** 到期清除已实现（批次4）：过期条目由调度器清除，界面据此提示 */
   overdue: boolean;
-  status: "deleted" | "restored";
+  status: "deleted" | "restored" | "purged";
   restored_at: string | null;
   restored_by: string | null;
+  /** purged 态：何时彻底删除的（原文件与账本行已物理清除，不可恢复） */
+  purged_at: string | null;
+  purged_by: string | null;
 }
 
 interface RegistryRow {
@@ -53,9 +57,11 @@ interface RegistryRow {
   reason: string | null;
   deleted_at: Date;
   due_at: Date;
-  status: "deleted" | "restored";
+  status: "deleted" | "restored" | "purged";
   restored_at: Date | null;
   restored_by: string | null;
+  purged_at: Date | null;
+  purged_by: string | null;
   latest_filename: string | null;
   space_name: string | null;
   blocked: boolean;
@@ -82,6 +88,7 @@ export async function listRecycleBin(
     `SELECT r.doc_id, r.version_id, r.storage_key, r.content_hash,
             r.original_filename, r.size_bytes, r.deleted_by, r.reason,
             r.deleted_at, r.due_at, r.status, r.restored_at, r.restored_by,
+            r.purged_at, r.purged_by,
             latest.original_filename AS latest_filename, sp.name AS space_name,
             COALESCE(m.blocked, false) AS blocked
        FROM document_deletion r
@@ -124,6 +131,8 @@ export async function listRecycleBin(
       status: r.status,
       restored_at: r.restored_at ? r.restored_at.toISOString() : null,
       restored_by: r.restored_by,
+      purged_at: r.purged_at ? r.purged_at.toISOString() : null,
+      purged_by: r.purged_by,
     })),
     Number(total.rows[0]?.n ?? 0),
   ];
@@ -139,6 +148,8 @@ export interface RestoreResult {
 /**
  * 恢复一篇文档：取回删除时登记的原文件，落一个新版本并入队扫描——之后与普通上传一样
  * 经扫描、解析、质检、索引发布。恢复事务里解除删除时的阻断栅栏（blocked=false + 令牌 +1）。
+ * 恢复占用配额（批次4 补齐缺口：恢复 = 一次新上传，同一口径锁租户行检查 bytes/files；
+ * 删除不释放配额是既有口径——恢复时重新计入，两侧对称）。
  */
 export async function restoreDocument(
   deps: { pool: Pool; objectStore: S3ObjectStore },
@@ -170,6 +181,12 @@ export async function restoreDocument(
     if (!entry) {
       throw new RecycleError(404, "回收站里没有这篇文档");
     }
+    if (entry.status === "purged") {
+      throw new RecycleError(
+        409,
+        "文档已被彻底清除（purged），原文件与账本行已物理删除，不可恢复",
+      );
+    }
     if (entry.status !== "deleted") {
       throw new RecycleError(409, "这篇文档已经恢复过，无需再次恢复");
     }
@@ -180,6 +197,48 @@ export async function restoreDocument(
     );
     if (doc.rowCount === 0) {
       throw new RecycleError(404, "文档不存在");
+    }
+
+    // 配额检查（批次4 补齐）：与上传同口径——锁租户行，bytes/files 双检查。
+    // 恢复 = 一次新上传（新版本、新对象），不因「以前占用过」豁免
+    const tenantRes = await client.query<{
+      status: string;
+      quota_total_bytes: string;
+      quota_max_files: number;
+    }>(
+      `SELECT status, quota_total_bytes, quota_max_files FROM tenant
+        WHERE tenant_id = $1 FOR UPDATE`,
+      [tenantId],
+    );
+    const tenantRow = tenantRes.rows[0];
+    if (!tenantRow || tenantRow.status !== "active") {
+      throw new RecycleError(409, "租户不可用，无法恢复");
+    }
+    const sizeBytes = Number(entry.size_bytes) || 0;
+    if (sizeBytes > Number(tenantRow.quota_total_bytes)) {
+      throw new RecycleError(409, "恢复将超出租户字节配额（文档比配额大）");
+    }
+    const usage = await client.query<{
+      used_bytes: string;
+      used_files: string;
+    }>(
+      `SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes, COUNT(*) AS used_files
+         FROM source_version WHERE tenant_id = $1`,
+      [tenantId],
+    );
+    const usedBytes = Number(usage.rows[0]!.used_bytes);
+    const usedFiles = Number(usage.rows[0]!.used_files);
+    if (usedBytes + sizeBytes > Number(tenantRow.quota_total_bytes)) {
+      throw new RecycleError(
+        409,
+        `恢复将超出租户存储配额（已用 ${usedBytes}/${tenantRow.quota_total_bytes} 字节）`,
+      );
+    }
+    if (usedFiles + 1 > Number(tenantRow.quota_max_files)) {
+      throw new RecycleError(
+        409,
+        `恢复将超出租户文件数配额（已用 ${usedFiles}/${tenantRow.quota_max_files}）`,
+      );
     }
 
     // 原文先取回（不可变写入，删除不会动它）；取不到就是数据不一致，fail closed

@@ -21,6 +21,7 @@ import {
   metrics as tm,
 } from "./lib/telemetry.js";
 import { runScanJob, recordScanUnavailable } from "./services/scanService.js";
+import { findDuePurges, purgeDocument } from "./services/purgeService.js";
 import {
   buildIndexServiceDeps,
   handleAclReplaced,
@@ -238,6 +239,35 @@ export async function buildApp(
       apply_tombstone: (job) => runApplyTombstoneJob(indexDeps, job),
       reindex_doc_acl: (job) => runReindexDocAclJob(indexDeps, job),
       rebuild_index: (job) => runRebuildIndexJob(indexDeps, job),
+      // 批次4（ADR-0008 §4）：到期清除——时钟投递的 job 扫当期到期登记逐篇物理清除。
+      // 单轮上限 50 篇（防过载）；单篇失败不终止整轮（登记仍 deleted，下轮重扫）
+      purge_due: async () => {
+        const due = await findDuePurges(pool, 50);
+        let purged = 0;
+        for (const d of due) {
+          try {
+            const r = await purgeDocument(
+              { pool, objectStore },
+              {
+                tenantId: d.tenant_id,
+                docId: d.doc_id,
+                actor: "system:purge-scheduler",
+                requestId: `purge-due-${Date.now()}`,
+                requireRetentionElapsed: true,
+              },
+            );
+            if (r.objects_deleted + r.ledger_rows_cleared > 0) purged++;
+          } catch (err) {
+            app.log.warn(
+              { err, tenant: d.tenant_id, doc: d.doc_id },
+              "到期清除单篇失败（下轮重试）",
+            );
+          }
+        }
+        if (purged > 0) {
+          app.log.info(`到期清除完成：${purged} 篇`);
+        }
+      },
       wiki_compile_doc: async (job) => {
         if (!wikiEnabled) return; // WIKI_COMPILER_MODE=off：显式关闭，不编译
         const p = (job.payload ?? {}) as Record<string, string | undefined>;

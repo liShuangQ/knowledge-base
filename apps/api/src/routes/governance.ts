@@ -1016,6 +1016,8 @@ export const governanceRoutes: FastifyPluginAsync<
                 "document.metadata.updated",
                 // P0-3 / ADR-0008：回收站恢复
                 "document.restored",
+                // 批次4 / ADR-0008 §4：到期/手动清除（物理删除原文件与账本行）
+                "document.purged",
                 // 批次3 勘误：此前漏列的已写入动作——Agent 工具授权与 Wiki 审核决策
                 // 是安全事件，漏列导致 API 无法按 action 检索（能写入却筛不出来）
                 "wiki.review.decided",

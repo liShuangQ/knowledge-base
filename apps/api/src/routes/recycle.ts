@@ -1,11 +1,13 @@
 /**
  * 回收站 API（产品化 P0-3 / ADR-0008）。
  *
- * - GET /admin/recycle：删除登记列表（含已恢复的历史，状态徽标区分）
+ * - GET /admin/recycle：删除登记列表（含已恢复/已清除的历史，状态徽标区分）
  * - POST /admin/recycle/:docId/restore：恢复 = 取回原文件落一个新版本，重新走发布管线；
  *   旧引用与已失效反馈不复活
+ * - POST /admin/recycle/:docId/purge：手动立即清除（批次4 / ADR-0008 §4）——
+ *   物理删除原文件与账本行，不可恢复；kb-admin 显式处置，豁免保留期
  *
- * 全部 kb-admin；到期清除（硬删除）第一版未实现，原文件照旧保留。
+ * 全部 kb-admin；到期自动清除由 runner 时钟投递（app.ts purge_due job）。
  */
 import type { FastifyPluginAsync } from "fastify";
 import type { Pool } from "pg";
@@ -16,6 +18,7 @@ import {
   listRecycleBin,
   restoreDocument,
 } from "../services/recycleService.js";
+import { PurgeError, purgeDocument } from "../services/purgeService.js";
 
 export interface RecycleRoutesOptions {
   pool: Pool;
@@ -47,7 +50,7 @@ export const recycleRoutes: FastifyPluginAsync<RecycleRoutesOptions> = async (
       ...guard,
       schema: {
         description:
-          "回收站列表：被删除（软删除）与已恢复的文档登记。到期清除第一版未实现，到期只作提示",
+          "回收站列表：被删除（软删除）与已恢复/已清除的历史登记。到期条目由调度器自动清除（每小时）",
         querystring: {
           type: "object",
           properties: {
@@ -76,9 +79,14 @@ export const recycleRoutes: FastifyPluginAsync<RecycleRoutesOptions> = async (
                     deleted_at: dateField,
                     due_at: dateField,
                     overdue: { type: "boolean" },
-                    status: { type: "string", enum: ["deleted", "restored"] },
+                    status: {
+                      type: "string",
+                      enum: ["deleted", "restored", "purged"],
+                    },
                     restored_at: nullableString,
                     restored_by: nullableString,
+                    purged_at: nullableString,
+                    purged_by: nullableString,
                   },
                 },
               },
@@ -130,6 +138,59 @@ export const recycleRoutes: FastifyPluginAsync<RecycleRoutesOptions> = async (
         };
       } catch (err) {
         if (err instanceof RecycleError) {
+          const code =
+            err.statusCode === 404
+              ? "not_found"
+              : err.statusCode === 409
+                ? "conflict"
+                : "invalid_request";
+          throw new AuthError(err.statusCode, code, err.message);
+        }
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { docId: string } }>(
+    "/admin/recycle/:docId/purge",
+    {
+      ...guard,
+      schema: {
+        description:
+          "手动立即清除（ADR-0008 §4）：物理删除原文件与账本行，不可恢复。" +
+          "管理员显式处置敏感文档用，豁免保留期；要求文档处于删除状态。" +
+          "审计与撤销台账（防备份恢复复活）留痕",
+        params: docIdParam,
+        response: {
+          200: {
+            type: "object",
+            required: ["doc_id", "objects_deleted", "ledger_rows_cleared"],
+            properties: {
+              doc_id: { type: "string" },
+              objects_deleted: { type: "integer" },
+              ledger_rows_cleared: { type: "integer" },
+              request_id: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      assertOwnTenant(req, req.principal!.tenant_id);
+      const principal = req.principal!;
+      try {
+        return {
+          ...(await purgeDocument(opts, {
+            tenantId: principal.tenant_id,
+            docId: req.params.docId,
+            actor: principal.principal_id,
+            requestId: req.id,
+            requireRetentionElapsed: false,
+          })),
+          request_id: req.id,
+        };
+      } catch (err) {
+        if (err instanceof PurgeError) {
           const code =
             err.statusCode === 404
               ? "not_found"
