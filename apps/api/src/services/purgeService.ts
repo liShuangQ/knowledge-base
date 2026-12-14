@@ -114,9 +114,23 @@ export async function purgeDocument(
     if (input.requireRetentionElapsed && entry.due_at.getTime() > Date.now()) {
       throw new PurgeError(409, "保留期未满，不能清除（到期自动清除未到时间）");
     }
+    // 与 restoreDocument 同模式：锁 source_document 行，与删除接口（幂等重删）/
+    // 治理视图的 manifest 更新交叉时避免双方各持一半锁的死锁窗口
+    const docRow = await client.query(
+      `SELECT 1 FROM source_document
+        WHERE tenant_id = $1 AND doc_id = $2 FOR UPDATE`,
+      [tenantId, docId],
+    );
+    if (docRow.rowCount === 0) {
+      // 登记在但骨架不在：数据不一致，fail closed（不允许清一个不存在的文档行）
+      throw new PurgeError(409, "文档骨架不存在（数据不一致，请联系运维核查）");
+    }
 
     // 1) 对象存储删原文件（失败不阻断账本清理：对象可能已被运维手工处理；
-    //    残留对象成为孤儿不构成泄露——账本行已删，无人能再定位取它）
+    //    残留对象成为孤儿不构成泄露——账本行已删，无人能再定位取它）。
+    //    计数语义是「发起了删除」而非「对象确实存在过」——S3 DELETE 幂等，
+    //    对象已不在也返回成功（前轮对象删除成功但事务回滚后重试的场景会虚高 1，
+    //    对审计口径足够：记录的是处置动作）
     try {
       await deps.objectStore.delete(entry.storage_key);
       objectsDeleted = 1;

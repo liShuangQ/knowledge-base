@@ -138,6 +138,9 @@
     已 restored 409。
 - **replay 物理清除重放**（ADR-0010 协同）：备份恢复的回放遇到 `document.purged` 事件时把快照回灌的
   账本行同样清掉、登记统一置 purged（快照里可能还是 deleted 态）——内容已物理删除，不得随快照复活。
+- **Wiki 口径**：清除时 `wiki_claim_source_ref` 的引用行删除（claim 本体保留——与「证据账本保留」同口径）。
+  claim 对被清除文档的引用关系从血缘视图消失属预期（引用的源已不存在）；claim 的可见性仍由
+  PDP/manifest 拦截（purged 后 manifest 保持 blocked）——不新增失效事件（删除时已失效过一轮）。
 - **恢复配额**（批次3 审查发现的缺口补齐）：`restoreDocument` 事务内锁租户行、bytes/files 双检查
   （与上传同口径；恢复 = 一次新上传，新版本新对象）。删除不释放配额是既有口径——恢复时重新计入，
   两侧对称。

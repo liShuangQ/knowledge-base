@@ -50,6 +50,7 @@ d("回收站清除（集成，ADR-0008 §4 批次4）", () => {
   let db: Client;
   let alice = "";
   let admin = "";
+  let adminB = "";
   let objectStore: S3ObjectStore;
 
   async function api(
@@ -124,9 +125,10 @@ d("回收站清除（集成，ADR-0008 §4 批次4）", () => {
     pool = new Pool({ connectionString: dsn });
     db = new Client({ connectionString: dsn });
     await db.connect();
-    [alice, admin] = await Promise.all([
+    [alice, admin, adminB] = await Promise.all([
       fetchToken("alice"),
       fetchToken("admin"),
+      fetchToken("admin-b"),
     ]);
     objectStore = new S3ObjectStore({
       ...objectStoreConfigFromEnv(),
@@ -369,57 +371,96 @@ d("回收站清除（集成，ADR-0008 §4 批次4）", () => {
     expect([404, 409]).toContain(restore.status);
   });
 
-  it("调度器路径：findDuePurges 找到到期登记；时钟投递缺省关闭不误触发", async () => {
-    // DOC 已清（purged）；DOC_QUOTA 仍 deleted 未到期——不应出现
+  it("调度端到端：投递 purge_due → runJobBatch 认领执行 → 到期登记被物理清除", async () => {
+    // DOC 已清（purged）；DOC_QUOTA 仍 deleted 未到期——findDuePurges 不应找到
     const due = await findDuePurges(pool, 50);
     expect(due.some((e) => e.doc_id === DOC)).toBe(false);
     expect(due.some((e) => e.doc_id === DOC_QUOTA)).toBe(false);
-    // 把 DOC_QUOTA 置到期 → findDuePurges 应找到
-    await setDueAt(DOC_QUOTA, -1);
-    const due2 = await findDuePurges(pool, 50);
-    expect(due2.some((e) => e.doc_id === DOC_QUOTA)).toBe(true);
     // 时钟投递缺省关（PURGE_SCHEDULER_ENABLED 未设）：runJobBatch 不投递 purge_due
     const prev = process.env["PURGE_SCHEDULER_ENABLED"];
     delete process.env["PURGE_SCHEDULER_ENABLED"];
     await runJobBatch(app.jobDeps, `purge-test-${tag}`);
-    const delivered = await db.query(
-      `SELECT 1 FROM job WHERE job_type = 'purge_due' AND status = 'pending'
-         AND tenant_id = 'system'`,
+    let delivered = await db.query(
+      `SELECT 1 FROM job WHERE job_type = 'purge_due' AND tenant_id = 'system'`,
     );
     expect(delivered.rowCount).toBe(0);
     if (prev !== undefined) process.env["PURGE_SCHEDULER_ENABLED"] = prev;
+
+    // 把 DOC_QUOTA 置到期 → 开启投递 → runJobBatch 应投递并执行清除
+    await setDueAt(DOC_QUOTA, -1);
+    const due2 = await findDuePurges(pool, 50);
+    expect(due2.some((e) => e.doc_id === DOC_QUOTA)).toBe(true);
+    process.env["PURGE_SCHEDULER_ENABLED"] = "true";
+    try {
+      // 第一轮：投递 + 认领执行（同一 tick 里投递在认领前，本轮就能跑）
+      await runJobBatch(app.jobDeps, `purge-test-${tag}`);
+      const jobRow = await db.query<{ status: string }>(
+        `SELECT status FROM job WHERE job_type = 'purge_due' AND tenant_id = 'system'
+           ORDER BY id DESC LIMIT 1`,
+      );
+      expect(jobRow.rows[0]!.status).toBe("succeeded");
+      // 登记 purged、账本行清、审计 manual=false（purge_due handler 是调度器路径）
+      const reg = await db.query<{ status: string; purged_by: string }>(
+        `SELECT status, purged_by FROM document_deletion
+          WHERE tenant_id = $1 AND doc_id = $2 ORDER BY id DESC LIMIT 1`,
+        [TENANT, DOC_QUOTA],
+      );
+      expect(reg.rows[0]).toMatchObject({
+        status: "purged",
+        purged_by: "system:purge-scheduler",
+      });
+      const version = await db.query(
+        `SELECT 1 FROM source_version WHERE tenant_id = $1 AND doc_id = $2`,
+        [TENANT, DOC_QUOTA],
+      );
+      expect(version.rowCount).toBe(0);
+      const audit = await db.query<{ reason: string }>(
+        `SELECT reason FROM security_audit_log
+          WHERE tenant_id = $1 AND action = 'document.purged' AND resource_id = $2
+          ORDER BY id DESC LIMIT 1`,
+        [TENANT, DOC_QUOTA],
+      );
+      expect(audit.rows[0]!.reason).toBe("objects=1;manual=false");
+      // 同小时窗口重复 tick：幂等键已存在，不新增 job
+      await runJobBatch(app.jobDeps, `purge-test-${tag}`);
+      delivered = await db.query(
+        `SELECT count(*) AS n FROM job
+           WHERE job_type = 'purge_due' AND tenant_id = 'system'`,
+      );
+      expect(Number(delivered.rows[0]!.n)).toBe(1);
+    } finally {
+      if (prev !== undefined) {
+        process.env["PURGE_SCHEDULER_ENABLED"] = prev;
+      } else {
+        delete process.env["PURGE_SCHEDULER_ENABLED"];
+      }
+    }
   });
 
-  it("到期自动清除（服务层 requireRetentionElapsed=true）：DOC_QUOTA 物理清除", async () => {
-    const r = await purgeDocument(
-      { pool, objectStore },
-      {
-        tenantId: TENANT,
-        docId: DOC_QUOTA,
-        actor: "system:purge-scheduler",
-        requestId: "test-scheduler",
-        requireRetentionElapsed: true,
-      },
+  it("跨租户负例：tenant:b 管理员清/恢复 tenant:a 的登记 404（不泄露存在性）", async () => {
+    // admin-b 是 tenant:b 的 kb-admin；DOC（tenant:a）对它必须不可达。
+    // 服务层按 (tenant_id, doc_id) 定位——tenant:b 里查不到 → 404，
+    // 语义与 restore 一致：不泄露别租户登记是否存在（404 是存在性隐藏，非放行）
+    const res = await api(
+      "POST",
+      `/admin/recycle/${encodeURIComponent(DOC)}/purge`,
+      adminB,
     );
-    expect(r.doc_id).toBe(DOC_QUOTA);
-    expect(r.objects_deleted).toBe(1);
-    const reg = await db.query<{ status: string; purged_by: string }>(
-      `SELECT status, purged_by FROM document_deletion
+    expect(res.status).toBe(404);
+    // 同理 restore（防通过 purge/restore 探测别租户登记）
+    const restoreRes = await api(
+      "POST",
+      `/admin/recycle/${encodeURIComponent(DOC)}/restore`,
+      adminB,
+    );
+    expect(restoreRes.status).toBe(404);
+    // tenant:a 的登记未被动过（admin-b 的尝试无副作用）
+    const reg = await db.query<{ status: string }>(
+      `SELECT status FROM document_deletion
         WHERE tenant_id = $1 AND doc_id = $2 ORDER BY id DESC LIMIT 1`,
-      [TENANT, DOC_QUOTA],
+      [TENANT, DOC],
     );
-    expect(reg.rows[0]).toMatchObject({
-      status: "purged",
-      purged_by: "system:purge-scheduler",
-    });
-    // 审计 reason：manual=false（调度器路径）
-    const audit = await db.query<{ reason: string }>(
-      `SELECT reason FROM security_audit_log
-        WHERE tenant_id = $1 AND action = 'document.purged' AND resource_id = $2
-        ORDER BY id DESC LIMIT 1`,
-      [TENANT, DOC_QUOTA],
-    );
-    expect(audit.rows[0]!.reason).toBe("objects=1;manual=false");
+    expect(reg.rows[0]!.status).toBe("purged");
   });
 
   it("恢复配额检查：租户配额低于文档大小时恢复 409（配额不再被绕过）", async () => {
