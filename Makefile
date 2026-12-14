@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list test-documents-search test-recycle
+.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list test-documents-search test-recycle test-purge
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -254,6 +254,13 @@ test-recycle: ## 产品化 P0-3 / ADR-0008：回收站（删除登记 / 恢复�
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run reindex:mock || true; \
 	pnpm --filter @kb/api run test:recycle; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-purge: ## 批次4 / ADR-0008 §4：回收站清除（到期自动 / 手动 / 幂等 / 配额 / journal 回放；真实 PG/OS/RustFS；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run test:purge; rc=$$?; \
 	pnpm --filter @kb/api run reindex:env || true; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
