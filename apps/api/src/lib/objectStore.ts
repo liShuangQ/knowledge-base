@@ -5,6 +5,7 @@
  */
 import {
   CreateBucketCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
@@ -118,6 +119,24 @@ export class S3ObjectStore {
       chunks.push(Buffer.from(chunk));
     }
     return Buffer.concat(chunks);
+  }
+
+  /**
+   * 物理删除对象（回收站清除专用）。幂等语义：对象不存在视为成功——
+   * 清除对「孤儿对象」容错（内容寻址键不可变，删除后键不会被复用）。
+   * 注意：这是全库唯一一处对象删除代码（ADR-0008 §4 清除闭环）；
+   * 普通删除（软删除）不动对象，原文件保留满保留期。
+   */
+  async delete(key: string): Promise<void> {
+    await this.client
+      .send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }))
+      .catch((err: unknown) => {
+        const name = (err as { name?: string }).name ?? "";
+        // S3 DELETE 本身幂等（不存在也 204）；NotFound/NoSuchKey 兜底兼容部分实现
+        if (name !== "NotFound" && name !== "NoSuchKey") {
+          throw err;
+        }
+      });
   }
 }
 

@@ -6,6 +6,9 @@
  * token 重新有效。journal 让恢复流程能重放这些撤销（幂等：栅栏取 max、
  * 阻断/栅栏标记重复执行无害），维持「删除即最终」的安全口径。
  *
+ * document.purged（批次4 / ADR-0008 §4）：清除事件的回放是物理清理——
+ * 原文件与账本行在清除事务里已删，快照回灌的行同样要清掉。
+ *
  * 只记 id、时间戳、内容哈希与栅栏值——不含原文（与安全审计同边界）。
  */
 import type { Pool } from "pg";
@@ -51,13 +54,20 @@ export async function appendRevocation(
 export interface ReplayResult {
   replayed_events: number;
   replayed_until: string | null;
+  /** document.purged 事件篇数（批次4：物理清除重放） */
+  purged_replayed: number;
 }
 
 /**
  * 撤销回放（恢复流程调用）：重放「备份时刻之后」的全部撤销事件。
  *
- * - document.deleted/purged：manifest 置 blocked + fencing_token+1（幂等）；
+ * - document.deleted：manifest 置 blocked + fencing_token+1（幂等）；
  *   回收站登记若被快照回滚则补登（ON CONFLICT 保留既有 due_at 语义：重复回放不动）。
+ * - document.purged（批次4）：物理清除——对象存储原文件与账本行已删，
+ *   快照回滚会把行灌回来，回放同样把 source_version（级联 ir/chunk/quality）、
+ *   source_acl、graph_edge、wiki_claim_source_ref 清掉，登记置 purged、
+ *   manifest 置 blocked；**不补登记新 due_at**（内容已不在，恢复无意义）。
+ *   登记骨架被快照回滚成 deleted 时也统一置 purged（回放后状态即最终口径）。
  * - identity.fenced：每个 (tenant, principal) 取 journal 里最大 token_not_before，
  *   仅当高于恢复库当前栅栏时落（栅栏只升不降——回放不得放宽）。
  *
@@ -72,24 +82,66 @@ export async function replayRevocations(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    // 1) 文档撤销：重放删除/清除（按 doc 去重取最新一条即可——删除后又有新登记的场景
-    //    只有「删除→恢复→再删除」，最新事件即当前语义）
+    // 1) 文档撤销：按 doc 去重取最新一条事件（删除后又有新事件的场景只有
+    //    「删除→恢复→再删除/清除」，最新事件即当前语义）
     const docs = await client.query<{
       tenant_id: string;
       doc_id: string;
       version_id: string | null;
       content_hash: string | null;
+      event_type: "document.deleted" | "document.purged";
       event_at: Date;
     }>(
       `SELECT DISTINCT ON (tenant_id, doc_id)
-         tenant_id, doc_id, version_id, content_hash, event_at
+         tenant_id, doc_id, version_id, content_hash, event_type, event_at
        FROM revocation_journal
        WHERE event_type IN ('document.deleted','document.purged')
          AND event_at > $1
        ORDER BY tenant_id, doc_id, event_at DESC`,
       [backupMetaTs],
     );
+    let purgedCount = 0;
     for (const d of docs.rows) {
+      if (d.event_type === "document.purged") {
+        // 物理清除重放（批次4）：账本行已随清除事务删掉，快照可能把它们灌回来——
+        // 与 purgeDocument 同一套行清理（幂等：行不在时空操作）
+        await client.query(
+          `DELETE FROM graph_edge WHERE tenant_id = $1 AND doc_id = $2`,
+          [d.tenant_id, d.doc_id],
+        );
+        await client.query(
+          `DELETE FROM wiki_claim_source_ref WHERE tenant_id = $1 AND doc_id = $2`,
+          [d.tenant_id, d.doc_id],
+        );
+        await client.query(
+          `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
+          [d.tenant_id, d.doc_id],
+        );
+        await client.query(
+          `DELETE FROM source_version WHERE tenant_id = $1 AND doc_id = $2`,
+          [d.tenant_id, d.doc_id],
+        );
+        await client.query(
+          `UPDATE query_visibility_manifest
+              SET blocked = true,
+                  block_reason = COALESCE(block_reason, 'purged'),
+                  current_version_id = NULL, fallback_version_id = NULL,
+                  updated_at = now()
+            WHERE tenant_id = $1 AND doc_id = $2`,
+          [d.tenant_id, d.doc_id],
+        );
+        // 登记统一置 purged（骨架可能在快照里还是 deleted 态；置 purged 即终态口径）
+        await client.query(
+          `UPDATE document_deletion
+              SET status = 'purged',
+                  purged_at = COALESCE(purged_at, now()),
+                  purged_by = COALESCE(purged_by, 'restore-replay')
+            WHERE tenant_id = $1 AND doc_id = $2`,
+          [d.tenant_id, d.doc_id],
+        );
+        purgedCount++;
+        continue;
+      }
       await client.query(
         `UPDATE query_visibility_manifest
            SET blocked = true,
@@ -179,6 +231,8 @@ export async function replayRevocations(
     return {
       replayed_events,
       replayed_until: latest.rows[0]?.max?.toISOString() ?? null,
+      /** 批次4：其中物理清除重放的篇数（deleted 补登记之外的部分） */
+      purged_replayed: purgedCount,
     };
   } catch (err) {
     await client.query("ROLLBACK");

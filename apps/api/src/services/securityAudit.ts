@@ -46,6 +46,8 @@ export type SecurityAuditAction =
   | "document.metadata.updated"
   // 产品化 P0-3 / ADR-0008：回收站恢复。只记动作与对象
   | "document.restored"
+  // ADR-0008 §4（批次4）：到期/手动清除——物理删除原文件与账本行。只记结果计数
+  | "document.purged"
   // ADR-0009：平台级操作（索引重建入队等全局副作用，含 force 标记）
   | "platform.rebuild";
 
