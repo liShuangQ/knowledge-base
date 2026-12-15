@@ -49,7 +49,14 @@ export type SecurityAuditAction =
   // ADR-0008 §4（批次4）：到期/手动清除——物理删除原文件与账本行。只记结果计数
   | "document.purged"
   // ADR-0009：平台级操作（索引重建入队等全局副作用，含 force 标记）
-  | "platform.rebuild";
+  | "platform.rebuild"
+  // 对抗性审查 N1（2026-12-15）：评测中心治理动作。用例集是 CI 门禁
+  // （eval-ci）的判定输入——无审计则可被无痕篡改。只记 id/名称摘要/条数/
+  // sha 指纹与 provider 模式，用例内容一律不进审计。
+  | "eval.caseset.created"
+  | "eval.caseset.updated"
+  | "eval.caseset.deleted"
+  | "eval.run.started";
 
 export interface SecurityAuditEntry {
   tenant_id: string;

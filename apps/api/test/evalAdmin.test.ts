@@ -22,11 +22,13 @@ import { EVAL_SNAPSHOT } from "../src/eval/corpus.js";
 import { seedVersion } from "../src/eval/seed.js";
 import {
   createCaseSet,
+  deleteCaseSet,
   ensureBuiltinCaseSet,
   EvalAdminError,
   listCaseSets,
   listRuns,
   startRun,
+  updateCaseSet,
 } from "../src/services/evalAdminService.js";
 import type { PrincipalContext } from "@kb/policy";
 
@@ -186,6 +188,20 @@ d("评测中心服务与路由（真实 PG + Keycloak）", () => {
     if (!hasDeps) return;
     await pool
       .query(`DELETE FROM tenant WHERE tenant_id = ANY($1)`, [[TENANT, OTHER]])
+      .catch(() => undefined);
+    // audit 追加-only：replica 模式清本文件写入的 eval 审计行
+    // （按 action 前缀过滤，不按时间窗——组合跑时别的文件的行不能动）
+    await pool
+      .query(`SET session_replication_role = replica`)
+      .catch(() => undefined);
+    await pool
+      .query(
+        `DELETE FROM security_audit_log WHERE tenant_id = ANY($1) AND action LIKE 'eval.%'`,
+        [[TENANT, OTHER]],
+      )
+      .catch(() => undefined);
+    await pool
+      .query(`SET session_replication_role = DEFAULT`)
       .catch(() => undefined);
     await app.close().catch(() => undefined);
     await pool.end();
@@ -404,5 +420,73 @@ d("评测中心服务与路由（真实 PG + Keycloak）", () => {
     expect(
       (caps.json() as { realProviderAvailable: boolean }).realProviderAvailable,
     ).toBe(false);
+  });
+
+  it("N1 审计闭环：四个治理动作都落 security_audit_log，且读取端可按 action 筛出", async () => {
+    // 创建 → 审计 eval.caseset.created（reason 含 sha 指纹）
+    const setName = `audit-${uniq()}`;
+    const created = await createCaseSet(pool, TENANT, "user:admin", {
+      name: setName,
+      cases_jsonl: goodCase("c:audit-1"),
+    });
+    // 更新 → eval.caseset.updated（reason 含 sha 前后指纹）
+    await updateCaseSet(pool, TENANT, created.row.id, "user:admin", {
+      description: "审计覆盖用",
+    });
+    // 触发运行 → eval.run.started（同事务；spawn:false 不派生子进程）
+    const p = principalOf(TENANT, "user:admin");
+    const run = await startRun(
+      pool,
+      p,
+      created.row.id,
+      { provider: "mock" },
+      {
+        spawn: false,
+      },
+    );
+    // 删除 → eval.caseset.deleted（先终态运行，否则 409）
+    await pool.query(
+      `UPDATE eval_run SET status='error', finished_at=now() WHERE id=$1`,
+      [run.id],
+    );
+    await deleteCaseSet(pool, TENANT, created.row.id, "user:admin");
+
+    // 读取端（governance 四维筛选）：四个动作都能按 action 筛出——
+    // 批次3 勘误的教训：写入端加了动作、读取端 enum 漏列 = 筛不出来
+    const { rows } = await pool.query<{
+      action: string;
+      reason: string | null;
+      resource_id: string | null;
+    }>(
+      `SELECT action, reason, resource_id FROM security_audit_log
+        WHERE tenant_id = $1 AND action LIKE 'eval.%' ORDER BY id ASC`,
+      [TENANT],
+    );
+    const actions = rows.map((r) => r.action);
+    expect(actions).toContain("eval.caseset.created");
+    expect(actions).toContain("eval.caseset.updated");
+    expect(actions).toContain("eval.run.started");
+    expect(actions).toContain("eval.caseset.deleted");
+
+    // reason 口径：只记摘要与指纹，不含用例内容。
+    // 按 resource_id 精确定位（本用例的集/运行）——不按 action 取第一条：
+    // 前面的用例在同租户也写过 eval.* 审计行（12-14 jobs.test 教训同源）
+    const createdRow = rows.find(
+      (r) =>
+        r.action === "eval.caseset.created" && r.resource_id === created.row.id,
+    )!;
+    expect(createdRow.reason).toContain(`name=${setName}`);
+    expect(createdRow.reason).toMatch(/sha=[0-9a-f]{8}/);
+    expect(createdRow.reason).not.toContain("测试条款金额上限");
+    const updatedRow = rows.find(
+      (r) =>
+        r.action === "eval.caseset.updated" && r.resource_id === created.row.id,
+    )!;
+    expect(updatedRow.reason).toMatch(/sha=[0-9a-f]{8}->/);
+    const runRow = rows.find(
+      (r) => r.action === "eval.run.started" && r.resource_id === run.id,
+    )!;
+    expect(runRow.reason).toContain("scope=custom");
+    expect(runRow.reason).toContain("provider=mock");
   });
 });

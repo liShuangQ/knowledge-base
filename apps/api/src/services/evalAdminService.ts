@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
 import type { PrincipalContext } from "@kb/policy";
 import {
+  writeSecurityAuditHard,
+  writeSecurityAuditInTx,
+} from "./securityAudit.js";
+import {
   builtinCasesSha256,
   loadBuiltinCases,
   BUILTIN_CASE_SET_NAME,
@@ -261,6 +265,7 @@ export async function createCaseSet(
   tenantId: string,
   createdBy: string,
   input: { name: string; description?: string; cases_jsonl: string },
+  opts: { requestId?: string } = {},
 ): Promise<{ row: EvalCaseSetRow; warnings: string[] }> {
   const name = input.name.trim();
   if (name.length === 0 || name.length > 128) {
@@ -285,7 +290,20 @@ export async function createCaseSet(
         createdBy,
       ],
     );
-    return { row: mapCaseSet(rows[0]!), warnings: v.result.warnings };
+    const row = mapCaseSet(rows[0]!);
+    // N1：用例集是 eval-ci 门禁的判定输入——创建必须可审计（硬模式：
+    // 审计写失败抛错，客户端收 5xx 重试；reason 只记摘要与 sha 指纹，内容不进审计）
+    await writeSecurityAuditHard(pool, {
+      tenant_id: tenantId,
+      principal_id: createdBy,
+      action: "eval.caseset.created",
+      resource_type: "eval_case_set",
+      resource_id: id,
+      decision: "changed",
+      reason: `name=${name};cases=${v.result.cases.length};sha=${row.cases_sha256.slice(0, 8)}`,
+      request_id: opts.requestId,
+    });
+    return { row, warnings: v.result.warnings };
   } catch (err) {
     if (
       err instanceof Error &&
@@ -301,7 +319,9 @@ export async function updateCaseSet(
   pool: Pool,
   tenantId: string,
   id: string,
+  actor: string,
   input: { name?: string; description?: string; cases_jsonl?: string },
+  opts: { requestId?: string } = {},
 ): Promise<{ row: EvalCaseSetRow; warnings: string[] }> {
   const existing = await getCaseSet(pool, tenantId, id);
   if (existing.source === "builtin") {
@@ -342,13 +362,28 @@ export async function updateCaseSet(
       sha,
     ],
   );
-  return { row: mapCaseSet(rows[0]!), warnings };
+  const row = mapCaseSet(rows[0]!);
+  // N1：变更可改判定输入——硬模式审计。reason 记前后指纹与字段摘要：
+  // 对照 created 时的 sha 即可发现「门禁用的用例集被换过内容」
+  await writeSecurityAuditHard(pool, {
+    tenant_id: tenantId,
+    principal_id: actor,
+    action: "eval.caseset.updated",
+    resource_type: "eval_case_set",
+    resource_id: id,
+    decision: "changed",
+    reason: `name=${row.name};cases=${row.cases.length};sha=${existing.cases_sha256.slice(0, 8)}->${row.cases_sha256.slice(0, 8)};fields=${Object.keys(input).join(",")}`,
+    request_id: opts.requestId,
+  });
+  return { row, warnings };
 }
 
 export async function deleteCaseSet(
   pool: Pool,
   tenantId: string,
   id: string,
+  actor: string,
+  opts: { requestId?: string } = {},
 ): Promise<{ deleted: true }> {
   const existing = await getCaseSet(pool, tenantId, id);
   if (existing.source === "builtin") {
@@ -372,6 +407,18 @@ export async function deleteCaseSet(
     `DELETE FROM eval_case_set WHERE tenant_id = $1 AND id = $2`,
     [tenantId, id],
   );
+  // N1：删除是最无痕的篡改面（行没了、后续无对照）——硬模式审计，
+  // reason 保留名称/条数/终态指纹作为事后核对锚点
+  await writeSecurityAuditHard(pool, {
+    tenant_id: tenantId,
+    principal_id: actor,
+    action: "eval.caseset.deleted",
+    resource_type: "eval_case_set",
+    resource_id: id,
+    decision: "changed",
+    reason: `name=${existing.name};cases=${existing.cases.length};sha=${existing.cases_sha256.slice(0, 8)}`,
+    request_id: opts.requestId,
+  });
   return { deleted: true };
 }
 
@@ -422,7 +469,7 @@ export async function startRun(
   principal: PrincipalContext,
   caseSetId: string,
   input: StartRunInput,
-  opts?: { spawn?: boolean },
+  opts: { spawn?: boolean; requestId?: string } = {},
 ): Promise<EvalRunRow> {
   // 能力门禁先于资源查询：real 不可用时无论 case_set 是否存在都应 503（不冒充）
   if (input.provider === "real" && !realProviderConfigured()) {
@@ -489,6 +536,18 @@ export async function startRun(
         "本租户已有评测运行在排队/执行中（单飞），请等其结束",
       );
     }
+    // N1：运行触发与入队同事务审计（事务模式——回滚则审计不落，
+    // 「202 = 审计已落」严格成立）。reason 只记 scope/provider/条数摘要
+    await writeSecurityAuditInTx(client, {
+      tenant_id: principal.tenant_id,
+      principal_id: principal.principal_id,
+      action: "eval.run.started",
+      resource_type: "eval_run",
+      resource_id: id,
+      decision: "changed",
+      reason: `scope=${caseSet.source};provider=${input.provider};rerank=${config.useRerank};limit=${limit};set=${caseSetId}/sha=${caseSet.cases_sha256.slice(0, 8)}`,
+      request_id: opts.requestId,
+    });
     await client.query("COMMIT");
     const row = mapRun(rows[0]!);
     if (opts?.spawn !== false) {

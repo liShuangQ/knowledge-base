@@ -1025,6 +1025,13 @@ export const governanceRoutes: FastifyPluginAsync<
                 "agent.tool.denied",
                 // ADR-0009：平台级操作（索引重建入队）
                 "platform.rebuild",
+                // 对抗性审查 N1（2026-12-15）：评测中心治理动作（写入端新增，
+                // 读取端同步列全——批次3 勘误的教训：写入端加了动作、读取端
+                // enum 漏列会导致「能写入却筛不出来」）
+                "eval.caseset.created",
+                "eval.caseset.updated",
+                "eval.caseset.deleted",
+                "eval.run.started",
               ],
             },
             limit: { type: "integer", minimum: 1, maximum: 200 },

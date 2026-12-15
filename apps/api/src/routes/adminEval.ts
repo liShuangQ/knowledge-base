@@ -112,6 +112,7 @@ export const adminEvalRoutes: FastifyPluginAsync<
         principal.tenant_id,
         principal.principal_id,
         req.body,
+        { requestId: req.id },
       );
       return reply.code(201).send({
         id: row.id,
@@ -133,7 +134,9 @@ export const adminEvalRoutes: FastifyPluginAsync<
         pool,
         principal.tenant_id,
         req.params.id,
+        principal.principal_id,
         req.body,
+        { requestId: req.id },
       );
       return reply.send({ id: row.id, name: row.name, warnings });
     },
@@ -144,7 +147,13 @@ export const adminEvalRoutes: FastifyPluginAsync<
     guard,
     async (req) => {
       const principal = req.principal!;
-      await deleteCaseSet(pool, principal.tenant_id, req.params.id);
+      await deleteCaseSet(
+        pool,
+        principal.tenant_id,
+        req.params.id,
+        principal.principal_id,
+        { requestId: req.id },
+      );
       return { deleted: true };
     },
   );
@@ -161,11 +170,17 @@ export const adminEvalRoutes: FastifyPluginAsync<
     { ...guard, schema: { body: startRunSchema } },
     async (req, reply) => {
       const principal = req.principal!;
-      const run = await startRun(pool, principal, req.body.case_set_id, {
-        provider: req.body.provider,
-        useRerank: req.body.use_rerank ?? true,
-        limit: req.body.limit ?? 0,
-      });
+      const run = await startRun(
+        pool,
+        principal,
+        req.body.case_set_id,
+        {
+          provider: req.body.provider,
+          useRerank: req.body.use_rerank ?? true,
+          limit: req.body.limit ?? 0,
+        },
+        { requestId: req.id },
+      );
       return reply.code(202).send({ run_id: run.id, status: run.status });
     },
   );
