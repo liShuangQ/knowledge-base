@@ -289,6 +289,122 @@ code {
   border-top: 1px solid rgba(10, 37, 64, 0.06);
 }
 
+/* ---- 角色自适应（方案A）新增 ---- */
+
+/* 治理中心待办徽标：主紫底白字，常驻提醒（提醒不断线原则） */
+.sb-badge {
+  margin-left: auto;
+  background: var(--color-violet);
+  color: #fff;
+  font-size: var(--text-label);
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 1px 8px;
+  line-height: 1.4;
+}
+
+/* 治理子区（治理中心展开后的二级导航）：缩进 + 弱化，仅在 /admin/* 下出现 */
+.sb-gov-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 6px;
+  padding-left: 14px;
+  border-left: 2px solid rgba(99, 91, 255, 0.12);
+  margin-left: 12px;
+}
+
+.sb-gov-children .sb-item {
+  padding: 6px 10px;
+  font-size: var(--text-label);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* 首页 · 问答优先落地（ask-first） */
+.ask-hero {
+  text-align: left;
+  padding: 28px 0 8px;
+  margin: 0 0 16px;
+}
+
+.ask-hero .page-title {
+  font-size: 30px;
+}
+
+.home-ask-big {
+  padding: 20px 24px;
+}
+
+.home-ask-big input {
+  font-size: 16px;
+}
+
+/* 首页 · 权限上下文折叠卡（去调试化：黑话退到次级层） */
+.home-perm {
+  padding: 0 24px;
+}
+
+.home-perm summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 16px 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.home-perm summary::-webkit-details-marker {
+  display: none;
+}
+
+.home-perm summary::after {
+  content: "›";
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 16px;
+  transform: rotate(90deg);
+  transition: transform 0.2s ease-out;
+}
+
+.home-perm[open] summary::after {
+  transform: rotate(-90deg);
+}
+
+.home-perm[open] {
+  padding-bottom: 16px;
+}
+
+/* 治理中心总览条（/admin 根页顶部子区快速入口） */
+.gov-hub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 20px;
+}
+
+.gov-hub-item {
+  font-size: var(--text-label);
+  font-weight: 500;
+  color: var(--text-muted);
+  border: 1px solid rgba(10, 37, 64, 0.12);
+  border-radius: var(--radius-buttons);
+  padding: 5px 12px;
+  background: var(--surface);
+  transition:
+    color 0.15s ease-out,
+    border-color 0.15s ease-out;
+}
+
+.gov-hub-item:hover {
+  color: var(--primary-hover);
+  border-color: rgba(99, 91, 255, 0.4);
+  text-decoration: none;
+}
+
 .app-col {
   flex: 1;
   min-width: 0;

@@ -1,25 +1,24 @@
 "use client";
 
 /**
- * 侧边栏导航（信息架构方向A：侧边栏控制台）。
- * - 分组：主要页面（全部用户）/ 知识治理（仅 kb-admin 可见）/ 平台（仅 kb-admin）
- * - ACL 语义：本组件只做显隐；页面与接口权限仍由服务端 PDP 统一裁决
- * - 上传是动作不是目的地：以侧边栏顶部主按钮呈现，而非导航项
+ * 侧边栏导航（角色自适应信息架构，方案 A）。
+ * - 用户区：所有登录用户（知识问答 / 文档库；上传是动作按钮在顶部）
+ * - 治理区：仅 kb-admin，收拢为「治理中心」单一入口（/admin）+ 待办徽标；
+ *   进入 /admin/* 后在入口下展开治理子区（子区清单事实源：lib/roles.ts GOV_SECTIONS）
+ * - /admin 根页本身仍是文档治理工作页（顶部带治理中心总览卡），未做路由迁移——
+ *   e2e 13 处 goto("/admin") 不受影响
+ * - ACL 语义不变：本组件只做显隐；页面与接口权限仍由服务端 PDP 统一裁决
  * - /admin/wiki 用原生 <a>：prod 构建下 Next 软导航到该页被静默中止
  *   （直链/整页加载正常，详见 admin/wiki/_components/WikiOverview.tsx 头注释）
+ * - e2e（auth.spec）以 .nav-links 断言「治理中心」入口仅 kb-admin 可见
  */
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { MeInfo } from "@/lib/types";
+import { GOV_SECTIONS, isAdminRole } from "@/lib/roles";
 
-function ItemIcon({ kind }: { kind: ItemKind }) {
-  const paths: Record<ItemKind, React.ReactNode> = {
-    home: (
-      <>
-        <path d="m3 11 9-8 9 8" />
-        <path d="M5 9.8V21h14V9.8" />
-      </>
-    ),
+function ItemIcon({ kind }: { kind: string }) {
+  const paths: Record<string, React.ReactNode> = {
     ask: (
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
     ),
@@ -106,43 +105,16 @@ function ItemIcon({ kind }: { kind: ItemKind }) {
   );
 }
 
-type ItemKind =
-  | "home"
-  | "ask"
-  | "docs"
-  | "gov"
-  | "review"
-  | "feedback"
-  | "wiki"
-  | "ops"
-  | "chart"
-  | "users"
-  | "lock"
-  | "folder"
-  | "trash"
-  | "plus";
-
-const USER_ITEMS: { href: string; label: string; icon: ItemKind }[] = [
-  { href: "/", label: "工作台", icon: "home" },
-  { href: "/ask", label: "知识问答", icon: "ask" },
-  { href: "/documents", label: "文档库", icon: "docs" },
-];
-
-const GOV_ITEMS: {
-  href: string;
-  label: string;
-  icon: ItemKind;
-  /** /admin 是知识治理组的根页：仅精确匹配，避免吃掉 /admin/* 子页高亮 */
-  exact?: boolean;
-}[] = [
-  { href: "/admin", label: "文档治理", icon: "gov", exact: true },
-  { href: "/admin/review", label: "质量复核", icon: "review" },
-  { href: "/admin/feedback", label: "反馈队列", icon: "feedback" },
-];
-
-export function Sidebar({ me }: { me: MeInfo | null }) {
+export function Sidebar({
+  me,
+  govTodoCount,
+}: {
+  me: MeInfo | null;
+  govTodoCount?: number;
+}) {
   const pathname = usePathname();
-  const isAdmin = me?.roles.includes("kb-admin") ?? false;
+  const isAdmin = isAdminRole(me?.roles);
+  const govOpen = pathname === "/admin" || pathname.startsWith("/admin/");
   const isActive = (item: { href: string; exact?: boolean }) =>
     item.exact
       ? pathname === item.href
@@ -151,11 +123,12 @@ export function Sidebar({ me }: { me: MeInfo | null }) {
   function navItem(item: {
     href: string;
     label: string;
-    icon: ItemKind;
+    icon: string;
     exact?: boolean;
   }) {
     const cls = `sb-item${isActive(item) ? " on" : ""}`;
     if (item.href === "/admin/wiki") {
+      // prod 软导航规避：见文件头注释
       return (
         <a key={item.href} href={item.href} className={cls}>
           <ItemIcon kind={item.icon} />
@@ -183,37 +156,34 @@ export function Sidebar({ me }: { me: MeInfo | null }) {
         <ItemIcon kind="plus" />
         上传文档
       </Link>
-      {/* nav-links：e2e（auth.spec）以该类断言「管理入口仅 kb-admin 可见」 */}
+      {/* e2e（auth.spec）以 .nav-links 断言「治理中心」入口仅 kb-admin 可见 */}
       <nav className="nav-links sb-nav" aria-label="主导航">
-        {USER_ITEMS.map(navItem)}
+        {navItem({ href: "/", label: "知识问答", icon: "ask" })}
+        {navItem({ href: "/documents", label: "文档库", icon: "docs" })}
+
         {isAdmin ? (
           <>
-            <div className="sb-group-head">知识治理</div>
-            {GOV_ITEMS.map(navItem)}
-            {navItem({ href: "/admin/wiki", label: "Wiki 治理", icon: "wiki" })}
-            {navItem({
-              href: "/admin/recycle",
-              label: "回收站",
-              icon: "trash",
-            })}
-            <div className="sb-group-head">平台</div>
-            {navItem({
-              href: "/admin/spaces",
-              label: "空间管理",
-              icon: "folder",
-            })}
-            {navItem({
-              href: "/admin/identity",
-              label: "身份与权限",
-              icon: "users",
-            })}
-            {navItem({
-              href: "/admin/access",
-              label: "授权矩阵",
-              icon: "lock",
-            })}
-            {navItem({ href: "/admin/ops", label: "运维", icon: "ops" })}
-            {navItem({ href: "/admin/eval", label: "评测中心", icon: "chart" })}
+            <div className="sb-group-head">管理</div>
+            <Link
+              href="/admin"
+              className={`sb-item${isActive({ href: "/admin", exact: true }) ? " on" : ""}`}
+            >
+              <ItemIcon kind="gov" />
+              治理中心
+              {typeof govTodoCount === "number" && govTodoCount > 0 ? (
+                <span
+                  className="sb-badge"
+                  aria-label={`${govTodoCount} 项待办`}
+                >
+                  {govTodoCount > 99 ? "99+" : govTodoCount}
+                </span>
+              ) : null}
+            </Link>
+            {govOpen ? (
+              <div className="sb-gov-children">
+                {GOV_SECTIONS.map((s) => navItem(s))}
+              </div>
+            ) : null}
           </>
         ) : null}
       </nav>
