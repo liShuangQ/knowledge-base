@@ -1,11 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
+import { StageBar } from "@/components/StageBar";
 import { apiCall, jsonBody } from "@/lib/client";
 import { FEEDBACK_TYPE_LABELS, REFUSAL_LABELS } from "@/lib/constants";
 import { shortId } from "@/lib/format";
+import { AGENT_STAGES, QUERY_STAGES, type StageKind } from "@/lib/stages";
+import { streamQuery } from "@/lib/sse";
 import type {
+  AgentQueryResult,
   ApiErrorBody,
   EvidenceDetail,
   EvidenceItemView,
@@ -13,6 +17,28 @@ import type {
 } from "@/lib/types";
 
 type FeedbackType = "helpful" | "not_helpful" | "outdated";
+
+/** Agent 深度回答的附加信息行（P1-9 ①：工具调用数/停止原因/降级态） */
+function agentMetaNote(result: AgentQueryResult): string | null {
+  const a = result.meta.agent;
+  if (!a) return null;
+  const bits: string[] = [];
+  bits.push(`工具调用 ${a.tool_calls} 次`);
+  if (typeof a.denied_tool_calls === "number" && a.denied_tool_calls > 0) {
+    bits.push(`被拒 ${a.denied_tool_calls} 次`);
+  }
+  if (a.stop_reason) {
+    bits.push(
+      a.stop_reason === "budget_exhausted"
+        ? "预算耗尽"
+        : a.stop_reason === "aborted"
+          ? "已取消"
+          : `停止原因 ${a.stop_reason}`,
+    );
+  }
+  if (a.degraded) bits.push("降级兜底");
+  return `深度回答 · ${bits.join(" · ")}`;
+}
 
 export function AskPanel({
   initialQuestion = "",
@@ -23,9 +49,13 @@ export function AskPanel({
   const [question, setQuestion] = useState(initialQuestion);
   const [asOf, setAsOf] = useState("");
   const [domain, setDomain] = useState("");
+  const [deep, setDeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<QueryResult | null>(null);
+  const [stageKind, setStageKind] = useState<"query" | "agent">("query");
+  const [stageCur, setStageCur] = useState(-1);
+  const abortRef = useRef<AbortController | null>(null);
   const [activeEvidence, setActiveEvidence] = useState<EvidenceItemView | null>(
     null,
   );
@@ -49,25 +79,58 @@ export function AskPanel({
     setEvidenceDetail(null);
     setFeedbackDone(null);
     setFeedbackNote(null);
+    // 阶段条初始化：deep 模式走 Agent 阶段集；进度索引从 0 起
+    const kind: "query" | "agent" = deep ? "agent" : "query";
+    setStageKind(kind);
+    setStageCur(0);
+    const abort = new AbortController();
+    abortRef.current = abort;
+    // Agent 的阶段会多轮循环（planning↔executing↔assessing 往返）：进度单调推进
+    // （只取历史最大索引），既表达「仍在检索循环中」又避免视觉回跳
+    let maxIdx = 0;
+    const body = {
+      question: question.trim(),
+      ...(asOf ? { as_of: asOf } : {}),
+      ...(domain.trim() ? { domain: domain.trim() } : {}),
+    };
     try {
-      const res = await apiCall<QueryResult & ApiErrorBody>("query", {
-        method: "POST",
-        body: jsonBody({
-          question: question.trim(),
-          ...(asOf ? { as_of: asOf } : {}),
-          ...(domain.trim() ? { domain: domain.trim() } : {}),
-        }),
-      });
-      if (!res.ok) {
-        setError(res.data?.error?.message ?? `查询失败（HTTP ${res.status}）`);
-        return;
+      await streamQuery<StageKind, QueryResult>(
+        deep ? "agent/query/stream" : "query/stream",
+        body,
+        {
+          onProgress: (stage) => {
+            const list = kind === "query" ? QUERY_STAGES : AGENT_STAGES;
+            const idx = (list as readonly string[]).indexOf(stage);
+            if (idx >= 0) {
+              maxIdx = Math.max(maxIdx, idx);
+              setStageCur(maxIdx);
+            }
+          },
+          onResult: (r) => setResult(r),
+          onError: (err) => {
+            if (abort.signal.aborted) return; // 用户主动取消不算错误
+            setError(err.message);
+          },
+        },
+        abort.signal,
+      );
+    } catch (err) {
+      if (!abort.signal.aborted) {
+        setError(
+          err instanceof Error && err.name === "AbortError"
+            ? "已取消"
+            : "网络错误：查询未能完成",
+        );
       }
-      setResult(res.data);
-    } catch {
-      setError("网络错误：查询未能完成");
     } finally {
+      abortRef.current = null;
+      setStageCur(-1);
       setBusy(false);
     }
+  }
+
+  function cancel() {
+    abortRef.current?.abort();
   }
 
   async function openEvidence(ev: EvidenceItemView) {
@@ -164,14 +227,44 @@ export function AskPanel({
               placeholder="如 finance；留空不限"
             />
           </div>
+          <div className="field" style={{ flex: "0 0 auto", alignSelf: "end" }}>
+            <label
+              className="deep-toggle"
+              htmlFor="ask-deep"
+              title="深度回答：多步检索 + 评估证据充分性，耗时更长但更完整（Agent 模式）"
+            >
+              <input
+                id="ask-deep"
+                type="checkbox"
+                checked={deep}
+                onChange={(e) => setDeep(e.target.checked)}
+                disabled={busy}
+              />
+              深度回答
+            </label>
+          </div>
           <div className="field" style={{ flex: "0 0 auto" }}>
             <label>&nbsp;</label>
             <button className="btn" type="submit" disabled={busy}>
-              {busy ? "检索中…" : "提问"}
+              {busy
+                ? deep
+                  ? "深度检索中…"
+                  : "检索中…"
+                : deep
+                  ? "深度提问"
+                  : "提问"}
             </button>
           </div>
         </div>
       </form>
+
+      {busy ? (
+        <StageBar
+          stages={stageKind === "query" ? QUERY_STAGES : AGENT_STAGES}
+          current={stageCur}
+          onCancel={cancel}
+        />
+      ) : null}
 
       {result ? (
         <div className="grid-2">
@@ -269,15 +362,29 @@ export function AskPanel({
             )}
             <div className="card">
               <div className="muted" style={{ fontSize: 12 }}>
-                查询 {shortId(result.query_id, 14, 8)} · 路由{" "}
-                {result.meta.route} · 模型 {result.meta.model}
-                {result.meta.rerank_degraded
-                  ? " · 重排降级（cross-encoder 不可用，已退回确定性排序）"
-                  : ""}
-                {` · 召回 BM25=${result.meta.recalls.bm25} 向量=${result.meta.recalls.vector}`}
-                {result.meta.dropped_claims > 0
-                  ? ` · 删除未通过校验的声明 ${result.meta.dropped_claims} 条`
-                  : ""}
+                {(() => {
+                  const ar = result as AgentQueryResult;
+                  const note = ar.meta.agent ? agentMetaNote(ar) : null;
+                  return (
+                    <>
+                      {note ? (
+                        <div className="agent-meta" style={{ marginBottom: 4 }}>
+                          {ar.meta.agent?.degraded ? "⚠️ " : ""}
+                          {note}
+                        </div>
+                      ) : null}
+                      查询 {shortId(result.query_id, 14, 8)} · 路由{" "}
+                      {result.meta.route} · 模型 {result.meta.model}
+                      {result.meta.rerank_degraded
+                        ? " · 重排降级（cross-encoder 不可用，已退回确定性排序）"
+                        : ""}
+                      {` · 召回 BM25=${result.meta.recalls.bm25} 向量=${result.meta.recalls.vector}`}
+                      {result.meta.dropped_claims > 0
+                        ? ` · 删除未通过校验的声明 ${result.meta.dropped_claims} 条`
+                        : ""}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>

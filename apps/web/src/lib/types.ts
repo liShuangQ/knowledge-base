@@ -166,6 +166,20 @@ export interface QueryResult {
   };
 }
 
+/** Agent 查询路径的 meta.agent（P1-9 深度回答模式） */
+export interface AgentMeta {
+  stop_reason: string;
+  degraded: boolean;
+  tool_calls: number;
+  denied_tool_calls?: number;
+  rounds?: number;
+}
+
+/** Agent 查询结果：QueryResult 同构 + meta.agent（routes/agent.ts 契约） */
+export interface AgentQueryResult extends QueryResult {
+  meta: QueryResult["meta"] & { agent?: AgentMeta };
+}
+
 export interface EvidenceDetail extends EvidenceItemView {
   query_id: string;
   opened_at: string;
