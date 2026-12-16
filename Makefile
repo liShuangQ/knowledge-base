@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env up down ps logs health migrate test test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list test-documents-search test-recycle test-purge
+.PHONY: help env up down ps logs health migrate test test-unit test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list test-documents-search test-recycle test-purge
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -115,6 +115,9 @@ test-query-security: ## Step 6：查询安全矩阵（越权/跨租户/伪造头
 
 reconcile: ## Step 5：索引对账（文档数/chunk 数/ACL 抽样/当前版本数；漂移即非零退出）
 	pnpm --filter @kb/api run reconcile
+
+test-unit: ## 批次5：单元/PG 测试进合并门禁（86 用例 ~6s；纯 PG 无 KC/OS 依赖；需先 make up）
+	pnpm --filter @kb/api run test:unit
 
 lint: ## ESLint + Prettier 检查
 	pnpm run lint
@@ -241,8 +244,8 @@ eval-baseline: ## Step 11：真实质量基线（.env 真实 provider；消融 b
 	pnpm --filter @kb/api run eval -- --mode baseline; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
-ci: ## Step 11：合并门禁（eval-ci + eval-security + lint + typecheck 全绿才允许合并）
-	$(MAKE) eval-ci && $(MAKE) eval-security && $(MAKE) lint && $(MAKE) typecheck
+ci: ## 合并门禁（eval-ci + eval-security + test-unit + lint + typecheck 全绿才允许合并）
+	$(MAKE) eval-ci && $(MAKE) eval-security && $(MAKE) test-unit && $(MAKE) lint && $(MAKE) typecheck
 
 backup: ## Step 12：备份 PG(pg_dump)/RustFS(卷 tar)/OS(mapping) → backups/backup-<ts>（含 SHA256SUMS）
 	./scripts/backup.sh
