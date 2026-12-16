@@ -7,7 +7,7 @@ name: kb
 services:
   postgres:
     # alpine 变体（~95MB）；16.4 的 blob 在镜像源上反复超时，改用 16.9-alpine 固定 tag
-    image: postgres:16.9-alpine
+    image: postgres:16.9-alpine@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-kb}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kb-local-dev}
@@ -28,7 +28,7 @@ services:
       retries: 12
 
   opensearch:
-    image: opensearchproject/opensearch:2.17.1
+    image: opensearchproject/opensearch:2.17.1@sha256:1193b7c29c5d63028523728243cc4da047ac49f697a8f8105e5aeee2f89bcc4c
     # 确保中文分析器插件存在（镜像通常已捆绑 analysis-smartcn；缺失则安装一次）
     command: >
       bash -c "
@@ -65,7 +65,7 @@ services:
   # RustFS 以非 root(10001:10001) 运行，命名卷需要一次性属主修正（官方 compose 同款做法）
   rustfs-perm:
     # 复用栈内已有镜像执行 chown，避免额外拉取
-    image: postgres:16.9-alpine
+    image: postgres:16.9-alpine@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7
     command:
       [
         "sh",
@@ -78,7 +78,7 @@ services:
 
   rustfs:
     # 对象存储（ADR-0002）：S3 API 9000 / 控制台 9001；单节点单盘（SNSD）
-    image: rustfs/rustfs:1.0.6
+    image: rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
     environment:
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: 0.0.0.0:9000
@@ -106,7 +106,7 @@ services:
   # 占位符，由 .env 的 KEYCLOAK_IDENTITY_CLIENT_SECRET 注入（compose 对缺值
   # fail closed；make env 自动生成）。
   keycloak-realm-render:
-    image: postgres:16.9-alpine
+    image: postgres:16.9-alpine@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7
     environment:
       KEYCLOAK_IDENTITY_CLIENT_SECRET: ${KEYCLOAK_IDENTITY_CLIENT_SECRET:?KEYCLOAK_IDENTITY_CLIENT_SECRET 未设置——先运行 make env 生成根目录 .env}
     command: ["sh", "/usr/local/bin/kb-render-realm.sh"]
@@ -123,7 +123,7 @@ services:
   # 导入，之后在管理台/控制台做的身份变更持久保存。模板改了要重导须显式执行
   # `make keycloak-reset`（删卷重建，卷内身份变更全部丢失）。
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0.7
+    image: quay.io/keycloak/keycloak:26.0.7@sha256:4388e2379b7e870a447adbe7b80bd61f5fbf04e925832b19669fda4957f05a81
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
@@ -157,7 +157,7 @@ services:
   # （约 2-5 分钟，持久化到命名卷）；clamd 就绪前上传路径 fail closed。
   # 官方镜像仅发布 amd64：Apple Silicon 经 Rosetta/QEMU 模拟运行（引擎不变）。
   clamav:
-    image: clamav/clamav:1.4.3
+    image: clamav/clamav:1.4.3@sha256:75fb5fd95fcbe1d7e6d240c369c1572b686ee2c95949d1042b5148de8eddebb4
     platform: linux/amd64
     environment:
       CLAMAV_NO_FRESHCLAM: "false"
