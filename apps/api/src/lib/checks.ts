@@ -3,7 +3,26 @@ import { Client } from "pg";
 export interface CheckResult {
   healthy: boolean;
   latency_ms: number;
+  /** 未认证出口只回分类码（timeout/connection/http_error/unknown）——
+   *  错误原文可能带内部 host:port（N3 加固），细节经 req.log 进日志 */
   error?: string;
+  /** 错误原文（仅日志与排障用；不进 HTTP 响应） */
+  detail?: string;
+}
+
+/** 错误分类（/readyz 无鉴权，原文不回显——ECONNREFUSED 会暴露内部拓扑） */
+function classifyError(err: unknown): string {
+  if (err instanceof Error) {
+    const name = err.name;
+    const msg = err.message;
+    if (name === "TimeoutError" || name === "AbortError") return "timeout";
+    if (name === "AggregateError") return "connection";
+    if (/超时/.test(msg)) return "timeout";
+    if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENOTFOUND|ETIMEDOUT/.test(msg))
+      return "connection";
+    if (/HTTP \d+/.test(msg)) return "http_error";
+  }
+  return "unknown";
 }
 
 async function timed(
@@ -30,7 +49,8 @@ async function timed(
     return {
       healthy: false,
       latency_ms: Math.round(performance.now() - started),
-      error: err instanceof Error ? err.message : String(err),
+      error: classifyError(err),
+      detail: err instanceof Error ? err.message : String(err),
     };
   }
 }

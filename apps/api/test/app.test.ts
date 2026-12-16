@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import type { Checkers } from "../src/routes/health.js";
+import { checkPostgres } from "../src/lib/checks.js";
 
 let app: FastifyInstance | undefined;
 afterEach(async () => {
@@ -14,10 +15,11 @@ const healthyCheckers: Checkers = {
 };
 const degradedCheckers: Checkers = {
   postgres: async () => ({ healthy: true, latency_ms: 1 }),
+  // N3：响应里的 error 是分类码语义（原文进服务端日志，不回显拓扑）
   opensearch: async () => ({
     healthy: false,
     latency_ms: 2,
-    error: "connection refused",
+    error: "connection",
   }),
 };
 
@@ -51,7 +53,7 @@ describe("GET /readyz", () => {
     });
   });
 
-  it("任一依赖不健康时返回 503 degraded，且错误结构带 code/request_id", async () => {
+  it("任一依赖不健康时返回 503 degraded，且错误结构带分类码（N3：原文不回显）", async () => {
     app = await buildApp({ checkers: degradedCheckers });
     const res = await app.inject({ method: "GET", url: "/readyz" });
     expect(res.statusCode).toBe(503);
@@ -63,10 +65,20 @@ describe("GET /readyz", () => {
           name: "opensearch",
           status: "unhealthy",
           latency_ms: 2,
-          error: "connection refused",
+          error: "connection",
         },
       ]),
     );
+  });
+
+  it("N3：真实检查失败回分类码——错误原文（含 host:port）不出现在响应里", async () => {
+    // checkPostgres 连一个不存在端口：ECONNREFUSED 错误原文带 127.0.0.1:xxxx
+    const r = await checkPostgres("postgres://nobody:nopass@127.0.0.1:1/none");
+    expect(r.healthy).toBe(false);
+    expect(r.error).toBe("connection");
+    expect(r.detail).toMatch(/127\.0\.0\.1:1/);
+    // 分类后的对外字段不含原文拓扑
+    expect(r.error).not.toContain("127.0.0.1");
   });
 });
 

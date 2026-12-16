@@ -1983,7 +1983,8 @@ export async function listPagesForUser(
   const clauses = ["p.tenant_id = $1", "p.status <> 'deprecated'"];
   const params: unknown[] = [principal.tenant_id];
   if (filter.q) {
-    params.push(`%${filter.q}%`);
+    // N6：通配符转义（与 recycle/governance 统一）——用户输入 %/_ 只按字面匹配
+    params.push(`%${filter.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
     clauses.push(`p.entity_name ILIKE $${params.length}`);
   }
   params.push(Math.min(filter.limit ?? 30, 100));
@@ -2132,7 +2133,8 @@ export async function listWikiPages(
     clauses.push(`p.status = $${params.length}`);
   }
   if (filter.q) {
-    params.push(`%${filter.q}%`);
+    // N6：通配符转义（与 recycle/governance 统一）——用户输入 %/_ 只按字面匹配
+    params.push(`%${filter.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
     clauses.push(`p.entity_name ILIKE $${params.length}`);
   }
   params.push(Math.min(filter.limit ?? 100, 300));

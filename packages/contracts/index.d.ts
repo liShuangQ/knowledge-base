@@ -56,6 +56,8 @@ export interface DependencyHealth {
   name: DependencyName;
   status: "healthy" | "unhealthy";
   latency_ms?: number;
+  /** 未认证出口只回分类码（timeout/connection/http_error/unknown），
+   *  原文进服务端日志（N3 加固：不向未认证调用者暴露内部拓扑） */
   error?: string;
 }
 

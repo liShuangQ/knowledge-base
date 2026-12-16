@@ -218,6 +218,9 @@ services:
       dockerfile: apps/api/Dockerfile
     environment:
       API_PORT: "8080"
+      # N4 加固：server.ts 缺省只绑回环（本地直跑不暴露办公网）；
+      # 容器内必须全网卡监听（web/ingestion-worker 经容器网访问）
+      API_HOST: "0.0.0.0"
       DATABASE_URL: postgres://${POSTGRES_USER:-kb}:${POSTGRES_PASSWORD:-kb-local-dev}@postgres:5432/${POSTGRES_DB:-knowledge_base}
       OPENSEARCH_NODE: http://opensearch:9200
       S3_ENDPOINT: http://rustfs:9000

@@ -99,6 +99,13 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (
           async ([name, check]): Promise<DependencyHealth> => {
             const r = await check();
             const depName = name as DependencyHealth["name"];
+            if (!r.healthy) {
+              // N3：/readyz 无鉴权——依赖错误原文不进响应（ECONNREFUSED
+              // 带内部 host:port）；分类码回显，细节进日志
+              req.log.warn(
+                `readyz 依赖不健康: ${name} (${r.error ?? "unknown"}) ${r.detail ?? ""}`,
+              );
+            }
             return r.healthy
               ? { name: depName, status: "healthy", latency_ms: r.latency_ms }
               : {
