@@ -63,30 +63,40 @@ describe("job 幂等入队与认领", () => {
 
   it("优先级小的先被认领；认领后状态 running", async () => {
     const base = `prio-${uniq()}`;
-    const low = await enqueueJob(pool, {
-      tenant_id: "acme",
-      job_type: "test_job",
-      idempotency_key: `${base}-low`,
-      priority: 9,
-    });
-    const high = await enqueueJob(pool, {
-      tenant_id: "acme",
-      job_type: "test_job",
-      idempotency_key: `${base}-high`,
-      priority: 1,
-    });
-    // UPDATE RETURNING 不保证顺序：用 limit=1 连续认领验证优先级语义。
-    // types 过滤限定 test_job：组合跑时其他文件留下的 pending 任务
-    // （tombstone 等同样 priority=1）不得挤进本断言（共享 job 表既有坑）
-    const firstClaim = await claimJobs(pool, `w-${uniq()}`, 1, ["test_job"]);
-    expect(firstClaim).toHaveLength(1);
-    expect(firstClaim[0]!.id).toBe(high.job.id);
-    expect(firstClaim[0]!.status).toBe("running");
-    const secondClaim = await claimJobs(pool, `w-${uniq()}`, 1, ["test_job"]);
-    expect(secondClaim).toHaveLength(1);
-    expect(secondClaim[0]!.id).toBe(low.job.id);
-    await completeJob(pool, high.job.id);
-    await pool.query(`DELETE FROM job WHERE id=$1`, [low.job.id]);
+    const created: string[] = [];
+    try {
+      const low = await enqueueJob(pool, {
+        tenant_id: "acme",
+        job_type: "test_job",
+        idempotency_key: `${base}-low`,
+        priority: 9,
+      });
+      created.push(low.job.id);
+      const high = await enqueueJob(pool, {
+        tenant_id: "acme",
+        job_type: "test_job",
+        idempotency_key: `${base}-high`,
+        priority: 1,
+      });
+      created.push(high.job.id);
+      // UPDATE RETURNING 不保证顺序：用 limit=1 连续认领验证优先级语义。
+      // types 过滤限定 test_job：组合跑时其他文件留下的 pending 任务
+      // （tombstone 等同样 priority=1）不得挤进本断言（共享 job 表既有坑）
+      const firstClaim = await claimJobs(pool, `w-${uniq()}`, 1, ["test_job"]);
+      expect(firstClaim).toHaveLength(1);
+      expect(firstClaim[0]!.id).toBe(high.job.id);
+      expect(firstClaim[0]!.status).toBe("running");
+      const secondClaim = await claimJobs(pool, `w-${uniq()}`, 1, ["test_job"]);
+      expect(secondClaim).toHaveLength(1);
+      expect(secondClaim[0]!.id).toBe(low.job.id);
+      await completeJob(pool, high.job.id);
+    } finally {
+      // 断言失败也必须清理：否则 pending 尸体污染后续全量跑（2026-12-16 教训，
+      // 48 行 prio-* 尸体导致 claimJobs 断言连环失败）
+      for (const id of created) {
+        await pool.query(`DELETE FROM job WHERE id=$1`, [id]).catch(() => undefined);
+      }
+    }
   });
 
   it("FOR UPDATE SKIP LOCKED：并发认领不重复分配", async () => {
