@@ -9,8 +9,10 @@ import { requireSession } from "@/lib/auth";
 import { AUTHORITY_LABELS, STATUS_LABELS } from "@/lib/constants";
 import { formatTime } from "@/lib/format";
 import type { DocumentDetail, DocumentListItem, SpaceView } from "@/lib/types";
+import { GOV_SECTIONS } from "@/lib/roles";
 import { AdminDocOps } from "./AdminDocOps";
 import { ApiErrorState, EmptyState, Pager, StatusBadge } from "@/components/ui";
+import Link from "next/link";
 
 export const dynamic = "force-dynamic";
 
@@ -91,6 +93,14 @@ export default async function AdminPage({
             kb-admin）；批量操作在文档库勾选后进行
           </p>
         </div>
+        {/* 治理中心总览：收拢后的子区快速入口（子区清单事实源 lib/roles.ts GOV_SECTIONS） */}
+        <nav className="gov-hub" aria-label="治理中心子区">
+          {GOV_SECTIONS.map((s) => (
+            <Link key={s.href} className="gov-hub-item" href={s.href}>
+              {s.label}
+            </Link>
+          ))}
+        </nav>
         <div className="grid-2">
           <div className="card">
             <form method="get" action="/admin" className="form-row">
