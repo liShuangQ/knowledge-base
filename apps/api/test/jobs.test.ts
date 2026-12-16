@@ -63,7 +63,7 @@ describe("job 幂等入队与认领", () => {
 
   it("优先级小的先被认领；认领后状态 running", async () => {
     const base = `prio-${uniq()}`;
-    const created: string[] = [];
+    const created: number[] = [];
     try {
       const low = await enqueueJob(pool, {
         tenant_id: "acme",
@@ -94,7 +94,9 @@ describe("job 幂等入队与认领", () => {
       // 断言失败也必须清理：否则 pending 尸体污染后续全量跑（2026-12-16 教训，
       // 48 行 prio-* 尸体导致 claimJobs 断言连环失败）
       for (const id of created) {
-        await pool.query(`DELETE FROM job WHERE id=$1`, [id]).catch(() => undefined);
+        await pool
+          .query(`DELETE FROM job WHERE id=$1`, [id])
+          .catch(() => undefined);
       }
     }
   });
