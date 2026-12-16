@@ -61,11 +61,22 @@ async function proxy(
     res = await fetch(target, await buildInit(refreshed.access_token));
   }
 
-  const body = await res.arrayBuffer();
   const outHeaders = new Headers();
   const contentType = res.headers.get("content-type");
   if (contentType) outHeaders.set("content-type", contentType);
   outHeaders.set("cache-control", "no-store");
+  // SSE 流式透传（P1-9）：text/event-stream 不缓冲，逐块转发——
+  // 问答/Agent 的 progress 阶段事件需要实时到达浏览器；其他类型保持原
+  // arrayBuffer 行为（multipart 下载/JSON 响应不受影响）。x-accel-buffering
+  // 透传以禁用中间层缓冲。
+  if (contentType?.includes("text/event-stream") && res.body) {
+    outHeaders.set("x-accel-buffering", "no");
+    return new Response(res.body, {
+      status: res.status,
+      headers: outHeaders,
+    });
+  }
+  const body = await res.arrayBuffer();
   return new Response(body, { status: res.status, headers: outHeaders });
 }
 
