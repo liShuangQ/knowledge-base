@@ -16,6 +16,7 @@ import {
   enqueueWikiRecompile,
   getPageLineage,
   getPageProjection,
+  getWikiGraphForUser,
   listInvalidatedClaims,
   listPagesForUser,
   listReviewQueue,
@@ -92,6 +93,42 @@ export async function wikiRoutes(
         throw new AuthError(404, "not_found", "Wiki 页面不存在或不可访问");
       }
       return projection;
+    },
+  );
+
+  // ---- 用户侧：文档 ↔ Wiki 关系图（P1-10 ③，节点/边逐条 PDP 过滤） ----
+  app.get<{
+    Querystring: { maxDocs?: unknown; maxPages?: unknown };
+  }>(
+    "/wiki/graph",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "文档 ↔ Wiki 页面二部图（用户侧只读聚合；不可见文档整节点不出图，" +
+          "页面标题交集投影）",
+        querystring: {
+          type: "object",
+          properties: {
+            maxDocs: { type: "integer", minimum: 1, maximum: 100 },
+            maxPages: { type: "integer", minimum: 1, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const maxDocs =
+        typeof req.query.maxDocs === "number" ? req.query.maxDocs : undefined;
+      const maxPages =
+        typeof req.query.maxPages === "number" ? req.query.maxPages : undefined;
+      return {
+        ...(await getWikiGraphForUser(deps, req.principal!, {
+          maxDocs,
+          maxPages,
+        })),
+        request_id: req.id,
+      };
     },
   );
 

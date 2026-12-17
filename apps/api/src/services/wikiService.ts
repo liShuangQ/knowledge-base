@@ -2187,3 +2187,211 @@ export async function listWikiPages(
     },
   }));
 }
+
+// ---------------------------------------------------------------------------
+// P1-10 ③：文档 ↔ Wiki 关系图（用户侧只读聚合，节点/边逐条 PDP 过滤）
+// ---------------------------------------------------------------------------
+
+export interface WikiGraphDocNode {
+  doc_id: string;
+  /** 文档可见时的原始文件名（不可见文档整节点不出图） */
+  filename: string | null;
+  claim_count: number;
+}
+
+export interface WikiGraphPageNode {
+  page_id: string;
+  /** 交集投影标题（页面含不可见 claim 时为 null） */
+  title: string | null;
+  entity_name: string | null;
+  visible_claims: number;
+}
+
+export interface WikiGraphEdge {
+  doc_id: string;
+  page_id: string;
+  weight: number;
+}
+
+export interface WikiGraphView {
+  docs: WikiGraphDocNode[];
+  pages: WikiGraphPageNode[];
+  edges: WikiGraphEdge[];
+}
+
+/**
+ * 二部图聚合：文档 →（经 wiki_claim_source_ref）→ claim → page。
+ * PDP 过滤纪律（与 listPagesForUser/gateWikiClaims 同口径）：
+ * - 文档节点：decide read 判定 allow 才出图（不可见文档整个消失，含其全部边）
+ * - 页面节点：active claim 至少一条（其来源文档全部可见）才出图
+ * - 标题：页面全部 active claim 可见才给 title/entity_name（交集投影）
+ * 上限：文档按边数取 top N（防大租户全量渲染卡死），页面同取 top N。
+ */
+export async function getWikiGraphForUser(
+  deps: WikiServiceDeps,
+  principal: PrincipalContext,
+  opts: { maxDocs?: number; maxPages?: number } = {},
+): Promise<WikiGraphView> {
+  const maxDocs = Math.min(opts.maxDocs ?? 40, 100);
+  const maxPages = Math.min(opts.maxPages ?? 40, 100);
+
+  // 1. claim 级聚合：page → 来源文档 → 引用数（join active claim + ref）
+  const { rows: rawRows } = await deps.pool.query<{
+    page_id: string;
+    entity_name: string | null;
+    doc_id: string;
+    filename: string | null;
+  }>(
+    `SELECT c.page_id, p.entity_name, r.doc_id, v.original_filename
+       FROM wiki_claim c
+       JOIN wiki_claim_source_ref r
+         ON r.tenant_id = c.tenant_id AND r.claim_id = c.claim_id
+       JOIN wiki_page p ON p.tenant_id = c.tenant_id AND p.page_id = c.page_id
+       LEFT JOIN source_version v
+         ON v.tenant_id = r.tenant_id AND v.doc_id = r.doc_id
+        AND v.version_id = r.version_id
+      WHERE c.tenant_id = $1 AND c.state = 'active'
+        AND p.status <> 'deprecated'`,
+    [principal.tenant_id],
+  );
+  if (rawRows.length === 0) {
+    return { docs: [], pages: [], edges: [] };
+  }
+
+  // 2. 文档可见性批量判定（resourceFactsBatch + decide；缓存去重 doc_id）
+  const docIds = [...new Set(rawRows.map((r) => r.doc_id))];
+  const facts = await deps.store.resourceFactsBatch(
+    principal.tenant_id,
+    docIds,
+  );
+  const visibleDocs = new Set(
+    docIds.filter((docId) => {
+      const d = decide(
+        principal,
+        { tenant_id: principal.tenant_id, doc_id: docId, action: "read" },
+        facts.get(docId)!,
+      );
+      return d.decision === "allow";
+    }),
+  );
+
+  // 3. 组装边（只留可见文档侧的边）+ 聚合 claim 计数
+  const edgeCount = new Map<string, number>(); // `${doc}|${page}` → weight
+  const docClaimCount = new Map<string, number>();
+  const pageClaimDocs = new Map<string, Set<string>>(); // page → 贡献文档
+  const pageAllClaims = new Map<string, number>(); // page → active claim 总数
+  const filenameByDoc = new Map<string, string | null>();
+  for (const r of rawRows) {
+    pageAllClaims.set(r.page_id, (pageAllClaims.get(r.page_id) ?? 0) + 1);
+    // 非空文件名优先（同 doc 多版本行时，null 不覆盖有值）
+    if (r.filename) {
+      filenameByDoc.set(r.doc_id, r.filename);
+    } else if (!filenameByDoc.has(r.doc_id)) {
+      filenameByDoc.set(r.doc_id, null);
+    }
+    if (!visibleDocs.has(r.doc_id)) continue;
+    const key = `${r.doc_id}|${r.page_id}`;
+    edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
+    docClaimCount.set(r.doc_id, (docClaimCount.get(r.doc_id) ?? 0) + 1);
+    const set = pageClaimDocs.get(r.page_id) ?? new Set<string>();
+    set.add(r.doc_id);
+    pageClaimDocs.set(r.page_id, set);
+  }
+
+  // 4. 页面可见性：claim 的全部来源文档可见才计入该 claim（与 gateWikiClaims
+  //    的 required 语义对齐——这里用简化近似：该 ref 行的 doc 可见即计，
+  //    因 ref 行本身就是 claim×doc 粒度，required 的缺失会导致 claim 在
+  //    rawRows 里缺席，天然 fail closed）
+  //    实际用 claim 维度重算：逐 claim 检查其全部 ref 的可见性
+  const { rows: claimRefRows } = await deps.pool.query<{
+    claim_id: string;
+    ref_role: string;
+    doc_id: string;
+  }>(
+    `SELECT r.claim_id, r.ref_role, r.doc_id
+       FROM wiki_claim_source_ref r
+       JOIN wiki_claim c
+         ON c.tenant_id = r.tenant_id AND c.claim_id = r.claim_id
+      WHERE r.tenant_id = $1 AND c.state = 'active'`,
+    [principal.tenant_id],
+  );
+  const refsByClaim = new Map<string, typeof claimRefRows>();
+  for (const r of claimRefRows) {
+    const cur = refsByClaim.get(r.claim_id) ?? [];
+    cur.push(r);
+    refsByClaim.set(r.claim_id, cur);
+  }
+  const claimVisible = new Map<string, boolean>();
+  const claimPage = new Map<string, string>();
+  const { rows: claimRows } = await deps.pool.query<{
+    claim_id: string;
+    page_id: string;
+  }>(
+    `SELECT claim_id, page_id FROM wiki_claim
+      WHERE tenant_id = $1 AND state = 'active'`,
+    [principal.tenant_id],
+  );
+  for (const c of claimRows) {
+    claimPage.set(c.claim_id, c.page_id);
+    const refs = refsByClaim.get(c.claim_id) ?? [];
+    const required = refs.filter((r) => r.ref_role === "required");
+    const need = required.length > 0 ? required : refs;
+    claimVisible.set(
+      c.claim_id,
+      need.length > 0 && need.every((r) => visibleDocs.has(r.doc_id)),
+    );
+  }
+
+  // 5. 页面节点：至少一条可见 claim；title = 全部 active claim 可见（交集投影）
+  const visibleClaimsByPage = new Map<string, number>();
+  for (const [claimId, vis] of claimVisible) {
+    if (!vis) continue;
+    const pageId = claimPage.get(claimId);
+    if (!pageId) continue;
+    visibleClaimsByPage.set(pageId, (visibleClaimsByPage.get(pageId) ?? 0) + 1);
+  }
+  const pageRows = [...new Set(rawRows.map((r) => r.page_id))].map((pageId) => {
+    const sample = rawRows.find((r) => r.page_id === pageId)!;
+    const vis = visibleClaimsByPage.get(pageId) ?? 0;
+    const total = pageAllClaims.get(pageId) ?? 0;
+    return {
+      page_id: pageId,
+      entity_name: sample.entity_name,
+      visible_claims: vis,
+      // 交集投影：全部可见才给标题
+      title: vis >= total && total > 0 ? sample.entity_name : null,
+    };
+  });
+  const pages = pageRows
+    .filter((p) => p.visible_claims > 0)
+    .sort((a, b) => b.visible_claims - a.visible_claims)
+    .slice(0, maxPages);
+
+  // 6. 文档节点：按边数排序取 top N
+  const docs = [...docClaimCount.entries()]
+    .map(([doc_id, claim_count]) => ({
+      doc_id,
+      filename: filenameByDoc.get(doc_id) ?? null,
+      claim_count,
+    }))
+    .sort((a, b) => b.claim_count - a.claim_count)
+    .slice(0, maxDocs);
+
+  // 7. 边：只保留两端都在图里的
+  const pageIdsInGraph = new Set(pages.map((p) => p.page_id));
+  const docIdsInGraph = new Set(docs.map((d) => d.doc_id));
+  const edges = [...edgeCount.entries()]
+    .map(([key, weight]) => {
+      const sep = key.indexOf("|");
+      return {
+        doc_id: key.slice(0, sep) as string,
+        page_id: key.slice(sep + 1) as string,
+        weight,
+      };
+    })
+    .filter(
+      (e) => pageIdsInGraph.has(e.page_id) && docIdsInGraph.has(e.doc_id),
+    );
+
+  return { docs, pages, edges };
+}
