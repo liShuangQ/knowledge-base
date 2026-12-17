@@ -36,6 +36,7 @@ import type { RunnerDeps } from "./services/runner.js";
 import { registerAuth } from "./plugins/auth.js";
 import { healthRoutes, type Checkers } from "./routes/health.js";
 import { meRoutes } from "./routes/me.js";
+import { notificationRoutes } from "./routes/notification.js";
 import { adminRoutes } from "./routes/admin.js";
 import { adminIdentityRoutes } from "./routes/adminIdentity.js";
 import { spaceRoutes } from "./routes/spaces.js";
@@ -66,6 +67,11 @@ import {
   recheckWikiAclForDoc,
   type WikiServiceDeps,
 } from "./services/wikiService.js";
+import {
+  handleQualityReviewRequiredForNotify,
+  handleVersionParseFailedForNotify,
+  handleVersionPublishedForNotify,
+} from "./services/notificationService.js";
 import {
   buildRerankerFromEnv,
   type QueryServiceDeps,
@@ -323,14 +329,25 @@ export async function buildApp(
         await handleAclReplaced(indexDeps, event);
         await handleAclReplacedForWiki(wikiDeps, event);
       },
-      // Step 9：DocumentPublished → 异步编译（§8.2）
-      "version.published": (event) =>
-        handleVersionPublishedForWiki(wikiDeps, event),
+      // Step 9：DocumentPublished → 异步编译（§8.2）+ P0-5 通知（上传者定向）
+      "version.published": async (event) => {
+        await handleVersionPublishedForWiki(wikiDeps, event);
+        await handleVersionPublishedForNotify(pool, event).catch(
+          () => undefined,
+        );
+      },
       // 删除/撤版 → Wiki 立即失效（priority=1，先于普通摄入）
       "document.tombstoned": (event) =>
         handleDocumentTombstonedForWiki(wikiDeps, event),
       "version.retired": (event) =>
         handleVersionRetiredForWiki(wikiDeps, event),
+      // P0-5 通知中心（事件 → 站内通知；失败不阻塞既有消费链）
+      "version.quality_review_required": (event) =>
+        handleQualityReviewRequiredForNotify(pool, event).catch(
+          () => undefined,
+        ),
+      "version.parse_failed": (event) =>
+        handleVersionParseFailedForNotify(pool, event).catch(() => undefined),
     },
     onClamdUnavailable: async (job, err) => {
       const p = (job.payload ?? {}) as Record<string, string | undefined>;
@@ -348,6 +365,8 @@ export async function buildApp(
 
   await app.register(healthRoutes, { prefix: "/", checkers: opts.checkers });
   await app.register(meRoutes);
+  // 产品化 P0-5：站内通知（收件箱/未读数/已读）
+  await app.register(notificationRoutes, { pool });
   await app.register(accessRoutes, { store, pool });
   await app.register(documentsRoutes, {
     store,
