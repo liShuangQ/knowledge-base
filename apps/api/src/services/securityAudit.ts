@@ -50,6 +50,8 @@ export type SecurityAuditAction =
   | "document.purged"
   // ADR-0009：平台级操作（索引重建入队等全局副作用，含 force 标记）
   | "platform.rebuild"
+  // 产品化 P1-13：租户禁用/启用（平台级全局副作用；只记目标租户与状态）
+  | "platform.tenant_status"
   // 对抗性审查 N1（2026-12-15）：评测中心治理动作。用例集是 CI 门禁
   // （eval-ci）的判定输入——无审计则可被无痕篡改。只记 id/名称摘要/条数/
   // sha 指纹与 provider 模式，用例内容一律不进审计。

@@ -29,7 +29,9 @@ import {
   getQuota,
   GovernanceValidationError,
   listQualityReviewItems,
+  listTenantsForPlatform,
   setQuota,
+  setTenantStatus,
   updateGovernance,
   type QualityReviewStatus,
 } from "../services/governanceService.js";
@@ -919,6 +921,79 @@ export const governanceRoutes: FastifyPluginAsync<
         },
       });
       return { job_id: job.id, request_id: req.id };
+    },
+  );
+
+  app.get(
+    "/admin/platform/tenants",
+    {
+      // P1-13：租户列表是全局数据（ADR-0009）——租户级 kb-admin 不得看到其它租户
+      preHandler: [app.authenticate, app.requirePlatform],
+      schema: {
+        description:
+          "租户列表与用量汇总（平台级 kb-platform；ADR-0009 全局数据）",
+      },
+    },
+    async (req) => {
+      const items = await listTenantsForPlatform(pool);
+      return { items, request_id: req.id };
+    },
+  );
+
+  app.put<{
+    Params: { tenantId: string };
+    Body: { status: "active" | "disabled" };
+  }>(
+    "/admin/platform/tenants/:tenantId/status",
+    {
+      preHandler: [app.authenticate, app.requirePlatform],
+      schema: {
+        description:
+          "租户禁用/启用（平台级 kb-platform）。禁用后该租户全部认证即刻 403" +
+          "（resolvePrincipal 既有检查），已有 token 立即失效",
+        params: {
+          type: "object",
+          required: ["tenantId"],
+          properties: { tenantId: { type: "string", minLength: 1 } },
+        },
+        body: {
+          type: "object",
+          required: ["status"],
+          properties: {
+            status: { type: "string", enum: ["active", "disabled"] },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req, reply) => {
+      const item = await setTenantStatus(
+        pool,
+        req.params.tenantId,
+        req.body.status,
+      );
+      if (!item) {
+        reply.code(404);
+        return {
+          error: {
+            code: "not_found",
+            message: "租户不存在",
+            request_id: req.id,
+          },
+        };
+      }
+      // 平台操作留痕（同 platform.rebuild 口径）：谁在何时禁用/启用了哪个租户
+      await writeSecurityAudit(pool, {
+        tenant_id: req.principal!.tenant_id,
+        principal_id: req.principal!.principal_id,
+        action: "platform.tenant_status",
+        resource_type: "tenant",
+        resource_id: req.params.tenantId,
+        decision: "changed",
+        reason: `status=${req.body.status}`,
+        request_id: req.id,
+      });
+      return { ...item, request_id: req.id };
     },
   );
 

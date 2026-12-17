@@ -644,6 +644,78 @@ export async function setQuota(
   return info!;
 }
 
+// ---- P1-13：租户管理控制台（kb-platform，ADR-0009 全局数据口径） ----
+
+export interface TenantListItem {
+  tenant_id: string;
+  name: string;
+  status: string;
+  quota_total_bytes: number;
+  quota_max_files: number;
+  used_bytes: number;
+  used_files: number;
+  created_at: string;
+}
+
+/** 租户列表 + 用量汇总（单查询聚合，平台视角跨租户）
+ *  排序：有业务数据的租户在前（used_files desc），零数据的沉底——
+ *  测试残留租户（t-* 系列零文件）不会刷屏真实租户视图 */
+export async function listTenantsForPlatform(
+  pool: Pool,
+): Promise<TenantListItem[]> {
+  const { rows } = await pool.query<{
+    tenant_id: string;
+    name: string;
+    status: string;
+    quota_total_bytes: string;
+    quota_max_files: number;
+    used_bytes: string;
+    used_files: string;
+    created_at: Date;
+  }>(
+    `SELECT t.tenant_id, t.name, t.status, t.quota_total_bytes, t.quota_max_files,
+            COALESCE(u.used_bytes, 0) AS used_bytes,
+            COALESCE(u.used_files, 0) AS used_files,
+            t.created_at
+       FROM tenant t
+       LEFT JOIN (
+         SELECT tenant_id, SUM(size_bytes) AS used_bytes, COUNT(*) AS used_files
+         FROM source_version GROUP BY tenant_id
+       ) u ON u.tenant_id = t.tenant_id
+      ORDER BY COALESCE(u.used_files, 0) DESC, t.created_at ASC`,
+  );
+  return rows.map((r) => ({
+    tenant_id: r.tenant_id,
+    name: r.name,
+    status: r.status,
+    quota_total_bytes: Number(r.quota_total_bytes),
+    quota_max_files: Number(r.quota_max_files),
+    used_bytes: Number(r.used_bytes),
+    used_files: Number(r.used_files),
+    created_at: new Date(r.created_at).toISOString(),
+  }));
+}
+
+/**
+ * 租户禁用/启用（kb-platform）。
+ * 禁用语义沿 resolvePrincipal 的既有检查：非 active 租户的所有认证请求
+ * 直接 403（TenantUnavailableError）——已有 token 即刻失效，无需逐 token 吊销。
+ */
+export async function setTenantStatus(
+  pool: Pool,
+  tenantId: string,
+  status: "active" | "disabled",
+): Promise<TenantListItem | null> {
+  const { rows } = await pool.query<{ tenant_id: string }>(
+    `UPDATE tenant SET status = $2, updated_at = now()
+      WHERE tenant_id = $1 RETURNING tenant_id`,
+    [tenantId, status],
+  );
+  if (rows.length === 0) return null;
+  const list = await listTenantsForPlatform(pool);
+  return list.find((t) => t.tenant_id === tenantId) ?? null;
+}
+
 // ---- Step 4：质量复核队列（低置信度/关键对象待人工复核；kb-admin 裁决） ----
 
 export type QualityReviewStatus = "pending" | "approved" | "rejected";
