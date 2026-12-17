@@ -189,6 +189,19 @@ export interface EvidenceDetail extends EvidenceItemView {
   version_fallback: boolean;
 }
 
+/** P1-12 可见性自查：PDP 对当前主体的读取判定（allow 响应） */
+export interface AccessCheckResult {
+  decision: "allow";
+  doc_id: string;
+  matched?: {
+    principal_type: "user" | "group" | "tenant";
+    principal_id: string;
+    effect: "allow";
+  };
+  authz_generation: number;
+  request_id: string;
+}
+
 export interface AclEntry {
   principal_type: "user" | "group" | "tenant";
   principal_id: string;

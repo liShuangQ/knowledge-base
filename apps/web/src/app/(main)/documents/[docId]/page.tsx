@@ -1,6 +1,7 @@
 /**
  * 文档详情：manifest 可见性状态 + 版本全状态机可视化（uploaded→…→published，
- * 分叉/终态以徽标呈现）+ 扫描/解析质量信息。非终态版本自动轮询刷新。
+ * 分叉/终态以徽标呈现）+ 扫描/解析质量信息 + 可见性自查（P1-12：我为什么
+ * 能看到这份文档——组来源/个人授权/租户规则）。非终态版本自动轮询刷新。
  * 404 = 不存在或无权访问（API 侧 PDP，deny 与缺失同形）。
  */
 import { ApiError, apiJson } from "@/lib/api";
@@ -12,9 +13,29 @@ import {
   statusLabel,
 } from "@/lib/constants";
 import { formatBytes, formatTime } from "@/lib/format";
-import type { DocumentDetail, DocumentPreview, VersionView } from "@/lib/types";
+import type {
+  AccessCheckResult,
+  DocumentDetail,
+  DocumentPreview,
+  VersionView,
+} from "@/lib/types";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { ApiErrorState, NotFound, StatusBadge } from "@/components/ui";
+
+/** P1-12：把 PDP matched 规则翻成用户语言（不暴露规则细节之外的策略面） */
+function matchedReason(m: AccessCheckResult["matched"]): string {
+  if (!m) return "由默认授权策略允许（未匹配到显式规则）";
+  if (m.principal_type === "group") {
+    return `因为你所在用户组 ${m.principal_id.replace(/^group:/, "")} 的授权`;
+  }
+  if (m.principal_type === "user") {
+    return "因为你本人被单独授权";
+  }
+  if (m.principal_type === "tenant") {
+    return "因为本租户全员可见";
+  }
+  return `由授权规则（${m.principal_type}）允许`;
+}
 
 export const dynamic = "force-dynamic";
 
@@ -172,6 +193,13 @@ export default async function DocumentDetailPage({
             { token: session.access_token },
           ).catch(() => null)
         : null;
+    // P1-12 可见性自查：仅在文档可见时取（blocked 文档 PDP 会 deny，面板无意义）
+    const access = !doc.manifest.blocked
+      ? await apiJson<AccessCheckResult>(
+          `/resources/${encodeURIComponent(docId)}/access`,
+          { token: session.access_token },
+        ).catch(() => null)
+      : null;
     return (
       <div>
         <AutoRefresh enabled={stillMoving} />
@@ -199,6 +227,28 @@ export default async function DocumentDetailPage({
             {stillMoving ? " · 状态流转中，页面自动刷新" : ""}
           </div>
         )}
+
+        {/* P1-12 可见性自查：我为什么能看到这份文档（折叠；allow 侧才展示） */}
+        {access && access.decision === "allow" ? (
+          <details className="card home-perm" style={{ margin: "12px 0" }}>
+            <summary>
+              我为什么能看到这份文档？
+              <span className="hint">PDP 实时判定 · 点击展开</span>
+            </summary>
+            <div className="kv">
+              <span>
+                <span className="k">判定：</span>
+                {matchedReason(access.matched)}
+              </span>
+              <span className="nav-user-sub" style={{ fontSize: 12 }}>
+                <span className="k">说明：</span>
+                授权变更（如移出用户组、策略收紧）后此判定立即失效，未授权
+                内容不会出现在检索、答案与日志中。搜不到其他文档时，常见原因是
+                未授权或文档已删除/过期。
+              </span>
+            </div>
+          </details>
+        ) : null}
 
         <div className="card">
           <h2 className="card-title">
