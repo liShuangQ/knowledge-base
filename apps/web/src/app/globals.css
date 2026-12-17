@@ -405,6 +405,40 @@ code {
   text-decoration: none;
 }
 
+/* ---- P1-11：运维观测指标网格 ---- */
+.ops-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+}
+
+.ops-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ops-metric.warn {
+  border-color: rgba(159, 71, 62, 0.4);
+  background: rgba(159, 71, 62, 0.05);
+}
+
+.ops-metric-num {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.ops-metric-label {
+  font-size: var(--text-label);
+  color: var(--text-muted);
+}
+
 /* ---- P1-9：查询阶段条 ---- */
 .stagebar {
   background: var(--surface);

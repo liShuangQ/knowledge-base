@@ -1,9 +1,10 @@
-/** 运维（admin）：任务队列（含死信重试）、outbox、租户配额、索引重建、授权代际操作 */
+/** 运维（admin）：系统观测（kb-platform）、任务队列（含死信重试）、outbox、租户配额、索引重建、授权代际操作 */
 import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
 import { formatBytes, formatTime } from "@/lib/format";
-import type { JobItem, QuotaInfo } from "@/lib/types";
+import type { JobItem, OutboxItem, QuotaInfo } from "@/lib/types";
 import { OpsActions, QuotaForm, RetryButton } from "./OpsActions";
+import { TelemetryPanel } from "@/components/TelemetryPanel";
 import { ApiErrorState } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -11,30 +12,79 @@ export const dynamic = "force-dynamic";
 export default async function OpsPage() {
   const session = await requireSession();
   const tenantId = session.me?.tenant_id ?? "";
+  const isPlatform = session.me?.roles?.includes("kb-platform") ?? false;
   try {
-    const [jobs, quota] = await Promise.all([
+    // outbox 只读视图（H1 加固：限本租户；telemetry 面板单独走客户端轮询）
+    const fetches: [
+      Promise<{ items: JobItem[] }>,
+      Promise<QuotaInfo>,
+      Promise<{ items: OutboxItem[] }>,
+    ] = [
       apiJson<{ items: JobItem[] }>("/admin/jobs?limit=100", {
         token: session.access_token,
       }),
       apiJson<QuotaInfo>(`/admin/quotas/${encodeURIComponent(tenantId)}`, {
         token: session.access_token,
       }),
-    ]);
+      apiJson<{ items: OutboxItem[] }>("/admin/outbox?limit=30", {
+        token: session.access_token,
+      }),
+    ];
+    const [jobs, quota, outbox] = await Promise.all(fetches);
     return (
       <div>
         <div className="page-head">
           <h1 className="page-title">运维</h1>
-          <p className="page-sub">任务队列、租户配额、索引重建与授权代际操作</p>
+          <p className="page-sub">
+            系统观测、任务队列、outbox、租户配额、索引重建与授权代际操作
+          </p>
         </div>
+        {isPlatform ? <TelemetryPanel /> : null}
         <div className="card">
           <h2 className="card-title">
             授权代际与索引重建
             <span className="hint">authz_generation 操作入口（缓存失效）</span>
           </h2>
-          <OpsActions
-            tenantId={tenantId}
-            isPlatform={session.me?.roles?.includes("kb-platform") ?? false}
-          />
+          <OpsActions tenantId={tenantId} isPlatform={isPlatform} />
+        </div>
+
+        <div className="card" style={{ overflowX: "auto" }}>
+          <h2 className="card-title">
+            Outbox 事件（最近 30）
+            <span className="hint">租户内事件投递记录（未处理=待分发）</span>
+          </h2>
+          {outbox.items.length === 0 ? (
+            <p className="muted">暂无 outbox 事件</p>
+          ) : (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>事件类型</th>
+                  <th>状态</th>
+                  <th>创建时间</th>
+                  <th>处理时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {outbox.items.map((e) => (
+                  <tr key={e.id}>
+                    <td>{e.id}</td>
+                    <td className="mono">{e.event_type}</td>
+                    <td>
+                      <span
+                        className={`badge ${e.processed_at ? "ok" : "muted"}`}
+                      >
+                        {e.processed_at ? "已分发" : "待分发"}
+                      </span>
+                    </td>
+                    <td className="muted">{formatTime(e.created_at)}</td>
+                    <td className="muted">{formatTime(e.processed_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
 
         <div className="card" style={{ overflowX: "auto" }}>

@@ -296,6 +296,15 @@ export interface JobItem {
   last_error: string | null;
 }
 
+export interface OutboxItem {
+  id: number;
+  tenant_id: string;
+  event_type: string;
+  payload: Record<string, unknown> | null;
+  processed_at: string | null;
+  created_at: string;
+}
+
 export interface FeedbackReviewItem {
   feedback_id: string;
   tenant_id: string;
