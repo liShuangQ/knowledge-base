@@ -23,7 +23,13 @@ class EgressDeniedError(RuntimeError):
 
 
 def assert_egress_allowed(url: str) -> None:
-    """与 TS 侧 assertEgressAllowed 同语义：内网/私有段放行，公网需显式白名单。"""
+    """与 TS 侧 assertEgressAllowed 同语义：内网/私有段放行，公网需显式白名单。
+
+    R5 修复：IPv6 字面量单独裁决——除 ::1 回环与 ::ffff:私有IPv4 映射外，
+    其余 IPv6（含公网与 fe80/fc00 私有段）一律 fail closed，只能靠
+    EGRESS_ALLOWED_HOSTS 显式授权（与 TS 侧 ipv6Verdict 同口径）。
+    urllib 的 hostname 属性返回去方括号形式（2606:4700::1111）。
+    """
     try:
         parsed = urllib.parse.urlparse(url)
         host = (parsed.hostname or "").lower()
@@ -31,8 +37,35 @@ def assert_egress_allowed(url: str) -> None:
         raise EgressDeniedError(f"出网 URL 无法解析: {url}") from err
     if not host:
         raise EgressDeniedError(f"出网 URL 缺少主机名: {url}")
-    if host == "::1":
-        return
+    if ":" in host:
+        # IPv6 字面量（服务名不含冒号）：仅回环与 IPv4 映射私有段放行
+        if host == "::1":
+            return
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
+            addr = None
+        if addr is not None:
+            if addr.version == 6:
+                # ::ffff:a.b.c.d（IPv4 映射）：按映射后的 IPv4 段裁决
+                if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+                    if addr.ipv4_mapped.is_private or addr.ipv4_mapped.is_loopback:
+                        return
+                # 其余 IPv6（公网与私有段）fail closed——显式列入白名单才放行
+            else:  # pragma: no cover —— hostname 含冒号且解析为 IPv4 不会出现
+                if addr.is_private or addr.is_loopback:
+                    return
+        allow = {
+            h.strip().lower()
+            for h in os.environ.get("EGRESS_ALLOWED_HOSTS", "").split(",")
+            if h.strip()
+        }
+        netloc = url.split("//", 1)[-1].split("/", 1)[0].split("?", 1)[0].lower()
+        if host in allow or netloc in allow:
+            return
+        raise EgressDeniedError(
+            f"出网被拒绝：{host} 未列入 EGRESS_ALLOWED_HOSTS（数据出境需显式授权）"
+        )
     try:
         addr = ipaddress.ip_address(host)
         if addr.is_private or addr.is_loopback:
