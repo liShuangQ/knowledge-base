@@ -156,10 +156,7 @@ function WikiGraph({ graph }: { graph: WikiGraphView }) {
                     fontSize="11"
                     fill="#0a2540"
                   >
-                    {truncate(
-                      p.title ?? p.entity_name ?? "知识页（标题不可见）",
-                      20,
-                    )}
+                    {truncate(p.title ?? "知识页（标题不可见）", 20)}
                   </text>
                   <text
                     x={rightX + 8}
