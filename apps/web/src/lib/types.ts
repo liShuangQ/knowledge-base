@@ -155,6 +155,8 @@ export interface QueryResult {
   gaps: string[];
   conflicts: { description: string; evidence_ids: string[] }[];
   evidence: EvidenceItemView[];
+  /** P1-10：Wiki 上下文（queryService 已组装；旧响应可能无此字段） */
+  wiki?: WikiContextItemView[];
   meta: {
     route: string;
     index_generation: string | null;
@@ -323,6 +325,53 @@ export interface TenantListItem {
   used_bytes: number;
   used_files: number;
   created_at: string;
+}
+
+export interface WikiPageItem {
+  page_id: string;
+  entity_name: string | null;
+  security_domain: string;
+  status: string;
+  page_version: number;
+  title: string | null;
+  visible_claims: number;
+  total_active_claims: number;
+}
+
+export interface WikiPageProjection {
+  page_id: string;
+  entity_name: string | null;
+  security_domain: string;
+  status: string;
+  page_version: number;
+  title: string | null;
+  summary: string | null;
+  title_visible: boolean;
+  claims: {
+    claim_id: string;
+    text: string;
+    sources: { doc_id: string; version_id: string; role: string }[];
+  }[];
+}
+
+export interface WikiContextItemView {
+  claim_id: string;
+  page_id: string;
+  entity_name: string;
+  page_title: string | null;
+  text: string;
+  sources: { doc_id: string; version_id: string }[];
+}
+
+export interface WikiGraphView {
+  docs: { doc_id: string; filename: string | null; claim_count: number }[];
+  pages: {
+    page_id: string;
+    title: string | null;
+    entity_name: string | null;
+    visible_claims: number;
+  }[];
+  edges: { doc_id: string; page_id: string; weight: number }[];
 }
 
 export interface FeedbackReviewItem {

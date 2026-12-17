@@ -439,6 +439,128 @@ code {
   color: var(--text-muted);
 }
 
+/* ---- P1-10：Wiki 用户阅读面 ---- */
+.wiki-search {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 16px;
+  max-width: 420px;
+}
+
+.wiki-search input {
+  flex: 1;
+}
+
+.wiki-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.wiki-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-cards);
+  box-shadow: var(--shadow-card);
+  text-decoration: none;
+  color: var(--text);
+}
+
+.wiki-card:hover {
+  border-color: rgba(99, 91, 255, 0.4);
+}
+
+.wiki-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wiki-card-title {
+  font-weight: 600;
+  font-size: var(--text-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-card-meta {
+  font-size: var(--text-label);
+  color: var(--text-muted);
+}
+
+.wiki-summary {
+  font-size: var(--text-body);
+  line-height: 1.7;
+  color: var(--text);
+  margin: 0 0 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.wiki-claims {
+  list-style: decimal inside;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wiki-claim-text {
+  margin: 0 0 6px;
+  font-size: var(--text-body);
+  line-height: 1.7;
+}
+
+.wiki-claim-sources {
+  font-size: var(--text-label);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wiki-src {
+  color: var(--primary);
+  text-decoration: none;
+  font-size: var(--text-label);
+  border-bottom: 1px dashed rgba(99, 91, 255, 0.4);
+}
+
+.wiki-src:hover {
+  color: var(--primary-hover);
+}
+
+.wiki-inline-link {
+  color: var(--primary);
+  text-decoration: none;
+  white-space: nowrap;
+  margin-left: 6px;
+}
+
+.wiki-inline-link:hover {
+  color: var(--primary-hover);
+}
+
+.page-back {
+  font-size: var(--text-label);
+  color: var(--text-muted);
+  text-decoration: none;
+  display: inline-block;
+  margin-bottom: 6px;
+}
+
+.page-back:hover {
+  color: var(--primary);
+}
+
 /* ---- P1-13：租户管理控制台 ---- */
 .tenant-actions {
   display: flex;

@@ -46,6 +46,7 @@ export const USER_NAV: NavGroup = {
   items: [
     { href: "/ask", label: "知识问答", icon: "ask" },
     { href: "/documents", label: "文档库", icon: "docs" },
+    { href: "/wiki", label: "Wiki 知识库", icon: "wiki" },
   ],
 };
 

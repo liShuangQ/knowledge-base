@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { StageBar } from "@/components/StageBar";
 import { apiCall, jsonBody } from "@/lib/client";
@@ -359,6 +360,32 @@ export function AskPanel({
                         </li>
                       ))}
                     </ul>
+                  </div>
+                ) : null}
+                {result.wiki && result.wiki.length > 0 ? (
+                  <div className="section-divider">
+                    <strong>相关知识（Wiki · {result.wiki.length} 条）</strong>
+                    <p
+                      className="muted"
+                      style={{ fontSize: 12, margin: "4px 0 8px" }}
+                    >
+                      从已发布文档汇编的知识页中，与该问题相关的知识点
+                    </p>
+                    <ol className="wiki-claims">
+                      {result.wiki.map((w) => (
+                        <li key={w.claim_id} className="wiki-claim">
+                          <p className="wiki-claim-text">{w.text}</p>
+                          <div className="wiki-claim-sources">
+                            <Link
+                              href={`/wiki?select=${encodeURIComponent(w.page_id)}`}
+                              className="wiki-src"
+                            >
+                              {w.page_title ?? w.entity_name}（知识页）
+                            </Link>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
                   </div>
                 ) : null}
                 {result.conflicts.length > 0 ? (

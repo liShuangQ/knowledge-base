@@ -160,6 +160,7 @@ export function Sidebar({
       <nav className="nav-links sb-nav" aria-label="主导航">
         {navItem({ href: "/", label: "知识问答", icon: "ask" })}
         {navItem({ href: "/documents", label: "文档库", icon: "docs" })}
+        {navItem({ href: "/wiki", label: "Wiki 知识库", icon: "wiki" })}
 
         {isAdmin ? (
           <>
