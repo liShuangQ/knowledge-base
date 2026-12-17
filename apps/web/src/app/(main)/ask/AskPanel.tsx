@@ -277,6 +277,40 @@ export function AskPanel({
                     result.refusal_reason}
                 </div>
               </div>
+            ) : result.mode === "degraded" ? (
+              <div className="card answer-block">
+                <div className="alert warn">
+                  AI 生成暂不可用——以下为证据原文摘录（未经 AI 综合），每条仍可
+                  点开证据验证；生成服务恢复后将恢复完整回答。
+                </div>
+                <SafeMarkdown text={result.answer ?? ""} />
+                <div className="section-divider">
+                  <strong>引用声明（{result.claims.length}）</strong>
+                  <ol style={{ marginTop: 8, paddingLeft: 20 }}>
+                    {result.claims.map((c, i) => (
+                      <li key={i} style={{ marginBottom: 8 }}>
+                        {c.text}
+                        <span className="claim-evidence">
+                          {c.evidence_ids.map((id, j) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className="chip-btn"
+                              title="打开证据"
+                              onClick={() => {
+                                const ev = evidenceOf(id);
+                                if (ev) void openEvidence(ev);
+                              }}
+                            >
+                              [{i + 1}-{j + 1}]
+                            </button>
+                          ))}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              </div>
             ) : (
               <div className="card answer-block">
                 <div

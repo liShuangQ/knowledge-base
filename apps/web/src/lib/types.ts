@@ -145,7 +145,9 @@ export interface EvidenceItemView {
 
 export interface QueryResult {
   query_id: string;
-  mode: "answer" | "partial" | "refusal";
+  /** P1-8：degraded = 生成服务不可用时回退确定性证据摘录（UI 必须明示降级） */
+  mode: "answer" | "partial" | "refusal" | "degraded";
+  degraded?: boolean;
   refusal_reason: string | null;
   answer: string | null;
   answer_hash: string;
