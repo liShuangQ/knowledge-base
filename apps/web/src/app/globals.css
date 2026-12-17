@@ -594,16 +594,160 @@ code {
   padding: 0 24px;
 }
 
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .topbar-crumb {
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
 
+/* ---- P0-5：顶栏通知铃铛 ---- */
+.notif-root {
+  position: relative;
+}
+
+.notif-bell {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.notif-bell:hover {
+  border-color: rgba(99, 91, 255, 0.4);
+}
+
+.notif-badge {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #b3251e;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.notif-panel {
+  position: absolute;
+  top: 42px;
+  right: 0;
+  width: 340px;
+  max-height: 420px;
+  overflow: hidden auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-cards);
+  box-shadow: var(--shadow-card);
+  z-index: 60;
+}
+
+.notif-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.notif-title {
+  font-weight: 600;
+  font-size: var(--text-body);
+}
+
+.notif-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: var(--text-label);
+}
+
+.notif-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 1px solid rgba(10, 37, 64, 0.05);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notif-item:hover {
+  background: rgba(99, 91, 255, 0.04);
+}
+
+.notif-item.unread {
+  background: rgba(99, 91, 255, 0.06);
+}
+
+.notif-item.unread:hover {
+  background: rgba(99, 91, 255, 0.1);
+}
+
+.notif-ic {
+  flex: none;
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.notif-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.notif-text {
+  font-size: var(--text-label);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.notif-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.notif-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  margin-top: 5px;
+}
+
 /* 用户菜单：身份上下文收纳进头像下拉 */
 .avatar-menu {
   position: relative;
-  margin-left: auto;
 }
 
 .avatar-btn {

@@ -305,6 +305,15 @@ export interface OutboxItem {
   created_at: string;
 }
 
+export interface NotificationItem {
+  id: number;
+  type: string;
+  title: string;
+  doc_id: string | null;
+  created_at: string;
+  read: boolean;
+}
+
 export interface FeedbackReviewItem {
   feedback_id: string;
   tenant_id: string;
