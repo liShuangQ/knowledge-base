@@ -67,6 +67,7 @@ export const GOV_SECTIONS: NavItem[] = [
   { href: "/admin/spaces", label: "空间管理", icon: "folder" },
   { href: "/admin/identity", label: "身份与权限", icon: "users" },
   { href: "/admin/access", label: "授权矩阵", icon: "lock" },
+  { href: "/admin/tenants", label: "租户管理", icon: "ops" },
   { href: "/admin/ops", label: "运维", icon: "ops" },
   { href: "/admin/eval", label: "评测中心", icon: "chart" },
 ];

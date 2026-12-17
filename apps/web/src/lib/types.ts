@@ -314,6 +314,17 @@ export interface NotificationItem {
   read: boolean;
 }
 
+export interface TenantListItem {
+  tenant_id: string;
+  name: string;
+  status: string;
+  quota_total_bytes: number;
+  quota_max_files: number;
+  used_bytes: number;
+  used_files: number;
+  created_at: string;
+}
+
 export interface FeedbackReviewItem {
   feedback_id: string;
   tenant_id: string;

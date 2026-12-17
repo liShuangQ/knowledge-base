@@ -439,6 +439,29 @@ code {
   color: var(--text-muted);
 }
 
+/* ---- P1-13：租户管理控制台 ---- */
+.tenant-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quota-bar {
+  height: 6px;
+  background: rgba(10, 37, 64, 0.08);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-top: 4px;
+  max-width: 160px;
+}
+
+.quota-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  border-radius: 3px;
+}
+
 /* ---- P1-9：查询阶段条 ---- */
 .stagebar {
   background: var(--surface);

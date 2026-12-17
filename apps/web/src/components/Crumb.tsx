@@ -13,6 +13,7 @@ const CRUMBS: { prefix: string; label: string }[] = [
   { prefix: "/admin/identity", label: "治理中心 / 身份与权限" },
   { prefix: "/admin/access", label: "治理中心 / 授权矩阵" },
   { prefix: "/admin/eval", label: "治理中心 / 评测中心" },
+  { prefix: "/admin/tenants", label: "治理中心 / 租户管理" },
   { prefix: "/admin/ops", label: "治理中心 / 运维" },
   { prefix: "/admin", label: "治理中心 / 文档治理" },
   { prefix: "/documents/", label: "文档库 / 文档详情" },
