@@ -37,6 +37,15 @@ const TENANT = "tenant:a";
 const tag = Date.now().toString(36);
 const DOC = `doc:purge-${tag}`;
 const DOC_QUOTA = `doc:purge-q-${tag}`;
+const DOC_MV = `doc:purge-mv-${tag}`;
+const DOC_FAIL = `doc:purge-fail-${tag}`;
+const ALL_TEST_DOCS = [
+  DOC,
+  DOC_QUOTA,
+  DOC_MV,
+  DOC_FAIL,
+  `doc:purge-replay-${tag}`,
+];
 const MARK = `清除标记${tag}`;
 const FIN = {
   principal_type: "group",
@@ -164,38 +173,36 @@ d("回收站清除（集成，ADR-0008 §4 批次4）", () => {
     const os = new OpenSearchClient(process.env["OPENSEARCH_NODE"]!);
     const deps = makeIndexDeps(pool, os);
     // purged 文档 source_version 已删——清理用 ON CONFLICT 容错（cleanupDocs 对空表无害）
-    await cleanupDocs(deps, TENANT, [DOC, DOC_QUOTA]).catch(() => undefined);
+    await cleanupDocs(deps, TENANT, ALL_TEST_DOCS).catch(() => undefined);
     await db.query(
       `DELETE FROM job WHERE tenant_id = $1 AND payload->>'doc_id' = ANY($2)`,
-      [TENANT, [DOC, DOC_QUOTA]],
+      [TENANT, ALL_TEST_DOCS],
     );
     await db.query(
       `DELETE FROM job WHERE tenant_id = 'system' AND job_type = 'purge_due'`,
     );
-    await db.query(
-      `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_id LIKE $2`,
-      [TENANT, `${DOC}%`],
-    );
-    await db.query(
-      `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_id LIKE $2`,
-      [TENANT, `${DOC_QUOTA}%`],
-    );
+    for (const d of ALL_TEST_DOCS) {
+      await db.query(
+        `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_id LIKE $2`,
+        [TENANT, `${d}%`],
+      );
+    }
     // journal/audit 是追加-only：用 replica 模式清测试行（运维路径，非应用路径）
     await db.query(`SET session_replication_role = replica`);
     await db.query(
       `DELETE FROM revocation_journal WHERE tenant_id = $1 AND doc_id = ANY($2)`,
-      [TENANT, [DOC, DOC_QUOTA, `doc:purge-replay-${tag}`]],
+      [TENANT, ALL_TEST_DOCS],
     );
     await db.query(
       `DELETE FROM security_audit_log WHERE tenant_id = $1 AND resource_id = ANY($2) AND action = 'document.purged'`,
-      [TENANT, [DOC, DOC_QUOTA, `doc:purge-replay-${tag}`]],
+      [TENANT, ALL_TEST_DOCS],
     );
     await db.query(`SET session_replication_role = DEFAULT`);
     // 清除测试的登记置回 deleted 语义没必要——直接删行（replica 模式绕追加检查）
     await db.query(`SET session_replication_role = replica`);
     await db.query(
       `DELETE FROM document_deletion WHERE tenant_id = $1 AND doc_id = ANY($2)`,
-      [TENANT, [DOC, DOC_QUOTA, `doc:purge-replay-${tag}`]],
+      [TENANT, ALL_TEST_DOCS],
     );
     await db.query(`SET session_replication_role = DEFAULT`);
     await db.query(
@@ -240,6 +247,127 @@ d("回收站清除（集成，ADR-0008 §4 批次4）", () => {
         },
       ),
     ).rejects.toThrow("保留期未满");
+  });
+
+  it("R2 回归：多版本文档清除删全部版本对象（superseded 旧版本不残留）", async () => {
+    // 两版种子：v1 superseded、v2 当前；两个对象都真实写入
+    const mvDoc = `doc:purge-mv-${tag}`;
+    await seedWithObject(mvDoc, `ver:purge-mv-v1-${tag}`);
+    // 补第二版本（superseded v1）——直插 source_version + 对象（绕过上传管线，
+    // 只验证清除取全量 key 的行为）
+    const key1 = (
+      await db.query<{ storage_key: string }>(
+        `SELECT storage_key FROM source_version
+          WHERE tenant_id = $1 AND doc_id = $2`,
+        [TENANT, mvDoc],
+      )
+    ).rows[0]!.storage_key;
+    const key2 = `raw/${TENANT}/${mvDoc}/ver:purge-mv-v2-${tag}/sha256:mv2`;
+    await db.query(
+      `UPDATE source_version SET status = 'superseded' WHERE tenant_id = $1 AND doc_id = $2`,
+      [TENANT, mvDoc],
+    );
+    await db.query(
+      `INSERT INTO source_version (tenant_id, doc_id, version_id, content_hash,
+          storage_key, status, original_filename, size_bytes)
+       VALUES ($1, $2, 'ver:purge-mv-v2-${tag}', 'sha256:mv2', $3, 'tombstoned', 'x.md', 10)
+       ON CONFLICT (tenant_id, doc_id, version_id) DO NOTHING`,
+      [TENANT, mvDoc, key2],
+    );
+    await objectStore.putImmutable(
+      key2,
+      Buffer.from(`# mv v2\n\n${MARK} second`),
+      "text/markdown",
+    );
+    expect(await objectStore.head(key1)).not.toBeNull();
+    expect(await objectStore.head(key2)).not.toBeNull();
+
+    // 删除 → 到期 → 清除
+    expect(
+      (
+        await api("DELETE", `/documents/${encodeURIComponent(mvDoc)}`, admin, {
+          reason: "多版本清除用例",
+        })
+      ).status,
+    ).toBe(200);
+    await setDueAt(mvDoc, -1);
+    const res = await api(
+      "POST",
+      `/admin/recycle/${encodeURIComponent(mvDoc)}/purge`,
+      admin,
+    );
+    expect(res.status).toBe(200);
+    // 两个对象都删除（v2 当前 + v1 superseded 各一个）
+    expect(res.body.objects_deleted).toBe(2);
+    // 全部对象物理不存在
+    expect(await objectStore.head(key1)).toBeNull();
+    expect(await objectStore.head(key2)).toBeNull();
+    // 账本行清空
+    const version = await db.query(
+      `SELECT 1 FROM source_version WHERE tenant_id = $1 AND doc_id = $2`,
+      [TENANT, mvDoc],
+    );
+    expect(version.rowCount).toBe(0);
+  });
+
+  it("R2 回归：对象删除失败不置 purged（登记保持 deleted 供重试）", async () => {
+    const fDoc = `doc:purge-fail-${tag}`;
+    await seedWithObject(fDoc, `ver:purge-fail-${tag}`);
+    expect(
+      (
+        await api("DELETE", `/documents/${encodeURIComponent(fDoc)}`, admin, {
+          reason: "失败路径用例",
+        })
+      ).status,
+    ).toBe(200);
+    await setDueAt(fDoc, -1);
+    // 注入删除失败的对象存储（delete 抛错）
+    const failingStore = {
+      delete: () => {
+        throw new Error("injected s3 failure");
+      },
+      head: () => Promise.resolve(null),
+      putImmutable: objectStore.putImmutable.bind(objectStore),
+    } as unknown as typeof objectStore;
+    await expect(
+      purgeDocument(
+        { pool, objectStore: failingStore },
+        {
+          tenantId: TENANT,
+          docId: fDoc,
+          actor: "user:test",
+          requestId: "test",
+          requireRetentionElapsed: false,
+        },
+      ),
+    ).rejects.toThrow("对象存储删除失败");
+    // 登记保持 deleted（未静默置 purged）；账本行未清
+    const reg = await db.query<{ status: string }>(
+      `SELECT status FROM document_deletion
+        WHERE tenant_id = $1 AND doc_id = $2 ORDER BY id DESC LIMIT 1`,
+      [TENANT, fDoc],
+    );
+    expect(reg.rows[0]!.status).toBe("deleted");
+    const version = await db.query(
+      `SELECT 1 FROM source_version WHERE tenant_id = $1 AND doc_id = $2`,
+      [TENANT, fDoc],
+    );
+    expect(version.rowCount).toBeGreaterThan(0);
+    // 无 purged 审计（失败路径不落「已清除」审计）
+    const audit = await db.query(
+      `SELECT 1 FROM security_audit_log
+        WHERE tenant_id = $1 AND action = 'document.purged' AND resource_id = $2`,
+      [TENANT, fDoc],
+    );
+    expect(audit.rowCount).toBe(0);
+    // 恢复真实存储后重试成功（幂等重试路径）
+    const ok = await api(
+      "POST",
+      `/admin/recycle/${encodeURIComponent(fDoc)}/purge`,
+      admin,
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.body.objects_deleted).toBe(1);
   });
 
   it("手动清除：物理删原文件与账本行；manifest 保持 blocked；骨架/墓碑/审计/journal 落", async () => {

@@ -3,7 +3,9 @@
  *
  * 清除 = 现有删除闭环已做的一切**保持不变**（阻断、终态、墓碑、审计都在），
  * 加上物理清除：
- * 1. 原文件从对象存储删除（按登记的 storage_key）；
+ * 1. 原文件从对象存储删除（按 source_version 现取**全部版本**的 storage_key——
+ *    登记行只记删除时当前版本一个 key，多版本文档的 superseded 历史版本
+ *    各有对象，只删一个会让旧版本原文成为无账本、无清理路径的孤儿字节）；
  * 2. 账本行清理：source_version（级联清 document_ir/raw_chunk/quality_review_item）、
  *    source_acl、graph_edge、wiki_claim_source_ref；query_visibility_manifest **保留并保持
  *    blocked**（终审门——留着它迟到任务与恢复流程才进不来）；source_document 保留
@@ -12,6 +14,11 @@
  * 3. document_deletion 置 purged（骨架保留：谁删的、何时清的——回收站列表可见「已彻底删除」）；
  * 4. 撤销台账记 document.purged（ADR-0010）——备份恢复的回放遇到 purged 事件时
  *    同样把账本行清掉（内容已物理删除，不得随快照复活）。
+ *
+ * 对象删除失败语义（R2 修复）：删除失败/部分失败时抛 PurgeError(409)，登记
+ * **保持 deleted**，到期调度下一轮重扫重试（S3 DELETE 幂等，已删成功的对象
+ * 重删是 no-op）；手动路径管理员可重发。不静默置 purged——「purged = 原文件
+ * 已物理不存在」，吞错置终态会让这个承诺名不副实（旧口径见 ADR-0008 §4）。
  *
  * 触发方式：
  * - 到期自动：runner tick 的时钟投递（每小时窗口入队 purge_due job，见 app.ts 调度投递）
@@ -83,6 +90,7 @@ export async function purgeDocument(
   const { tenantId, docId } = input;
   const client = await deps.pool.connect();
   let objectsDeleted = 0;
+  let objectsFailed = 0;
   let ledgerRows = 0;
   try {
     await client.query("BEGIN");
@@ -126,16 +134,34 @@ export async function purgeDocument(
       throw new PurgeError(409, "文档骨架不存在（数据不一致，请联系运维核查）");
     }
 
-    // 1) 对象存储删原文件（失败不阻断账本清理：对象可能已被运维手工处理；
-    //    残留对象成为孤儿不构成泄露——账本行已删，无人能再定位取它）。
-    //    计数语义是「发起了删除」而非「对象确实存在过」——S3 DELETE 幂等，
-    //    对象已不在也返回成功（前轮对象删除成功但事务回滚后重试的场景会虚高 1，
-    //    对审计口径足够：记录的是处置动作）
-    try {
-      await deps.objectStore.delete(entry.storage_key);
-      objectsDeleted = 1;
-    } catch {
-      objectsDeleted = 0;
+    // 1) 对象存储删**全部版本**的原文件（R2 修复）：
+    //    登记行只记删除时当前版本的 storage_key；superseded 历史版本各有对象。
+    //    从 source_version 现取全部 key（含登记 key 兜底——登记可能早于本逻辑），
+    //    逐个删除。删除失败计数并最终 fail closed（登记保持 deleted 供重试），
+    //    不再静默吞错——「purged」必须意味着「原文件已物理不存在」。
+    //    S3 DELETE 幂等：对象已不在也返回成功，重试路径安全。
+    const verRows = await client.query<{ storage_key: string }>(
+      `SELECT storage_key FROM source_version
+        WHERE tenant_id = $1 AND doc_id = $2`,
+      [tenantId, docId],
+    );
+    const keys = new Set<string>(verRows.rows.map((r) => r.storage_key));
+    keys.add(entry.storage_key); // 登记的 key 兜底（含 source_version 已无行的历史场景）
+    for (const key of keys) {
+      try {
+        await deps.objectStore.delete(key);
+        objectsDeleted++;
+      } catch {
+        objectsFailed++;
+      }
+    }
+    if (objectsFailed > 0) {
+      // R2：对象删除失败不置 purged——登记保持 deleted，到期调度/手动重发重试。
+      // 事务回滚（对象删除已生效的部分无害——S3 幂等，下轮重删 no-op）。
+      throw new PurgeError(
+        409,
+        `对象存储删除失败（${objectsFailed}/${keys.size}），登记保持删除态供重试`,
+      );
     }
 
     // 2) 账本行清理。FK 顺序：先清引用 source_version 的表（无 FK 的三张要手动），
@@ -200,6 +226,8 @@ export async function purgeDocument(
   }
 
   // 6) 审计（硬模式：清除是最高危的治理动作，审计必须落）
+  //    计数语义：objects=N 表示 N 个对象删除请求全部成功（S3 DELETE 幂等，
+  //    含对象本就不存在的情形）；失败路径走 409 不会到这里。
   await writeSecurityAuditHard(deps.pool, {
     tenant_id: tenantId,
     principal_id: input.actor,
