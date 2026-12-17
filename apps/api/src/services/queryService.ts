@@ -35,10 +35,12 @@ import {
   type RerankProvider,
 } from "@kb/retrieval";
 import {
+  DeterministicMockGenerator,
   GenerationError,
   type GenerationProvider,
   type GenerationDraft,
 } from "./generationService.js";
+import { GENERATION_PIPELINE_VERSION } from "./generationVersion.js";
 import { gateWikiClaims, type WikiServiceDeps } from "./wikiService.js";
 import {
   DEFAULT_SPACE_ID,
@@ -112,9 +114,13 @@ export interface VerifiedClaim {
 
 export interface QueryResponse {
   query_id: string;
-  mode: "answer" | "partial" | "refusal";
+  /** degraded：生成服务不可用但有证据时，回退确定性证据摘录（P1-8）；
+   *  不是正常 AI 回答，UI 必须明示，响应不进缓存 */
+  mode: "answer" | "partial" | "refusal" | "degraded";
   refusal_reason:
     "no_evidence" | "unanswerable" | "generation_unavailable" | null;
+  /** 降级标记（P1-8）：mode=degraded 时恒 true；评测与反馈口径单列，防污染质量基线 */
+  degraded: boolean;
   /** 用户可见正文：仅由已验证 claims/缺口/冲突渲染（设计 §7.5） */
   answer: string | null;
   /** sha256(answer ?? "")——不含原文；POST /feedback 用它做服务端一致性校验（Step 7） */
@@ -223,8 +229,15 @@ export async function runQuery(
       resp.meta.generation_usage.output_tokens,
     );
   }
-  // transient 生成失败不缓存（服务恢复后应重试）；其余（含拒答）可安全缓存
-  if (cache && cacheKey && resp.refusal_reason !== "generation_unavailable") {
+  // transient 生成失败不缓存（服务恢复后应重试）；降级响应（P1-8）同样不缓存
+  // ——generationDegraded 的摘录答案会随服务恢复被真实生成替代，缓存会让旧
+  // 降级答案滞留到 TTL。其余（含拒答）可安全缓存。
+  if (
+    cache &&
+    cacheKey &&
+    resp.refusal_reason !== "generation_unavailable" &&
+    !resp.degraded
+  ) {
     cache.set(cacheKey, principal.tenant_id, resp);
   }
   return resp;
@@ -421,6 +434,7 @@ async function executeQuery(
     const resp: QueryResponse = {
       query_id: queryId,
       mode: "refusal",
+      degraded: false,
       refusal_reason: "no_evidence",
       answer: null,
       answer_hash: hashAnswer(null),
@@ -435,9 +449,12 @@ async function executeQuery(
     return resp;
   }
 
-  // ---- 生成结构化草稿（失败 → 拒答，不降级拼凑答案）----
+  // ---- 生成结构化草稿（失败 → 确定性降级：回退证据摘录，P1-8）----
+  // 无证据时已在上方 fail closed 拒答（no_evidence），走到这里必然有证据；
+  // 降级仅在已检索到证据时成立，且必须走同一条第 5 道校验（不跳过安全门）。
   progress("generating");
   let draft: GenerationDraft;
+  let generationDegraded = false;
   try {
     draft = await span(
       "query.generation",
@@ -457,21 +474,21 @@ async function executeQuery(
     baseMeta.generation_usage = draft.usage ?? null;
   } catch (err) {
     if (!(err instanceof GenerationError)) throw err;
-    const resp: QueryResponse = {
-      query_id: queryId,
-      mode: "refusal",
-      refusal_reason: "generation_unavailable",
-      answer: null,
-      answer_hash: hashAnswer(null),
-      claims: [],
-      gaps: ["生成服务不可用（fail closed），本次不返回答案。"],
-      conflicts: [],
-      evidence: [],
-      wiki: wikiContext,
-      meta: baseMeta,
-    };
-    await persistRun(deps, principal, resp);
-    return resp;
+    // 生成不可达/输出非法 → 确定性抽取式摘录（与 Agent 路径 buildFinalDraft
+    // 同构；不拼凑未验证内容，明示降级不伪装成 AI 回答，结果不进缓存）
+    generationDegraded = true;
+    baseMeta.model = `deterministic-fallback(${GENERATION_PIPELINE_VERSION})`;
+    draft = await new DeterministicMockGenerator().generate({
+      question: input.question,
+      evidences: evidence.map((e) => ({
+        evidence_id: e.evidence_id,
+        text: e.text,
+        context_prefix: e.context_prefix,
+        doc_title: e.doc_title,
+        section_path: e.section_path,
+      })),
+    });
+    tm.degraded.inc({ kind: "generation" });
   }
 
   // ---- 第 5 道：确定性引用校验 + 注入防线 + 渲染 ----
@@ -542,17 +559,24 @@ async function executeQuery(
     }
   }
 
+  // 降级优先于 partial/answer 判定：只要有降级标记就走 degraded 模式，
+  // 让 UI/评测/反馈口径都能单列（P1-8 防污染质量基线）；拒答语义不受影响
   const mode: QueryResponse["mode"] =
-    claims.length === 0
-      ? "refusal"
-      : dropped > 0 || draft.coverage === "partial"
-        ? "partial"
-        : "answer";
+    generationDegraded && claims.length > 0
+      ? "degraded"
+      : claims.length === 0
+        ? "refusal"
+        : dropped > 0 || draft.coverage === "partial"
+          ? "partial"
+          : "answer";
   const answer =
     claims.length === 0
       ? null
       : [
           ...claims.map((c) => c.text),
+          ...(generationDegraded
+            ? ["（AI 生成暂不可用，以上为证据原文摘录，未经 AI 综合。）"]
+            : []),
           ...(mode === "partial"
             ? ["（以上为部分回答，存在缺口，见 gaps。）"]
             : []),
@@ -579,7 +603,13 @@ async function executeQuery(
   const resp: QueryResponse = {
     query_id: queryId,
     mode,
-    refusal_reason: mode === "refusal" ? "unanswerable" : null,
+    degraded: mode === "degraded",
+    refusal_reason:
+      mode === "refusal"
+        ? generationDegraded
+          ? "generation_unavailable"
+          : "unanswerable"
+        : null,
     answer,
     answer_hash: hashAnswer(answer),
     claims,
