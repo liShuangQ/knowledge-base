@@ -124,9 +124,50 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
   <h1>KB 可观测看板 <small>（/admin/telemetry/dashboard · 每 5s 轮询 snapshot）</small></h1>
 </header>
 <main id="grid"></main>
+<div id="authbar" style="display:none;padding:10px 22px;font-size:13px">
+  <label>访问令牌（kb-platform 用户 Bearer）：
+    <input id="token" type="password" size="48" placeholder="粘贴 access_token"
+           style="font-family:monospace;font-size:12px">
+  </label>
+  <button id="save" style="margin-left:8px">保存并拉取</button>
+  <span id="authhint" style="margin-left:10px;color:#b54708"></span>
+</div>
 <script>
 const q = (s) => document.querySelector(s);
 const grid = () => document.getElementById('grid');
+const TOKEN_KEY = 'kb.telemetry.token';
+
+function authHeader() {
+  const t = sessionStorage.getItem(TOKEN_KEY) || '';
+  return t ? { authorization: 'Bearer ' + t } : {};
+}
+
+// R6 修复：snapshot 强制 Bearer（kb-platform）；页面脚本此前不带凭据，
+// 浏览器直接打开固定 401。现在：无令牌时展示令牌输入条（令牌仅存
+// sessionStorage，不落 localStorage/URL）；保存后每次轮询带 Bearer。
+async function tick() {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  document.getElementById('authbar').style.display = token ? 'none' : 'block';
+  try {
+    const res = await fetch('/admin/telemetry/snapshot', { headers: authHeader() });
+    if (res.status === 401) {
+      document.getElementById('authhint').textContent = '令牌无效或过期（401）——重新登录后粘贴新令牌';
+      document.getElementById('authbar').style.display = 'block';
+      if (!token) grid().innerHTML = card('看板', '<div class="kv"><span>等待令牌</span><b class="warn">在上方粘贴 kb-platform 用户的 access_token</b></div>');
+      return;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    document.getElementById('authhint').textContent = '';
+    render(await res.json());
+  } catch (e) {
+    grid().innerHTML = card('看板', '<div class="kv"><span>拉取失败</span><b class="warn">' + e.message + '</b></div>');
+  }
+}
+document.getElementById('save').addEventListener('click', () => {
+  const v = document.getElementById('token').value.trim();
+  if (v) sessionStorage.setItem(TOKEN_KEY, v);
+  tick();
+});
 
 function parsePrometheus(text) {
   const samples = [];
@@ -210,15 +251,6 @@ function render(data) {
     card('最近 trace（脱敏：仅名称/耗时/状态）', renderTraces(data.traces));
 }
 
-async function tick() {
-  try {
-    const res = await fetch('/admin/telemetry/snapshot');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    render(await res.json());
-  } catch (e) {
-    grid().innerHTML = card('看板', '<div class="kv"><span>拉取失败</span><b class="warn">' + e.message + '</b></div>');
-  }
-}
 parse.last = [];
 tick();
 setInterval(tick, 5000);

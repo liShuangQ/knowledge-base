@@ -12,7 +12,7 @@
  *   注入防线命中即删、数值/编号必须被证据覆盖（复用 verifyClaimSupport）；
  * - 日志/审计/账本不含问题、证据、答案原文（硬规则 8）。
  */
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { PrincipalContext, PgPolicyStore } from "@kb/policy";
 import { assertEgressAllowed, decide } from "@kb/policy";
@@ -687,7 +687,9 @@ function buildToolRegistry(
     registry.register({
       name: "query_business_api",
       description:
-        "查询只读业务事实 API（仅白名单端点；GET；参数须匹配端点模板，未配置模板的端点不接受参数）。",
+        "查询只读业务事实 API（仅白名单端点；GET；参数须匹配端点模板，未配置模板的端点不接受参数）。" +
+        "返回数据仅作推理线索与决策参考，不能作为 claim 的证据引用——" +
+        "事实引用必须使用 search_raw 返回的 evidence_id。",
       inputSchema: strictObject({
         endpoint: endpointEnum,
         params: z.record(z.string().max(64), z.string().max(200)).optional(),
@@ -771,14 +773,18 @@ function buildToolRegistry(
         } catch {
           payload = raw.slice(0, EXCERPT_TOOL_CHARS);
         }
-        const evidenceId = `ev:api:${args.endpoint}:${createHash("sha256")
-          .update(url.toString())
-          .digest("hex")
-          .slice(0, 12)}`;
+        // R4 修复：不产出 evidence 字段——业务 API 结果不是企业文档证据，
+        // 无 doc/version 可定位、openEvidence 无法复核，进不了终局校验
+        // （verifyClaims 只认 evidenceStore；此前的 ev:api:* 证据从未写入
+        // evidenceStore，引用它的 claim 一律被丢弃，工具名不副实）。
+        // 定位与 search_wiki 一致：线索工具，事实引用必须走 search_raw。
         return {
           ok: true,
-          result: { endpoint: args.endpoint, data: payload },
-          evidence: [{ evidence_id: evidenceId, source: "query_business_api" }],
+          result: {
+            endpoint: args.endpoint,
+            data: payload,
+            note: "业务 API 数据仅作线索；claim 必须引用 search_raw 的 evidence_id。",
+          },
         };
       },
     });

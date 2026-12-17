@@ -115,6 +115,11 @@ d("Step 12 可观测出口", () => {
     });
     expect(dash.statusCode).toBe(200);
     expect(dash.body).toContain("KB 可观测看板");
+    // R6 回归：页面脚本必须带 Bearer（sessionStorage 令牌条 + fetch 凭据头），
+    // 不再是「打开即 401」的无凭据轮询
+    expect(dash.body).toContain("authbar");
+    expect(dash.body).toContain("authorization: 'Bearer ' + t");
+    expect(dash.body).toContain("sessionStorage.getItem");
   });
 
   it("脱敏不变量：查询问题文本不进入 span 属性与指标标签", async () => {

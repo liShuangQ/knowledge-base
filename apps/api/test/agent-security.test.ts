@@ -377,6 +377,61 @@ d("Step 10：Agent 工具授权与注入防线", () => {
     // 不 close：app 与主 app 共享 pg pool（文件头约定，同其他注入用例）
   });
 
+  it("R4 回归：query_business_api 成功返回不产出伪 evidence（线索定位，无 ev:api 证据）", async () => {
+    // 起一个本地只读端点（127.0.0.1 回环属放行段；脚本化网关成功调用它）
+    const http = await import("node:http");
+    const server = http.createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ order_id: 42, status: "shipped" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const { buildApp } = await import("../src/app.js");
+    const { migrateWithLock } = await import("./helpers.js");
+    await migrateWithLock();
+    const app2 = await buildApp({
+      agentDeps: {
+        gateway: new ScriptedModelProvider([
+          {
+            toolCalls: [
+              {
+                id: "c1",
+                name: "query_business_api",
+                arguments: { endpoint: "erp_orders", params: { order_id: "42" } },
+              },
+            ],
+          },
+          { content: EMPTY_FINAL },
+        ]),
+        businessApi: [
+          {
+            name: "erp_orders",
+            url: `http://127.0.0.1:${port}/orders`,
+            paramTemplates: { order_id: "^\\d{1,10}$" },
+          },
+        ],
+      },
+    });
+    try {
+      const res = await app2.inject({
+        method: "POST",
+        url: "/agent/query",
+        headers: { authorization: `Bearer ${aliceToken}` },
+        payload: { question: "订单 42 状态" },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as AgentBody;
+      // 工具注册可见且成功执行（0 拒绝）
+      expect(body.meta.agent.tools).toContain("query_business_api");
+      expect(body.meta.agent.denied_tool_calls).toBe(0);
+      // R4 核心：成功调用不产出任何 evidence（业务 API 是线索工具，
+      // 证据引用必须走 search_raw；此前返回的 ev:api:* 从不进 evidenceStore）
+      expect(body.evidence.filter((e) => e.evidence_id.startsWith("ev:api"))).toHaveLength(0);
+    } finally {
+      server.close();
+    }
+  });
+
   it("bob 对 finance 文档零可见：search_raw 0 命中、全文无 finance 标记", async () => {
     const res = await app.inject({
       method: "POST",
