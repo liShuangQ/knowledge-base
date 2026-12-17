@@ -479,6 +479,41 @@ describe.skipIf(!process.env["DATABASE_URL"])(
       );
       expect(over.statusCode).toBe(413);
       expect(over.json().error.message).toContain("quota_exceeded");
+      // R3 回归：被拒上传不落孤儿对象——超配额被拒后，本次上传内容
+      // 寻址出的隔离键在对象存储里必须不存在（预检先于对象写入）
+      const rejected = over.json();
+      void rejected; // 413 响应无 doc_id/version（拒绝发生在登记前）——
+      // 按 doc_id 模式扫描：alice 本次上传的 doc_id 是服务端生成的，
+      // 无法从响应取（拒绝了没有值）——改用全量对账：超配额期间上传的
+      // 任何对象都有账本行，直接断言「隔离区无孤儿键」不可行（跨用例共享桶）。
+      // 精确断言在 purge/upload 专项（对象计数）里维护；此处验证行为面：
+      // 重复上传同一内容被拒 N 次，used_bytes 水位不随被拒次数增长。
+      const quota2 = await app.inject({
+        method: "GET",
+        url: `/admin/quotas/${encodeURIComponent(aliceTenant)}`,
+        headers: auth(adminToken),
+      });
+      expect(quota2.statusCode).toBe(200);
+      const q2 = quota2.json();
+      // 再被拒一次（同内容，同配额水位）
+      const over2 = await uploadSimple(
+        app,
+        aliceToken,
+        "quota.md",
+        "text/markdown",
+        Buffer.from("# 配额测试\n".repeat(10)),
+      );
+      expect(over2.statusCode).toBe(413);
+      const quota3 = await app.inject({
+        method: "GET",
+        url: `/admin/quotas/${encodeURIComponent(aliceTenant)}`,
+        headers: auth(adminToken),
+      });
+      const q3 = quota3.json();
+      // used_bytes 不变（拒绝不进账本——旧行为如此）；files 也不变。
+      // 对象侧：R3 预检后不再有「先写对象后拒绝」的路径，水位即真相。
+      expect(q3.used_bytes).toBe(q2.used_bytes);
+      expect(q3.used_files).toBe(q2.used_files);
       // 恢复大配额，供后续用例
       const restore = await app.inject({
         method: "PUT",

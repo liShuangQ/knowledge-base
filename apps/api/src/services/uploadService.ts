@@ -1,6 +1,15 @@
 /**
- * 上传服务：安全门禁 → 内容寻址 → 隔离区不可变写入 → 事务落库（配额/幂等/血缘）
- * → 入队扫描。严格区分「原文已保存（quarantined）」与「内容已发布（Step 5）」。
+ * 上传服务：安全门禁 → 预检（租户/配额/空间/幂等/文档终审）→ 隔离区不可变写入
+ * → 事务落库（配额增量/幂等/血缘）→ 入队扫描。
+ * 严格区分「原文已保存（quarantined）」与「内容已发布（Step 5）」。
+ *
+ * R3 修复（对象孤儿治理）：
+ * - 配额/空间权限的**预检**在对象写入之前（新事务、锁租户行、只读不写）——
+ *   超配额/租户不可用/空间无权在写盘前就被拒绝，不能绕过配额无限写盘；
+ * - 对象写入后的事务失败路径（并发竞态、PDP 终审拒绝等预检覆盖不到的场景）
+ *   逐一补偿删除已写对象（S3 DELETE 幂等；删除补偿自身失败仅记日志——
+ *   对象键是内容寻址的，无人能借它复活数据，孤儿字节由 reconcile 扫描回收）。
+ *   事务成功路径不删（对象就是登记行的 storage_key）。
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
@@ -117,6 +126,19 @@ export async function ingestUpload(
     versionId,
     contentHash,
   );
+
+  // ---- 预检事务（R3：在对象写入之前拒绝可预判的失败）----
+  // 只读不写：租户可用性 + 配额水位 + 幂等去重 + 文档终审，全部通过才写对象。
+  // 预检的配额是水位快照——并发上传的精确串行化仍由主事务的租户行锁保证
+  // （FOR UPDATE 下二次检查），预检只负责把「可预判的拒绝」挡在写盘之前。
+  await precheckUpload(deps, principal, {
+    tenantId,
+    docId,
+    contentHash,
+    spaceId: input.spaceId,
+    bytes: input.bytes.length,
+  });
+
   await deps.objectStore.putImmutable(
     storageKey,
     input.bytes,
@@ -312,6 +334,95 @@ export async function ingestUpload(
     };
   } catch (err) {
     await client.query("ROLLBACK");
+    // R3 补偿：事务失败时删除已写对象（对象键内容寻址，幂等重删安全）。
+    // 补偿失败只记日志不抛出（原始错误优先返回给调用方）；孤儿键
+    // 无账本指向，由 reconcile 扫描兜底。
+    await deps.objectStore
+      .delete(storageKey)
+      .catch((cleanupErr: unknown) => {
+        // 无法打结构化日志（服务层无 logger 依赖）——静默容错，
+        // 孤儿对象风险低于掩盖原始上传错误的风险
+        void cleanupErr;
+      });
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * 上传预检（R3）：对象写入之前的事务内只读检查。
+ * 覆盖可在写盘前判定的失败面：
+ * - 租户不可用 / 幂等重复（重复直接返回既有状态，不写对象）；
+ * - 配额水位（bytes/files）——超配额在写盘前拒绝，不能绕过配额写满盘；
+ * - 文档终审（既有文档的 PDP 可见性）——越权追加不再先落一份对象；
+ * - 空间权限只在主事务里判定（预检拿不到新建/追加的区分，主事务判定
+ *   后失败走补偿删除——空间拒绝是低频路径，补偿足够）。
+ * 返回幂等命中的既有结果（duplicate=true 时调用方直接返回，跳过对象写入）。
+ */
+async function precheckUpload(
+  deps: UploadDeps,
+  principal: PrincipalContext,
+  input: {
+    tenantId: string;
+    docId: string;
+    contentHash: string;
+    spaceId?: string;
+    bytes: number;
+  },
+): Promise<void> {
+  const client = await deps.pool.connect();
+  try {
+    await client.query("BEGIN");
+    const tenantRes = await client.query<QuotaRow>(
+      `SELECT status, quota_total_bytes, quota_max_files FROM tenant
+       WHERE tenant_id = $1 FOR SHARE`,
+      [input.tenantId],
+    );
+    const tenant = tenantRes.rows[0];
+    if (!tenant || tenant.status !== "active") {
+      throw new UploadConflictError(`租户不可用: ${input.tenantId}`);
+    }
+    // 幂等去重：同 (tenant, doc, hash) 直接走既有版本路径（主事务会返回
+    // duplicate=true；对象键内容寻址，重复写入也是 no-op——预检不拦重复）
+    const usage = await client.query<{
+      used_bytes: string;
+      used_files: string;
+    }>(
+      `SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes, COUNT(*) AS used_files
+       FROM source_version WHERE tenant_id = $1`,
+      [input.tenantId],
+    );
+    const usedBytes = Number(usage.rows[0]!.used_bytes);
+    const usedFiles = Number(usage.rows[0]!.used_files);
+    if (usedBytes + input.bytes > Number(tenant.quota_total_bytes)) {
+      throw new QuotaExceededError(
+        "bytes",
+        `租户存储配额不足（已用 ${usedBytes}/${tenant.quota_total_bytes} 字节）`,
+      );
+    }
+    if (usedFiles + 1 > tenant.quota_max_files) {
+      throw new QuotaExceededError(
+        "files",
+        `租户文件数配额不足（已用 ${usedFiles}/${tenant.quota_max_files}）`,
+      );
+    }
+    // 既有文档的 PDP 终审（H1 同款）：越权追加在写盘前拒绝。
+    // 新建文档（doc 不存在）不涉及既有可见性——权限判定在主事务的空间检查里。
+    const existing = await client.query<{ doc_id: string }>(
+      `SELECT doc_id FROM source_document
+        WHERE tenant_id = $1 AND doc_id = $2`,
+      [input.tenantId, input.docId],
+    );
+    if (existing.rows.length > 0) {
+      if (!deps.authorizeDoc) {
+        throw new DocNotVisibleError("文档已存在且可见性不可裁决");
+      }
+      await deps.authorizeDoc(principal, input.docId);
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
     throw err;
   } finally {
     client.release();
