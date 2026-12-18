@@ -128,9 +128,12 @@ export async function agentRoutes(
       const send = (event: string, data: unknown): void => {
         reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
-      // 用户断连 → AbortSignal 取消（预算立即停止，不留无主循环）
+      // 用户断连 → AbortSignal 取消（预算立即停止，不留无主循环）。
+      // 监听 res 而非 req：req 的 'close' 在请求体消费完即触发一次（非断连），
+      // Fastify 解析完 body 才进 handler，req close 在注册前可能已错过；
+      // res 的 'close' 才是连接终断信号（R8 同一修复）
       const abort = new AbortController();
-      req.raw.on("close", () => abort.abort());
+      reply.raw.on("close", () => abort.abort());
       try {
         const resp = await runAgentQuery(
           deps,

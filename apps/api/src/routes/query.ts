@@ -14,6 +14,7 @@ import { AuthError } from "../plugins/auth.js";
 import { tracer } from "../lib/telemetry.js";
 import {
   EvidenceNotFoundError,
+  QueryAbortedError,
   QueryInputError,
   openEvidence,
   runQuery,
@@ -138,13 +139,24 @@ export async function queryRoutes(
       const send = (event: string, data: unknown): void => {
         reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
+      // R8：用户断连 → AbortSignal 取消（阶段边界停止昂贵阶段；
+      // 与 Agent 流同模式——预算即停，不留无主循环）。
+      // 注意监听的是 res（连接终断信号）：req 的 'close' 在请求体
+      // 消费完即触发（不代表断连——POST body 收完它就响一次），res 的
+      // 'close' 才是「这条连接没了」；Fastify 解析完 body 才进 handler，
+      // req 的 close 事件在注册前可能已错过。
+      const abort = new AbortController();
+      reply.raw.on("close", () => abort.abort());
       try {
         const resp = await runQuery(
           deps,
           principal,
           { question, asOf, domain },
           // SSE 安全进度：只发阶段枚举（QueryStage），内容一律不进中间事件
-          { onProgress: (stage) => send("progress", { stage }) },
+          {
+            onProgress: (stage) => send("progress", { stage }),
+            signal: abort.signal,
+          },
         );
         send("result", resp);
         req.log.info(
@@ -159,24 +171,29 @@ export async function queryRoutes(
           "query stream completed",
         );
       } catch (err) {
-        // 安全错误体：4xx 用业务消息，5xx 一律内部错误（不泄露细节）
-        const status =
-          typeof (err as { statusCode?: number }).statusCode === "number"
-            ? (err as { statusCode: number }).statusCode
-            : 500;
-        const message =
-          err instanceof QueryInputError
-            ? err.message
-            : status >= 500
-              ? "Internal Server Error"
-              : err instanceof Error
-                ? err.message
-                : "query failed";
-        send("error", {
-          code: status >= 500 ? "internal_error" : "invalid_request",
-          message,
-        });
-        if (status >= 500) req.log.error({ err }, "query stream failed");
+        // R8：客户端断连取消——收尾即可，不发事件（写失败无妨）不算错误
+        if (err instanceof QueryAbortedError) {
+          req.log.info("query stream aborted (client disconnected)");
+        } else {
+          // 安全错误体：4xx 用业务消息，5xx 一律内部错误（不泄露细节）
+          const status =
+            typeof (err as { statusCode?: number }).statusCode === "number"
+              ? (err as { statusCode: number }).statusCode
+              : 500;
+          const message =
+            err instanceof QueryInputError
+              ? err.message
+              : status >= 500
+                ? "Internal Server Error"
+                : err instanceof Error
+                  ? err.message
+                  : "query failed";
+          send("error", {
+            code: status >= 500 ? "internal_error" : "invalid_request",
+            message,
+          });
+          if (status >= 500) req.log.error({ err }, "query stream failed");
+        }
       } finally {
         reply.raw.end();
       }

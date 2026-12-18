@@ -167,6 +167,26 @@ export function hashAnswer(answer: string | null): string {
 export interface RunQueryOptions {
   /** 安全进度钩子（SSE 用）：只在阶段切换时收到枚举阶段名，绝不收到内容 */
   onProgress?: (stage: QueryStage) => void;
+  /**
+   * R8：取消信号（SSE 断连）。阶段边界检查——用户关闭浏览器即停止
+   * 后续昂贵阶段（重排/生成/校验），不再空转到完成。已完成的检索
+   * 不回滚（pg 无事务可中断的检索语义）；persistRun 跳过（无消费者，
+   * 不产生半途 query_run 行）。
+   */
+  signal?: AbortSignal;
+}
+
+/** 信号取消错误：路由层识别为「客户端已走」——不再发事件（写失败无妨），只收尾 */
+export class QueryAbortedError extends Error {
+  constructor() {
+    super("query aborted: client disconnected");
+    this.name = "QueryAbortedError";
+  }
+}
+
+/** 阶段边界守卫：signal 已中止 → 抛 QueryAbortedError（fetch 已走，无需再发事件） */
+function checkAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new QueryAbortedError();
 }
 
 export async function runQuery(
@@ -209,6 +229,7 @@ export async function runQuery(
     asOf,
     generation,
     onProgress: opts.onProgress,
+    signal: opts.signal,
   });
   // Step 12 指标：区分简单查询（exact/semantic）与 Agent 查询的延迟/模式分布
   const routeLabel = resp.meta.route;
@@ -251,6 +272,7 @@ async function executeQuery(
     asOf: Date;
     generation: GenerationRow | null;
     onProgress?: (stage: QueryStage) => void;
+    signal?: AbortSignal;
   },
 ): Promise<QueryResponse> {
   const progress = ctx.onProgress ?? (() => undefined);
@@ -269,6 +291,7 @@ async function executeQuery(
     noTracer ? noTracer.withSpan(name, attrs, fn) : fn(noopActive);
 
   // ---- 检索（第 2 道在 hybridSearch 内）----
+  checkAborted(ctx.signal);
   progress("retrieving");
   const search = await span("query.retrieval", {}, async (a) => {
     const r = await hybridSearch(deps.search, {
@@ -371,6 +394,7 @@ async function executeQuery(
     : pdpAllowed;
 
   // ---- 重排（只改变已授权候选顺序，不引入新候选）----
+  checkAborted(ctx.signal); // 重排前：断连则不进入重排/生成等昂贵阶段
   progress("reranking");
   const rerank = await span(
     "query.rerank",
@@ -445,6 +469,8 @@ async function executeQuery(
       wiki: wikiContext,
       meta: baseMeta,
     };
+    // 断连的拒答不落库（无消费者；QueryAbortedError 在上方守卫抛出，
+    // 这里能到说明未断连）
     await persistRun(deps, principal, resp);
     return resp;
   }
@@ -452,6 +478,7 @@ async function executeQuery(
   // ---- 生成结构化草稿（失败 → 确定性降级：回退证据摘录，P1-8）----
   // 无证据时已在上方 fail closed 拒答（no_evidence），走到这里必然有证据；
   // 降级仅在已检索到证据时成立，且必须走同一条第 5 道校验（不跳过安全门）。
+  checkAborted(ctx.signal); // 生成前：断连则不进入 LLM 调用（最昂贵阶段）
   progress("generating");
   let draft: GenerationDraft;
   let generationDegraded = false;
@@ -492,6 +519,7 @@ async function executeQuery(
   }
 
   // ---- 第 5 道：确定性引用校验 + 注入防线 + 渲染 ----
+  checkAborted(ctx.signal); // 校验前：断连则不再跑确定性校验与落库
   progress("verifying");
   const verifyT0 = Date.now();
   const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
