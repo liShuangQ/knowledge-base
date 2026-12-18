@@ -6,7 +6,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== 1/3 依赖审计（pnpm audit --prod） =="
-AUDIT=$(pnpm audit --prod --json 2>/dev/null || true)
+# R10 fail-closed：此前 '|| true' 把一切失败吞成空 JSON（0 漏洞假象）。
+# pnpm audit 退出码语义：0 = 无发现；1 = 有发现（含低于 audit-level 的）；
+# >1 = 命令/网络级失败。现在 0/1 都走正常解析（发现由 METADATA 判定），
+# 仅 >1 视为审计不可用——fail closed 拒绝放行。
+set +e
+AUDIT=$(pnpm audit --prod --json 2>/tmp/kb-audit-err.log)
+AUDIT_EXIT=$?
+set -e
+if [ "$AUDIT_EXIT" -gt 1 ]; then
+  echo "pnpm audit 命令失败（exit=$AUDIT_EXIT，网络或 registry 不可达）——fail-closed：" >&2
+  tail -5 /tmp/kb-audit-err.log >&2 || true
+  rm -f /tmp/kb-audit-err.log
+  exit 1
+fi
+rm -f /tmp/kb-audit-err.log
 METADATA=$(printf '%s' "$AUDIT" | python3 -c "
 import json, sys
 try:

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # 多阶段构建：Next.js standalone（无 web 专属 workspace 依赖，产物自包含）
 
-FROM node:20-alpine AS build
+FROM node:20-alpine@sha256:d63c387675b0ec5d7ef0c15b03691ac9f82803a8b30c87de3ce8a16960831cbc AS build
 RUN corepack enable
 WORKDIR /repo
 
@@ -14,7 +14,7 @@ COPY apps/web apps/web
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm --filter @kb/web run build
 
-FROM node:20-alpine
+FROM node:20-alpine@sha256:d63c387675b0ec5d7ef0c15b03691ac9f82803a8b30c87de3ce8a16960831cbc
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1

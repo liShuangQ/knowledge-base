@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # 多阶段构建：构建期安装全部依赖并编译；运行期仅带生产依赖与 dist
 
-FROM node:20-alpine AS build
+FROM node:20-alpine@sha256:d63c387675b0ec5d7ef0c15b03691ac9f82803a8b30c87de3ce8a16960831cbc AS build
 RUN corepack enable
 WORKDIR /repo
 
@@ -27,7 +27,7 @@ COPY apps/api apps/api
 RUN pnpm --filter @kb/api exec tsc -p tsconfig.json
 RUN pnpm --filter @kb/api --prod deploy /out
 
-FROM node:20-alpine
+FROM node:20-alpine@sha256:d63c387675b0ec5d7ef0c15b03691ac9f82803a8b30c87de3ce8a16960831cbc
 WORKDIR /app
 ENV NODE_ENV=production
 ENV API_PORT=8080

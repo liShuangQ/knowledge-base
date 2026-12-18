@@ -3,7 +3,7 @@
 # 引擎指纹（requirements.txt 精确锁定 + tesseract apt 版本）属于解析语义：
 # 任何升级必须递增 PARSE_PIPELINE_VERSION 并重跑解析回归。
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
 
 # 网络受限环境：debian 官方源在部分内网极慢，用 USTC 镜像（内容一致）
 RUN sed -i 's|http://deb.debian.org|http://mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources

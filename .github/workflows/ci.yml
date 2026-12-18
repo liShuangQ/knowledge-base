@@ -7,11 +7,14 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      # R10 供应链：Actions 钉 commit SHA（tag 可变——tag 被移动即换代码）
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@0a44ba7841725637a19e28fa30b79a866c81b0a6 # v4.0.4
         with:
           node-version: 20
 
@@ -39,6 +42,17 @@ jobs:
       - name: 数据库迁移
         run: make migrate
 
+      # R10：与本地合并门禁 make ci 对齐——评测回归与安全评测
+      # 先于全量测试跑（快失败：泄露/越权零容忍）
+      - name: CI 评测回归（泄露=0/注入=0/引用可打开/撤权闭环）
+        run: make eval-ci
+
+      - name: 安全评测（越权/跨租户/撤权/删除/注入硬门禁）
+        run: make eval-security
+
+      - name: 合并门禁单测（纯 PG 无 KC/OS 依赖）
+        run: make test-unit
+
       - name: 测试（单测 + 集成）
         run: make test
 
@@ -48,6 +62,12 @@ jobs:
       - name: ACL 策略矩阵测试
         run: make test-acl-matrix
 
+      - name: 上传/隔离扫描/任务队列测试（Step 3）
+        run: make test-upload
+
+      - name: 解析回归（Step 4，容器内 pytest）
+        run: make test-parse
+
       - name: 索引与切块测试（Step 5）
         run: make test-index
 
@@ -56,3 +76,21 @@ jobs:
 
       - name: 索引对账（Step 5）
         run: make reconcile
+
+      - name: 回收站/清除测试（P0-3 / ADR-0008）
+        run: make test-recycle && make test-purge
+
+      - name: Wiki 测试（Step 9）
+        run: make test-wiki && make test-wiki-acl && make test-wiki-invalidation
+
+      - name: Agent 测试（Step 10）
+        run: make test-harness && make test-agent-security && make test-agent-budget && make test-agent-e2e
+
+      - name: 注入防线测试（Step 8）
+        run: make test-injection
+
+      - name: 撤权/缓存/会话加固测试（Step 8）
+        run: make test-revocation
+
+      - name: 依赖与配置安全检查（fail-closed）
+        run: make security-check
