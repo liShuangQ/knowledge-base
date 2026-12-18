@@ -52,9 +52,8 @@ beforeAll(async () => {
   adminToken = await fetchToken("admin"); // kb-admin
   if (!hasDeps) return;
   pool = new Pool({ connectionString: dsn! });
-  const { cleanupDocs, makeIndexDeps, seedAndPublish } = await import(
-    "./querySeed.js"
-  );
+  const { cleanupDocs, makeIndexDeps, seedAndPublish } =
+    await import("./querySeed.js");
   const os = new OpenSearchClient(process.env["OPENSEARCH_NODE"]!);
   const deps = makeIndexDeps(pool, os);
   await cleanTestWiki(pool, os, TENANT, ALL_DOCS);
@@ -67,7 +66,11 @@ beforeAll(async () => {
     versionId: `graph-fin-v1-${RUN}`,
     filename: "graph-fin.md",
     acl: [
-      { principal_type: "group", principal_id: "group:finance", effect: "allow" },
+      {
+        principal_type: "group",
+        principal_id: "group:finance",
+        effect: "allow",
+      },
     ],
     blocks: [
       {
@@ -108,7 +111,10 @@ afterAll(async () => {
   if (hasDeps && pool) {
     const { cleanupDocs, makeIndexDeps } = await import("./querySeed.js");
     await cleanupDocs(
-      makeIndexDeps(pool, new OpenSearchClient(process.env["OPENSEARCH_NODE"]!)),
+      makeIndexDeps(
+        pool,
+        new OpenSearchClient(process.env["OPENSEARCH_NODE"]!),
+      ),
       TENANT,
       ALL_DOCS,
     ).catch(() => undefined);
@@ -169,8 +175,6 @@ d("P1-10 ③ Wiki 关系图", () => {
       title: string | null;
       visible_claims: number;
     }[];
-    // 混合页必然出现在 alice 的图里（她有一条可见 claim）
-    const page = pages.find((p) => p.visible_claims === 1);
     // 找到本 RUN 的混合页：通过 admin 端点取 page_id 对照
     const adminList = await app.inject({
       method: "GET",

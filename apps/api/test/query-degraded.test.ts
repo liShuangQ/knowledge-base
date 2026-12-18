@@ -25,7 +25,6 @@ let degradedApp: FastifyInstance; // 恒失败 generator 实例（全文件共�
 function failingGenerator(): GenerationProvider {
   return {
     model: "failing-provider",
-    // eslint-disable-next-line @typescript-eslint/require-await
     async generate() {
       throw new GenerationError("生成服务不可达（测试注入）");
     },

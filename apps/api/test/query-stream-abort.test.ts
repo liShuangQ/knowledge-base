@@ -93,11 +93,18 @@ describe("R8：/query/stream 断连取消", () => {
     "客户端断连 → 后续阶段不再执行、query_run 不落无主记录",
     { timeout: 60_000 },
     async () => {
-      const before = await getPool().query<{ n: number }>(
-        `SELECT COUNT(*)::int AS n FROM query_run
-          WHERE principal_id = 'user:user-alice' AND created_at > now() - interval '10 seconds'`,
-      );
-      const beforeN = before.rows[0]!.n;
+      // 以本用例开始时刻为基线（不依赖「最近 N 秒」窗口——串行模式下
+      // 前序文件的 query_run 行可能恰好落在滑动窗口内造成误判）
+      const started = new Date();
+      const countSince = async (): Promise<number> => {
+        const r = await getPool().query<{ n: number }>(
+          `SELECT COUNT(*)::int AS n FROM query_run
+            WHERE principal_id = 'user:user-alice' AND created_at > $1`,
+          [started.toISOString()],
+        );
+        return r.rows[0]!.n;
+      };
+      const beforeN = await countSince();
 
       await streamThenAbort();
 
@@ -105,11 +112,8 @@ describe("R8：/query/stream 断连取消", () => {
       // 后完成并落库；若取消，QueryAbortedError 在生成后阶段边界抛出）
       await new Promise((r) => setTimeout(r, 3000));
 
-      const after = await getPool().query<{ n: number }>(
-        `SELECT COUNT(*)::int AS n FROM query_run
-          WHERE principal_id = 'user:user-alice' AND created_at > now() - interval '10 seconds'`,
-      );
-      expect(after.rows[0]!.n).toBe(beforeN);
+      // 断连的查询不 persist（服务端日志同时给出「query stream aborted」）
+      expect(await countSince()).toBe(beforeN);
     },
   );
 });
