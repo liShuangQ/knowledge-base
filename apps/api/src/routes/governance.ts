@@ -147,8 +147,11 @@ export const governanceRoutes: FastifyPluginAsync<
           authority_level: req.body.authority_level as
             (typeof AUTHORITY_LEVELS)[number] | undefined,
           version_id: req.body.version_id,
-          effective_from: req.body.effective_from ?? undefined,
-          effective_to: req.body.effective_to ?? undefined,
+          // R9：区分三态——undefined（未提供，不动）/ null（清空）/ 合法
+          // ISO 字符串（设置）。此前 ?? undefined 把 null 吞回「未提供」，
+          // 已设的生效窗口无法清空
+          effective_from: req.body.effective_from,
+          effective_to: req.body.effective_to,
         });
       } catch (err) {
         if (err instanceof GovernanceValidationError) {
@@ -575,6 +578,7 @@ export const governanceRoutes: FastifyPluginAsync<
         decision: req.body.decision,
         note: req.body.note,
         decidedBy: principal.principal_id,
+        requestId: req.id,
       });
       return { item, request_id: req.id };
     },
@@ -982,8 +986,10 @@ export const governanceRoutes: FastifyPluginAsync<
           },
         };
       }
-      // 平台操作留痕（同 platform.rebuild 口径）：谁在何时禁用/启用了哪个租户
-      await writeSecurityAudit(pool, {
+      // 平台操作留痕（同 platform.rebuild 口径）：谁在何时禁用/启用了哪个租户。
+      // R7：硬模式——租户启停是权限面变更（全员访问面），审计写失败即失败，
+      // 「成功响应 = 审计已落」
+      await writeSecurityAuditHard(pool, {
         tenant_id: req.principal!.tenant_id,
         principal_id: req.principal!.principal_id,
         action: "platform.tenant_status",
@@ -1024,8 +1030,9 @@ export const governanceRoutes: FastifyPluginAsync<
         max_attempts: 2,
         payload: { force: req.body?.force === true },
       });
-      // ADR-0009：平台操作留痕（谁触发了全局重建，force 与否影响代价）
-      await writeSecurityAudit(pool, {
+      // ADR-0009：平台操作留痕（谁触发了全局重建，force 与否影响代价）。
+      // R7：硬模式——全局索引重建影响全租户检索面
+      await writeSecurityAuditHard(pool, {
         tenant_id: req.principal!.tenant_id,
         principal_id: req.principal!.principal_id,
         action: "platform.rebuild",
@@ -1100,6 +1107,11 @@ export const governanceRoutes: FastifyPluginAsync<
                 "agent.tool.denied",
                 // ADR-0009：平台级操作（索引重建入队）
                 "platform.rebuild",
+                // ADR-0009 / P1-13：平台级租户禁用/启用（R7 勘误：写入端
+                // 早已写入，读取端漏列导致「能写入却筛不出来」——同类第三次）
+                "platform.tenant_status",
+                // R7 补：质量复核裁决（决定版本能否发布，治理动作必须有审计）
+                "quality.review.decided",
                 // 对抗性审查 N1（2026-12-15）：评测中心治理动作（写入端新增，
                 // 读取端同步列全——批次3 勘误的教训：写入端加了动作、读取端
                 // enum 漏列会导致「能写入却筛不出来」）

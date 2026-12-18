@@ -38,7 +38,7 @@ import {
 import { enqueueJob, insertOutboxEvent } from "../lib/queue.js";
 import type { SecureQueryCache } from "../lib/secureCache.js";
 import { hasInjection } from "../lib/injectionGuard.js";
-import { writeSecurityAudit } from "./securityAudit.js";
+import { writeSecurityAuditInTx } from "./securityAudit.js";
 import { allowTokens } from "@kb/retrieval";
 
 export interface WikiServiceDeps {
@@ -1480,6 +1480,16 @@ export async function decideClaimReview(
       input.tenantId,
       claim.page_id,
     );
+    // R7：审核裁决决定 claim 可见性（权限面变更）——审计移入事务内
+    // （writeSecurityAuditInTx）：写失败则裁决整体回滚，「成功响应 = 审计已落」
+    await writeSecurityAuditInTx(client, {
+      tenant_id: input.tenantId,
+      principal_id: input.reviewer,
+      action: "wiki.review.decided",
+      resource_id: input.claimId,
+      decision: input.decision === "approve" ? "allow" : "deny",
+      reason: input.note?.slice(0, 200) ?? null,
+    });
     await client.query("COMMIT");
 
     if (input.decision === "approve") {
@@ -1494,14 +1504,6 @@ export async function decideClaimReview(
       await deleteWikiClaims(deps.os, [input.claimId]);
     }
     deps.cache?.invalidateTenant(input.tenantId);
-    await writeSecurityAudit(deps.pool, {
-      tenant_id: input.tenantId,
-      principal_id: input.reviewer,
-      action: "wiki.review.decided",
-      resource_id: input.claimId,
-      decision: input.decision === "approve" ? "allow" : "deny",
-      reason: input.note?.slice(0, 200) ?? null,
-    });
     return {
       state: input.decision === "approve" ? "active" : "deprecated",
       page_status: pageStatus,

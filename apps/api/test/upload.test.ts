@@ -779,5 +779,210 @@ describe.skipIf(!process.env["DATABASE_URL"])(
         await app2.close();
       }
     });
+
+    // R7-2 回归：质量复核裁决必须落安全审计（此前全程零审计——
+    // 裁决决定版本能否进索引与发布面，属治理动作）
+    it("质量复核裁决：approve 状态流转 + 审计同事务落库", async () => {
+      // 自建文档（不依赖前序用例的顺序状态；Worker 只在 OCR/表格完整性
+      // 触发时写复核条目，测试直插与 pipeline 同表同路径）
+      const runId2 = randomUUID().slice(0, 6);
+      const docId = `doc:qr-${runId2}`;
+      const res = await upload(
+        app,
+        aliceToken,
+        {
+          filename: "qr-test.md",
+          type: "text/markdown",
+          data: Buffer.from("# 质量复核审计回归\n\n正文内容足够。\n"),
+        },
+        docId,
+      );
+      expect(res.statusCode).toBe(201);
+      const { doc_id, version_id } = res.json();
+      // 版本须处于 quality_review 状态才能裁决——走合法链
+      // quarantined→scanning→parsing→quality_review（直插绕触发器用 replica 模式）
+      await pg.query(`SET session_replication_role = replica`);
+      await pg.query(
+        `UPDATE source_version SET status = 'quality_review'
+          WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3`,
+        [aliceTenant, doc_id, version_id],
+      );
+      await pg.query(`SET session_replication_role = DEFAULT`);
+      const ins = await pg.query<{ id: number }>(
+        `INSERT INTO quality_review_item (tenant_id, doc_id, version_id, reasons, metrics)
+         VALUES ($1, $2, $3,
+                 '[{"code":"table_integrity","detail":"测试种子"}]'::jsonb,
+                 '{}'::jsonb)
+         RETURNING id`,
+        [aliceTenant, doc_id, version_id],
+      );
+      const itemId = ins.rows[0]!.id;
+
+      const decide = await app.inject({
+        method: "POST",
+        url: `/admin/quality-review/${itemId}/decision`,
+        headers: auth(adminToken),
+        payload: { decision: "approve", note: "R7 回归用例" },
+      });
+      expect(decide.statusCode).toBe(200);
+      expect(decide.json().item.status).toBe("approved");
+
+      // 审计落库（同事务：裁决成功响应 = 审计已落）
+      const audit = await pg.query(
+        `SELECT action, resource_type, resource_id, decision, reason
+           FROM security_audit_log
+          WHERE action = 'quality.review.decided' AND resource_id = $1
+          ORDER BY created_at DESC LIMIT 1`,
+        [`${doc_id}/${version_id}`],
+      );
+      expect(audit.rowCount).toBe(1);
+      expect(audit.rows[0]!.decision).toBe("changed");
+      expect(audit.rows[0]!.reason).toContain("decision=approve");
+
+      // 清理：审计行是追加-only——replica 模式清测试行（运维路径）；
+      // 文档行用 cleanup 路径（无 OS 索引副作用——未发布未入索引）
+      await pg.query(`SET session_replication_role = replica`);
+      await pg.query(
+        `DELETE FROM security_audit_log WHERE resource_id = $1 AND action = 'quality.review.decided'`,
+        [`${doc_id}/${version_id}`],
+      );
+      await pg.query(`SET session_replication_role = DEFAULT`);
+      await pg.query(
+        `DELETE FROM job WHERE tenant_id = $1 AND payload->>'doc_id' = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_id LIKE $2`,
+        [aliceTenant, `${doc_id}%`],
+      );
+      await pg.query(
+        `DELETE FROM quality_review_item WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM query_visibility_manifest WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM source_version WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+    });
+
+    // R9 回归：effective_from 三态语义——空串 400；null 清空；
+    // 缺省不动列（此前 null 被 COALESCE 吞掉无法清空、空串绕过校验 500）
+    it("治理生效时间三态：空串 400 / null 清空 / 缺省不动", async () => {
+      // 自建文档（不依赖前序用例的顺序状态）
+      const runId3 = randomUUID().slice(0, 6);
+      const docId = `doc:gov-${runId3}`;
+      const res = await upload(
+        app,
+        aliceToken,
+        {
+          filename: "gov-test.md",
+          type: "text/markdown",
+          data: Buffer.from("# 治理时间窗三态回归\n\n正文内容。\n"),
+        },
+        docId,
+      );
+      expect(res.statusCode).toBe(201);
+      const { doc_id, version_id } = res.json();
+      const docUrl = `/documents/${encodeURIComponent(doc_id)}`;
+
+      // 先设置一个值
+      const set = await app.inject({
+        method: "PATCH",
+        url: `${docUrl}/governance`,
+        headers: auth(adminToken),
+        payload: { effective_from: "2026-11-01T00:00:00Z" },
+      });
+      expect(set.statusCode).toBe(200);
+
+      // 空串 → 400（此前 Date.parse("")=NaN 但 falsy 绕过校验，直达 DB 500）
+      const empty = await app.inject({
+        method: "PATCH",
+        url: `${docUrl}/governance`,
+        headers: auth(adminToken),
+        payload: { effective_from: "" },
+      });
+      expect(empty.statusCode).toBe(400);
+
+      // null → 清空（此前 COALESCE 吞掉，保留旧值）
+      const clear = await app.inject({
+        method: "PATCH",
+        url: `${docUrl}/governance`,
+        headers: auth(adminToken),
+        payload: { effective_from: null },
+      });
+      expect(clear.statusCode).toBe(200);
+      const cleared = await app.inject({
+        method: "GET",
+        url: docUrl,
+        headers: auth(aliceToken),
+      });
+      const clearedVersion = cleared
+        .json()
+        .versions.find((v: { version_id: string }) => v.version_id === version_id);
+      expect(clearedVersion.effective_from).toBeNull();
+
+      // 缺省（不传字段）→ 不动列：重新设值后只动 domain，时间窗保持
+      const setTo = await app.inject({
+        method: "PATCH",
+        url: `${docUrl}/governance`,
+        headers: auth(adminToken),
+        payload: { effective_from: "2026-12-01T00:00:00Z" },
+      });
+      expect(setTo.statusCode).toBe(200);
+      const untouched = await app.inject({
+        method: "PATCH",
+        url: `${docUrl}/governance`,
+        headers: auth(adminToken),
+        payload: { domain: "finance" }, // 只动 domain，effective_from 缺省
+      });
+      expect(untouched.statusCode).toBe(200);
+      const after = await app.inject({
+        method: "GET",
+        url: docUrl,
+        headers: auth(aliceToken),
+      });
+      const afterVersion = after
+        .json()
+        .versions.find((v: { version_id: string }) => v.version_id === version_id);
+      expect(afterVersion.effective_from).toBe("2026-12-01T00:00:00.000Z");
+
+      // 清理
+      await pg.query(
+        `DELETE FROM job WHERE tenant_id = $1 AND payload->>'doc_id' = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM outbox WHERE tenant_id = $1 AND aggregate_id LIKE $2`,
+        [aliceTenant, `${doc_id}%`],
+      );
+      await pg.query(
+        `DELETE FROM query_visibility_manifest WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM source_acl WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM source_version WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+      await pg.query(
+        `DELETE FROM source_document WHERE tenant_id = $1 AND doc_id = $2`,
+        [aliceTenant, doc_id],
+      );
+    });
   },
 );

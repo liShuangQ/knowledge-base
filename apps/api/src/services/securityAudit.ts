@@ -52,6 +52,9 @@ export type SecurityAuditAction =
   | "platform.rebuild"
   // 产品化 P1-13：租户禁用/启用（平台级全局副作用；只记目标租户与状态）
   | "platform.tenant_status"
+  // R7 补（2026-12-17）：质量复核裁决（approve/reject 决定版本能否进入
+  // 索引与发布面——治理动作必须有审计；只记复核项 id 与决定，不记内容）
+  | "quality.review.decided"
   // 对抗性审查 N1（2026-12-15）：评测中心治理动作。用例集是 CI 门禁
   // （eval-ci）的判定输入——无审计则可被无痕篡改。只记 id/名称摘要/条数/
   // sha 指纹与 provider 模式，用例内容一律不进审计。

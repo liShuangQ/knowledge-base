@@ -7,6 +7,7 @@
 import type { Pool } from "pg";
 import { ALLOWED_TRANSITIONS } from "../lib/stateMachine.js";
 import type { DocumentVersionStatus } from "@kb/contracts";
+import { writeSecurityAuditInTx } from "./securityAudit.js";
 
 export class GovernanceValidationError extends Error {}
 
@@ -472,18 +473,30 @@ export async function updateGovernance(
   patch: GovernancePatch,
 ): Promise<void> {
   if (
-    !patch.domain &&
-    !patch.authority_level &&
-    !patch.effective_from &&
-    !patch.effective_to
+    patch.domain === undefined &&
+    patch.authority_level === undefined &&
+    patch.effective_from === undefined &&
+    patch.effective_to === undefined
   ) {
     throw new GovernanceValidationError("至少提供一个治理字段");
   }
-  if (patch.effective_from && Number.isNaN(Date.parse(patch.effective_from))) {
-    throw new GovernanceValidationError("effective_from 不是合法 ISO 时间");
+  // R9：空字符串不是合法时间（Date.parse("")=NaN，但空串是 falsy 曾绕过校验
+  // 直达 TIMESTAMPTZ 报 500）；显式拒绝为 400
+  if (patch.effective_from !== undefined && patch.effective_from !== null) {
+    if (
+      patch.effective_from === "" ||
+      Number.isNaN(Date.parse(patch.effective_from))
+    ) {
+      throw new GovernanceValidationError("effective_from 不是合法 ISO 时间");
+    }
   }
-  if (patch.effective_to && Number.isNaN(Date.parse(patch.effective_to))) {
-    throw new GovernanceValidationError("effective_to 不是合法 ISO 时间");
+  if (patch.effective_to !== undefined && patch.effective_to !== null) {
+    if (
+      patch.effective_to === "" ||
+      Number.isNaN(Date.parse(patch.effective_to))
+    ) {
+      throw new GovernanceValidationError("effective_to 不是合法 ISO 时间");
+    }
   }
   const client = await pool.connect();
   try {
@@ -528,18 +541,25 @@ export async function updateGovernance(
           `文档尚无版本，无法设置生效时间: ${docId}`,
         );
       }
+      // R9：三态语义——undefined（未提供）不动列；null（显式清空）置 NULL；
+      // 字符串（设置）写入。此前 COALESCE($4, effective_from) 把 null 当
+      // 「保留旧值」，清空操作永远不生效
+      const setFrom = patch.effective_from !== undefined;
+      const setTo = patch.effective_to !== undefined;
       await client.query(
         `UPDATE source_version SET
-           effective_from = COALESCE($4, effective_from),
-           effective_to = COALESCE($5, effective_to),
+           effective_from = CASE WHEN $4 THEN $5::timestamptz ELSE effective_from END,
+           effective_to = CASE WHEN $6 THEN $7::timestamptz ELSE effective_to END,
            updated_at = now()
          WHERE tenant_id = $1 AND doc_id = $2 AND version_id = $3`,
         [
           tenantId,
           docId,
           target,
-          patch.effective_from !== undefined ? patch.effective_from : null,
-          patch.effective_to !== undefined ? patch.effective_to : null,
+          setFrom,
+          setFrom ? patch.effective_from : null,
+          setTo,
+          setTo ? patch.effective_to : null,
         ],
       );
     }
@@ -791,6 +811,7 @@ export async function decideQualityReview(
     decision: "approve" | "reject";
     note?: string;
     decidedBy: string;
+    requestId?: string;
   },
 ): Promise<QualityReviewItemView> {
   const client = await pool.connect();
@@ -874,6 +895,18 @@ export async function decideQualityReview(
         }),
       ],
     );
+    // R7 补（2026-12-17）：裁决决定版本能否进入索引与发布面——治理动作
+    // 必须审计（事务模式：审计写失败则裁决一并回滚，「成功响应 = 审计已落」）
+    await writeSecurityAuditInTx(client, {
+      tenant_id: input.tenantId,
+      principal_id: input.decidedBy,
+      action: "quality.review.decided",
+      resource_type: "source_version",
+      resource_id: `${item.doc_id}/${item.version_id}`,
+      decision: "changed",
+      reason: `decision=${input.decision};item=${input.itemId}`,
+      request_id: input.requestId ?? null,
+    });
     await client.query("COMMIT");
     return mapReviewRow(updated);
   } catch (err) {

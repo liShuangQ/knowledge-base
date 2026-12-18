@@ -128,17 +128,36 @@ describe("P1-13 租户管理控制台", () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it("禁用/启用操作记入安全审计（platform.tenant_status）", async () => {
-    // 上一用例已触发禁用+启用各一次
+  it("禁用/启用操作记入安全审计（platform.tenant_status，R7 硬模式回归）", async () => {
+    // 上一用例已触发禁用+启用各一次；硬模式写入（决策落 changed 且行存在即成功——
+    // 独立 INSERT 无 outcome 列，存在性 + 硬模式不吞错即回归点）
     const { rows } = await pool.query(
-      `SELECT action, resource_id, reason FROM security_audit_log
+      `SELECT action, resource_id, reason, decision FROM security_audit_log
         WHERE action = 'platform.tenant_status'
         ORDER BY created_at DESC LIMIT 2`,
     );
     expect(rows.length).toBe(2);
     expect(rows[0]!.action).toBe("platform.tenant_status");
     expect(["status=active", "status=disabled"]).toContain(rows[0]!.reason);
+    expect(rows[0]!.decision).toBe("changed");
     expect(rows[1]!.action).toBe("platform.tenant_status");
+  });
+
+  it("R7 回归：审计读端 action 枚举含 platform.tenant_status 与 quality.review.decided（筛选取值不再漏列）", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/admin/security-audit?action=platform.tenant_status&limit=5",
+      headers: auth(platformToken),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(Array.isArray(res.json().items)).toBe(true);
+    const res2 = await app.inject({
+      method: "GET",
+      url: "/admin/security-audit?action=quality.review.decided&limit=5",
+      headers: auth(platformToken),
+    });
+    expect(res2.statusCode).toBe(200);
+    expect(Array.isArray(res2.json().items)).toBe(true);
   });
 
   it("租户级 kb-admin 不能禁用其它租户（平台端点整体 403）", async () => {
