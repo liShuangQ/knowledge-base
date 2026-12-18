@@ -337,13 +337,11 @@ export async function ingestUpload(
     // R3 补偿：事务失败时删除已写对象（对象键内容寻址，幂等重删安全）。
     // 补偿失败只记日志不抛出（原始错误优先返回给调用方）；孤儿键
     // 无账本指向，由 reconcile 扫描兜底。
-    await deps.objectStore
-      .delete(storageKey)
-      .catch((cleanupErr: unknown) => {
-        // 无法打结构化日志（服务层无 logger 依赖）——静默容错，
-        // 孤儿对象风险低于掩盖原始上传错误的风险
-        void cleanupErr;
-      });
+    await deps.objectStore.delete(storageKey).catch((cleanupErr: unknown) => {
+      // 无法打结构化日志（服务层无 logger 依赖）——静默容错，
+      // 孤儿对象风险低于掩盖原始上传错误的风险
+      void cleanupErr;
+    });
     throw err;
   } finally {
     client.release();

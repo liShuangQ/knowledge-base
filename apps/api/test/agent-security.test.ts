@@ -384,7 +384,9 @@ d("Step 10：Agent 工具授权与注入防线", () => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ order_id: 42, status: "shipped" }));
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
     const port = (server.address() as { port: number }).port;
     const { buildApp } = await import("../src/app.js");
     const { migrateWithLock } = await import("./helpers.js");
@@ -397,7 +399,10 @@ d("Step 10：Agent 工具授权与注入防线", () => {
               {
                 id: "c1",
                 name: "query_business_api",
-                arguments: { endpoint: "erp_orders", params: { order_id: "42" } },
+                arguments: {
+                  endpoint: "erp_orders",
+                  params: { order_id: "42" },
+                },
               },
             ],
           },
@@ -426,7 +431,9 @@ d("Step 10：Agent 工具授权与注入防线", () => {
       expect(body.meta.agent.denied_tool_calls).toBe(0);
       // R4 核心：成功调用不产出任何 evidence（业务 API 是线索工具，
       // 证据引用必须走 search_raw；此前返回的 ev:api:* 从不进 evidenceStore）
-      expect(body.evidence.filter((e) => e.evidence_id.startsWith("ev:api"))).toHaveLength(0);
+      expect(
+        body.evidence.filter((e) => e.evidence_id.startsWith("ev:api")),
+      ).toHaveLength(0);
     } finally {
       server.close();
     }

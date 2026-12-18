@@ -66,9 +66,8 @@ function isPrivateIPv4(host: string): boolean {
  */
 function ipv6Verdict(host: string): boolean | null {
   // URL hostname 对 IPv6 字面量带方括号；剥掉后统一裁决
-  const bare = host.startsWith("[") && host.endsWith("]")
-    ? host.slice(1, -1)
-    : host;
+  const bare =
+    host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
   if (!bare.includes(":")) return null;
   const groups = bare.split(":");
   if (groups.length < 3) return null; // 少于 3 段不是 IPv6 字面量（服务名不含冒号）

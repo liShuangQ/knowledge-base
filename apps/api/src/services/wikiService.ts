@@ -2292,9 +2292,9 @@ export async function getWikiGraphForUser(
     const m = manifestByDoc.get(docId);
     return Boolean(
       m &&
-        !m.blocked &&
-        (m.current_version_id === versionId ||
-          m.fallback_version_id === versionId),
+      !m.blocked &&
+      (m.current_version_id === versionId ||
+        m.fallback_version_id === versionId),
     );
   };
 
@@ -2330,8 +2330,7 @@ export async function getWikiGraphForUser(
     const need = required.length > 0 ? required : refs;
     claimVisible.set(
       claimId,
-      need.length > 0 &&
-        need.every((r) => docVerdict(r.doc_id, r.version_id)),
+      need.length > 0 && need.every((r) => docVerdict(r.doc_id, r.version_id)),
     );
   }
 
@@ -2342,7 +2341,8 @@ export async function getWikiGraphForUser(
   const pageVisibleClaims = new Map<string, number>();
   const entityByPage = new Map<string, string | null>();
   for (const r of rawRows) {
-    if (!entityByPage.has(r.page_id)) entityByPage.set(r.page_id, r.entity_name);
+    if (!entityByPage.has(r.page_id))
+      entityByPage.set(r.page_id, r.entity_name);
   }
   for (const [claimId, pageId] of pageOfClaim) {
     pageTotalClaims.set(pageId, (pageTotalClaims.get(pageId) ?? 0) + 1);
@@ -2354,7 +2354,7 @@ export async function getWikiGraphForUser(
     const vis = pageVisibleClaims.get(pageId) ?? 0;
     const total = pageTotalClaims.get(pageId) ?? 0;
     const allVisible = vis >= total && total > 0;
-    const entityName = allVisible ? entityByPage.get(pageId) ?? null : null;
+    const entityName = allVisible ? (entityByPage.get(pageId) ?? null) : null;
     return {
       page_id: pageId,
       entity_name: entityName,

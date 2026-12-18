@@ -930,7 +930,9 @@ describe.skipIf(!process.env["DATABASE_URL"])(
       });
       const clearedVersion = cleared
         .json()
-        .versions.find((v: { version_id: string }) => v.version_id === version_id);
+        .versions.find(
+          (v: { version_id: string }) => v.version_id === version_id,
+        );
       expect(clearedVersion.effective_from).toBeNull();
 
       // 缺省（不传字段）→ 不动列：重新设值后只动 domain，时间窗保持
@@ -955,7 +957,9 @@ describe.skipIf(!process.env["DATABASE_URL"])(
       });
       const afterVersion = after
         .json()
-        .versions.find((v: { version_id: string }) => v.version_id === version_id);
+        .versions.find(
+          (v: { version_id: string }) => v.version_id === version_id,
+        );
       expect(afterVersion.effective_from).toBe("2026-12-01T00:00:00.000Z");
 
       // 清理
