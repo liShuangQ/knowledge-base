@@ -7,8 +7,23 @@ export const KEYCLOAK_TOKEN_URL =
   process.env["KEYCLOAK_TOKEN_URL"] ??
   "http://localhost:8081/realms/kb-local/protocol/openid-connect/token";
 
-export const KEYCLOAK_CLIENT_ID =
-  process.env["KEYCLOAK_CLIENT_ID"] ?? "kb-test";
+export const KEYCLOAK_AUTH_URL =
+  process.env["KEYCLOAK_AUTH_URL"] ??
+  "http://localhost:8081/realms/kb-local/protocol/openid-connect/auth";
+
+export const KEYCLOAK_LOGOUT_URL =
+  process.env["KEYCLOAK_LOGOUT_URL"] ??
+  KEYCLOAK_TOKEN_URL.replace(/\/token$/, "/logout");
+
+export const KEYCLOAK_CLIENT_ID = process.env["KEYCLOAK_CLIENT_ID"] ?? "kb-web";
+
+export const WEB_PUBLIC_URL = (
+  process.env["WEB_PUBLIC_URL"] ?? "http://localhost:3300"
+).replace(/\/$/, "");
+
+export const KEYCLOAK_REDIRECT_URI = `${WEB_PUBLIC_URL}/api/auth/callback`;
+
+export const WEB_COOKIE_SECURE = process.env["WEB_COOKIE_SECURE"] === "1";
 
 /** 会话 Cookie 签名密钥：fail closed——缺失或过短在首次使用时拒绝服务
  *  （H1 加固：默认值曾提交在仓库，读过仓库的人可伪造任意会话 Cookie；

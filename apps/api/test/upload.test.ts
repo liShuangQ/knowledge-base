@@ -111,6 +111,7 @@ async function waitForClamav(timeoutMs: number): Promise<void> {
       if (Date.now() - started > timeoutMs) {
         throw new Error(
           `clamd 未就绪（${timeoutMs}ms）: ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err },
         );
       }
       await new Promise((r) => setTimeout(r, 3000));

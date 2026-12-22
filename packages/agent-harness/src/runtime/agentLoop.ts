@@ -99,7 +99,6 @@ export async function runAgentLoop(
   const signal = deps.signal;
   if (signal) budget.attachSignal(signal);
   const progress = deps.onProgress ?? (() => undefined);
-  let stop: AgentStopReason | null = null;
 
   try {
     while (true) {
@@ -233,6 +232,7 @@ export async function runAgentLoop(
       budget.checkAlive();
     }
   } catch (stopErr) {
+    let stop: AgentStopReason;
     if (stopErr instanceof BudgetStop) {
       stop = stopErr.reason;
     } else if (stopErr instanceof ModelTransportError) {

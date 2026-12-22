@@ -566,7 +566,7 @@ describe.skipIf(!hasDatabase || !hasChannel)(
       expect(reset.body.effect!.principals).toBe(1);
 
       expect((await api("GET", "/me", tokens.user)).status).toBe(401);
-      expect((await passwordGrant(username, password)).status).toBe(401);
+      expect((await passwordGrant(username, password)).status).toBe(400);
       password = newPassword;
       tokens.user = await loginAfterFence(
         username,

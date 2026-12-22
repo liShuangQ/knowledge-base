@@ -222,8 +222,8 @@ export async function activateGeneration(
   generationId: string,
 ): Promise<void> {
   const client = await pool.connect();
-  let previous: string | null = null;
-  let physical: string | null = null;
+  let previous!: string | null;
+  let physical!: string;
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(727006)");

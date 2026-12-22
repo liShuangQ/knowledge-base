@@ -8,7 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
  * 这里只做这一件事——不在 middleware 里做任何鉴权，权限始终由服务端 PDP 裁决。
  * 值由本函数覆盖写入，客户端自带的同名请求头不会生效。
  */
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(
     "x-pathname",

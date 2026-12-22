@@ -5,15 +5,30 @@
 set -eu
 
 : "${KEYCLOAK_IDENTITY_CLIENT_SECRET:?KEYCLOAK_IDENTITY_CLIENT_SECRET 未设置——先运行 make env 生成根目录 .env}"
+: "${WEB_PUBLIC_URL:?WEB_PUBLIC_URL 未设置——例如 http://localhost:3300}"
 case "$KEYCLOAK_IDENTITY_CLIENT_SECRET" in
   *[!a-f0-9]*|'')
     echo 'KEYCLOAK_IDENTITY_CLIENT_SECRET 必须是小写十六进制串' >&2
     exit 1
     ;;
 esac
+case "$WEB_PUBLIC_URL" in
+  http://localhost:*|http://127.0.0.1:*) ;;
+  *)
+    echo 'WEB_PUBLIC_URL 仅允许本机 http 地址（如 http://localhost:3300）' >&2
+    exit 1
+    ;;
+esac
+case "$WEB_PUBLIC_URL" in
+  *'&'*|*'|'*|*'\'*)
+    echo 'WEB_PUBLIC_URL 含非法字符' >&2
+    exit 1
+    ;;
+esac
 
 out=/rendered/realm-kb-local.json
-sed "s/__KB_IDENTITY_CLIENT_SECRET__/${KEYCLOAK_IDENTITY_CLIENT_SECRET}/g" \
+sed -e "s/__KB_IDENTITY_CLIENT_SECRET__/${KEYCLOAK_IDENTITY_CLIENT_SECRET}/g" \
+    -e "s|__WEB_PUBLIC_URL__|${WEB_PUBLIC_URL}|g" \
   /template/realm.json.tpl > "$out"
 chmod 644 "$out"
 echo "realm template rendered"

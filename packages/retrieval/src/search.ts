@@ -267,7 +267,7 @@ async function bm25Recall(
   return res.hits;
 }
 
-/** 向量召回：knn 只能作 query 子句（OS 2.17 实测约束，见 mapping.ts 注释） */
+/** 向量召回：knn 作 query 子句并携带同一份前置 filter（禁止 post_filter） */
 async function vectorRecall(
   os: OpenSearchClient,
   embedder: EmbeddingProvider,
@@ -278,7 +278,7 @@ async function vectorRecall(
 ): Promise<SearchHit[]> {
   const [vec] = await embedder.embed([nq.normalized]);
   if (!vec) return [];
-  // OS 2.17：knn 作 query 子句且自带 filter（bool 兄弟键会报 Unknown key）；
+  // knn 作 query 子句且自带 filter（bool 兄弟键会报 Unknown key）；
   // 前置过滤与 BM25 路完全一致（§6.2 第 2 道：禁止 post_filter）
   const res = await os.search(physical, {
     size: k,

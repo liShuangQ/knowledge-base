@@ -399,8 +399,8 @@ export async function indexVersion(
 
   // ---- 阶段 3：manifest 切换事务（current=new / fallback=old / token+1）----
   const switchClient = await pool.connect();
-  let previousVersionId: string | null = null;
-  let newToken = 0;
+  let previousVersionId!: string | null;
+  let newToken!: number;
   try {
     await switchClient.query("BEGIN");
     const v = await switchClient.query(

@@ -9,8 +9,8 @@
 |---|---|---|
 | Docker | 任何近期版本，需给 OpenSearch 分配 ≥2GB 内存 | Docker Desktop 默认资源通常足够 |
 | Node.js | ≥ 26 | `node -v` |
-| pnpm | 9.15.0（由 `packageManager` 字段锁定） | 显式安装（Docker/CI 用 `npm install -g pnpm@9.15.0`；Node 26 不再自带 Corepack） |
-| Python | ≥ 3.9（仅 `scripts/next_step.py` 等工具脚本） | Step 4 起解析 Worker 另有要求 |
+| pnpm | 12.30.1（由 `packageManager` 字段锁定） | 显式安装（Docker/CI 用 `npm install -g pnpm@12.30.1`；Node 26 不再自带 Corepack） |
+| Python | Worker 镜像使用 3.12 | 解析 Worker 依赖在镜像内精确锁定 |
 
 ## 快速开始
 
@@ -103,7 +103,10 @@ pnpm --filter @kb/api run dev   # 本地热重载跑 API（调试用，勿与容
 - 身份管理通道不可用时（`KEYCLOAK_IDENTITY_CLIENT_SECRET` 缺失或与 realm 不一致、Keycloak 不可达），
   这两个页面的管理操作返回 503，其它功能不受影响。
 
-获取 token（密码模式，公共客户端 `kb-test`，token 受众为 `kb-api`）：
+Web 登录走授权码 + PKCE（公共客户端 `kb-web`）：浏览器从 `/login` 跳转 Keycloak，
+回调 `/api/auth/callback` 换 token 并签发 BFF 会话 Cookie。
+
+自动化测试/API 调试仍可使用公共客户端 `kb-test` 的密码模式直接获取 token（受众为 `kb-api`）：
 
 ```bash
 curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
@@ -181,7 +184,7 @@ curl -s http://localhost:8081/realms/kb-local/protocol/openid-connect/token \
 登录态是否有效以 API 是否仍接受当前 access token 为准。凭证失效时（过期，或被控制台改组/禁用），
 页面会重定向到 `GET /api/auth/renew`：能续期就静默续期并回到原页面；续不上（会话已注销）就清登录态回登录页。
 Keycloak 连不上时登录态保留，页面停在「登录服务暂时不可用」并给重试链接。
-原因与结构见 `docs/html/step-7.html` 的「页面请求的会话校验与续期」一节（Next 15 只允许在 Route Handler 里写 Cookie）。
+原因与结构：Next 16 的服务端组件渲染期间不能写 Cookie，续期/清理由 `/api/auth/renew` Route Handler 执行。
 
 ### E2E 留下的固定身份
 

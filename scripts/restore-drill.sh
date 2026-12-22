@@ -128,10 +128,10 @@ echo "[drill] 2/3 RustFS 对象恢复"
 TMP_RUSTFS=$(mktemp -d)
 tar xzf "$BACKUP_DIR/rustfs.tgz" -C "$TMP_RUSTFS"
 docker volume create kb_drill_rustfs >/dev/null
-docker run --rm -v kb_drill_rustfs:/data -v "$TMP_RUSTFS":/src node:20-alpine \
+docker run --rm -v kb_drill_rustfs:/data -v "$TMP_RUSTFS":/src node:26-alpine \
   sh -c "cp -a /src/. /data/"
 # RustFS 以非 root(10001:10001) 运行：与 compose 的 rustfs-perm 同款属主修正
-docker run --rm -v kb_drill_rustfs:/data postgres:16.9-alpine \
+docker run --rm -v kb_drill_rustfs:/data postgres:16.16-alpine \
   sh -c "chown -R 10001:10001 /data"
 RUSTFS_IMAGE=$(docker inspect kb-rustfs-1 --format '{{.Config.Image}}')
 docker run -d --name kb-drill-rustfs \

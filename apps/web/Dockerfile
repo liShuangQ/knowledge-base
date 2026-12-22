@@ -2,7 +2,7 @@
 # 多阶段构建：Next.js standalone（无 web 专属 workspace 依赖，产物自包含）
 
 FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
-RUN npm install -g pnpm@9.15.0
+RUN npm install -g --allow-scripts=pnpm pnpm@12.30.1
 WORKDIR /repo
 
 # 先复制清单文件以利用层缓存

@@ -21,14 +21,22 @@ test("admin 登录后可见管理入口", async ({ page }) => {
   await expect(page.locator(".nav-links")).toContainText("治理中心");
 });
 
-test("错误密码：明确错误态且不进入应用", async ({ page }) => {
+test("错误密码：Keycloak 明确错误态且不进入应用", async ({ page }) => {
   await page.goto("/login");
-  await page.getByLabel("用户名").fill("alice");
-  await page.getByLabel("密码").fill("wrong-password");
-  await page.getByRole("button", { name: "登录" }).click();
-  // Next 路由播报器也是 role=alert，用错误框类名精确定位
-  await expect(page.locator(".alert.danger")).toContainText("登录失败");
-  await expect(page).toHaveURL(/\/login/);
+  await page.getByRole("link", { name: "使用 Keycloak 登录" }).click();
+  await expect(page).toHaveURL(/client_id=kb-web/);
+  await expect(page).toHaveURL(/code_challenge_method=S256/);
+  await page.locator("#username").fill("alice");
+  await page.locator("#password").fill("wrong-password");
+  await page.locator("#kc-login").click();
+  await expect(page.locator("#username")).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await expect(
+    page.getByText(/Invalid username or password|用户名或密码/),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/realms\/kb-local\//);
 });
 
 test("无会话访问受保护页统一引导到登录页", async ({ page }) => {

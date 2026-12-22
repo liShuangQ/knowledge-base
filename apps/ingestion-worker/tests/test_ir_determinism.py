@@ -33,7 +33,7 @@ def _build(ctx, name, ext, parser_name, parser_version):
 
 @pytest.mark.parametrize("name,ext,pname,pver", [
     ("sample.md", "md", "markdown-native", "1.0.0"),
-    ("text.pdf", "pdf", "hybrid-pdf", "1.0.0"),
+    ("text.pdf", "pdf", "hybrid-pdf", "2.0.0"),
     ("sample.docx", "docx", "docx-native", "1.0.0"),
 ])
 def test_same_input_same_ir_hash(ctx, name, ext, pname, pver):

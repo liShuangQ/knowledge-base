@@ -6,6 +6,7 @@
 ## 快速开始
 
 ```bash
+npm install -g pnpm@12.30.1
 cp .env.example .env && pnpm install   # 按需在 .env 填真实模型网关（可全部留 mock 离线跑）
 make up && make health && make migrate # 一条命令起全栈
 ```
@@ -19,18 +20,15 @@ make up && make health && make migrate # 一条命令起全栈
 
 ## 文档入口
 
-| 文档                                                                                                                                | 作用                                                                        |
-| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| [`doc/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md`](doc/企业级知识库系统_可信RAG-AgenticRAG与LLM-Wiki架构设计.md)      | 架构设计（技术评审稿 v2.0，已冻结）                                         |
-| [`doc/企业级知识库_可运行实施计划与AI任务包.md`](doc/企业级知识库_可运行实施计划与AI任务包.md)                                      | 实施计划；**§1 进度总表是唯一进度权威**                                     |
-| [`AGENTS.md`](AGENTS.md)                                                                                                            | AI 执行协议（每次会话必读）                                                 |
-| [`docs/html/`](docs/html/index.html)                                                                                                | **工程实录文档集**（总览 + 每个 Step 一篇详解 + 科普版；面向零基础读者）    |
-| [`docs/adr/`](docs/adr/0001-stack-and-scope.md)                                                                                     | 架构决策记录（选型与范围冻结、对象存储 RustFS、Web 完整版、全 Step 完整版） |
-| [`docs/eval/baseline.md`](docs/eval/baseline.md)                                                                                    | 真实质量基线报告（Step 11 起，含版本与消融）                                |
-| [`docs/runbooks/local-development.md`](docs/runbooks/local-development.md)                                                          | 本地开发手册                                                                |
-| [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md)                                                                | 备份与恢复（含演练与灾难恢复步骤）                                          |
-| [`docs/runbooks/bluegreen-rollback.md`](docs/runbooks/bluegreen-rollback.md)                                                        | 蓝绿索引重建 / 代际回滚 / 模型与 prompt 配置回退                            |
-| [`docs/runbooks/security-audit.md`](docs/runbooks/security-audit.md) / [`security-incident.md`](docs/runbooks/security-incident.md) | 安全审计矩阵与应急响应                                                      |
+| 文档                                                                                                                                | 作用                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| [`docs/eval/baseline.md`](docs/eval/baseline.md)                                                                                    | 真实质量基线报告（Step 11 起，含版本与消融）     |
+| [`docs/runbooks/local-development.md`](docs/runbooks/local-development.md)                                                          | 本地开发手册                                     |
+| [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md)                                                                | 备份与恢复（含演练与灾难恢复步骤）               |
+| [`docs/runbooks/bluegreen-rollback.md`](docs/runbooks/bluegreen-rollback.md)                                                        | 蓝绿索引重建 / 代际回滚 / 模型与 prompt 配置回退 |
+| [`docs/runbooks/security-audit.md`](docs/runbooks/security-audit.md) / [`security-incident.md`](docs/runbooks/security-incident.md) | 安全审计矩阵与应急响应                           |
+| [`docs/contracts/`](docs/contracts/README.md)                                                                                       | 跨进程/跨语言数据契约（DocumentIR 等）           |
+| [`docs/eval/`](docs/eval/baseline.md)                                                                                               | 质量基线与对照实验记录                           |
 
 ## 架构一页纸
 
@@ -51,14 +49,16 @@ Web(Next.js BFF) ─► API(Fastify) ─► 五道授权的查询链路 ─► �
 - **派生知识可失效**：Wiki claim 记录来源血缘，来源更新/删除/撤权立即失效。
 - **一切可回归**：126 条种子评测 + 安全硬门禁（泄露=0/注入=0/引用可打开/撤权删除闭环）并入 CI。
 
-## 技术基线（ADR-0001 冻结）
+## 当前技术基线（以代码与锁文件为准）
 
-pnpm workspace monorepo；Node.js 26 + TypeScript + Fastify 5 + Zod 4（API/检索/Agent）、
-Python 3.12 解析 Worker、Next.js Web；PostgreSQL（元数据/outbox 队列）、OpenSearch 2.17 +
-smartcn 中文分析器（BM25+kNN 混合检索、索引代际）、RustFS（S3 兼容对象存储，ADR-0002）、
-本地 Keycloak（测试 IdP；生产替换企业 OIDC）、ClamAV 隔离扫描、OpenAI 兼容模型网关
-（生成/嵌入/Wiki 编译/Agent 四路独立配置，缺配置 fail closed 不降级冒充）、
-k6 压测 + trivy/pnpm-audit 安全检查。镜像：node:26-alpine 多阶段构建、non-root（USER node）；pnpm 9.15.0 显式安装（Node 26 不再自带 Corepack）。
+pnpm 12 workspace monorepo；Node.js 26 + TypeScript 6 + Fastify 5 + Zod 4 + `jose` 6
+（API/检索/Agent）、Next.js 16 + React 19 Web、Python 3.12 解析 Worker；
+PostgreSQL 16.16（元数据/outbox 队列）、OpenSearch 3.10.1 + smartcn 中文分析器
+（BM25+kNN 混合检索、索引代际）、RustFS（S3 兼容对象存储）、
+Keycloak 26.8（Web 走授权码 + PKCE；`kb-test` 仅用于自动化取 API token）、
+ClamAV 1.5 隔离扫描、PDF 解析使用 pypdfium2/pypdf（无 PyMuPDF）、
+OpenAI 兼容模型网关（生成/嵌入/Wiki 编译/Agent 四路独立配置，缺配置 fail closed 不降级冒充）、
+k6 压测 + trivy/pnpm-audit 安全检查。
 
 ## 部署说明（试点拓扑）
 
@@ -85,28 +85,10 @@ k6 压测 + trivy/pnpm-audit 安全检查。镜像：node:26-alpine 多阶段构
 ## 已知限制（试点边界，不宣称生产就绪）
 
 - 未接真实企业 IdP / 生产 ACL 同步 / 源系统连接器；测试身份来自本地 Keycloak realm；
-- 评测集为 fixture 级 126 条（ADR-0004），300–800 条业务专家标注集、LLM-as-Judge 校准属生产就绪工作；
+- 评测集为 fixture 级 126 条，300–800 条业务专家标注集、LLM-as-Judge 校准属生产就绪工作；
 - 单实例语义：安全查询缓存为进程内 LRU；多副本需共享缓存或粘性路由；
 - 安全审计为单表追加-only（防篡改导出/WORM 属生产基线）；注入防线为确定性模式集（非完整语义边界）；
 - CI 在本地等价执行（`make ci`）；远端 CI/发布流水线未配置；
 - 回答正确性判定为确定性 judge（数值边界 + CJK bigram），非人工/LLM 评审；
 - ClamAV 官方镜像仅 amd64（arm64 经 Rosetta）；python:3.12-slim 构建镜像同；
 - 未做多活/跨区域容灾/等保合规认证/渗透测试。
-
-## 试点验收清单（M5）
-
-- [x] 一条命令启动全部依赖（`make up` / `make health` 八服务 healthy）
-- [x] 完整格式集上传→隔离扫描→解析→质检→索引→发布（Step 3–5）
-- [x] 混合检索 + 原文级引用问答；越权/撤权/删除/注入零泄露（Step 6–8 专项套件 + Step 11 安全评测）
-- [x] Wiki claim 血缘与失效；有界 Agent 多步补证与预算降级（Step 9–10）
-- [x] 评测门禁与真实质量基线（`make eval-ci/eval-security/eval-baseline`；报告落档）
-- [x] Trace/指标/看板、k6 压测报告、备份恢复演练、蓝绿与回滚 runbook、依赖审计（Step 12）
-- [ ] 生产化事项（见「已知限制」；由生产就绪计划承接）
-
-## 当前进度
-
-```bash
-python3 scripts/next_step.py     # 只读输出当前应执行的 Step（与计划 §1 表核对）
-```
-
-进度只记录在实施计划 §1 进度总表；「人工签收」列只能由负责人修改。

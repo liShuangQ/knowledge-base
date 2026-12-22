@@ -19,7 +19,7 @@ jobs:
           node-version: 26
 
       - name: 安装 pnpm（Node 26 不再自带 Corepack，版本固定）
-        run: npm install -g pnpm@9.15.0 && pnpm --version
+        run: npm install -g --allow-scripts=pnpm pnpm@12.30.1 && pnpm --version
 
       - name: 安装依赖（锁定版本）
         run: pnpm install --frozen-lockfile

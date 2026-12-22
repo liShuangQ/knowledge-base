@@ -5,4 +5,4 @@
 语义变更都必须同时递增两侧版本，从而改变 parse_version 任务的幂等键，触发重解析。
 """
 
-PARSE_PIPELINE_VERSION = "1.0.0"
+PARSE_PIPELINE_VERSION = "2.0.0"

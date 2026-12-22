@@ -124,7 +124,7 @@ def _pptx(data: bytes, ctx: ParseContext) -> ParseOutput:
     return parse_pptx(data)
 
 
-@_register("pdf", name="hybrid-pdf", version="1.1.0")
+@_register("pdf", name="hybrid-pdf", version="2.0.0")
 def _pdf(data: bytes, ctx: ParseContext) -> ParseOutput:
     from .pdf_parser import parse_pdf
 

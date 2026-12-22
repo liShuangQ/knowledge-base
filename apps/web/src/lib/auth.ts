@@ -257,8 +257,9 @@ export async function requireSession(): Promise<WebSession> {
 
 export async function destroySession(session: WebSession): Promise<void> {
   if (session.refresh_token) {
-    const { revokeRefreshToken } = await import("./keycloak");
-    await revokeRefreshToken(session.refresh_token);
+    const { logoutGrant, revokeRefreshToken } = await import("./keycloak");
+    const ended = await logoutGrant(session.refresh_token);
+    if (!ended) await revokeRefreshToken(session.refresh_token);
   }
   await clearSession();
 }

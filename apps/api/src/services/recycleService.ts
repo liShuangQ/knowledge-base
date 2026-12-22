@@ -162,8 +162,8 @@ export async function restoreDocument(
 ): Promise<RestoreResult> {
   const { tenantId, docId } = input;
   const client = await deps.pool.connect();
-  let newVersionId = "";
-  let jobId = -1;
+  let newVersionId!: string;
+  let jobId!: number;
   try {
     await client.query("BEGIN");
     const reg = await client.query<RegistryRow>(

@@ -406,7 +406,7 @@ export async function replaceSpaceAcl(
   const { tenantId, spaceId } = input;
   validateAclEntries(input.entries, tenantId);
   const client = await deps.pool.connect();
-  let affectedDocs = 0;
+  let affectedDocs!: number;
   try {
     await client.query("BEGIN");
     await requireSpace(client, tenantId, spaceId, "FOR UPDATE");
@@ -491,7 +491,7 @@ export async function moveDocumentToSpace(
 ): Promise<{ doc_id: string; from_space_id: string; space_id: string }> {
   const { tenantId, docId, spaceId } = input;
   const client = await deps.pool.connect();
-  let from = "";
+  let from!: string;
   try {
     await client.query("BEGIN");
     await requireSpace(client, tenantId, spaceId);

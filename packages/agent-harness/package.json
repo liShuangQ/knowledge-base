@@ -11,7 +11,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "pnpm --filter @kb/policy run build && tsc --noEmit -p tsconfig.test.json",
     "test": "pnpm --filter @kb/policy run build && vitest run"
   },
   "dependencies": {
@@ -21,8 +21,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "tsx": "^4.19.0",
-    "typescript": "^5.5.4",
-    "vitest": "^2.1.1"
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   }
 }

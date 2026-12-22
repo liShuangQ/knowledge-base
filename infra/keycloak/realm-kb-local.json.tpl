@@ -163,9 +163,109 @@
       ]
     },
     {
+      "id": "client-kb-web",
+      "clientId": "kb-web",
+      "name": "Knowledge Base Web（授权码 + PKCE）",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [
+        "__WEB_PUBLIC_URL__/api/auth/callback"
+      ],
+      "webOrigins": [
+        "__WEB_PUBLIC_URL__"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "__WEB_PUBLIC_URL__/login"
+      },
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "basic",
+        "roles",
+        "profile",
+        "email"
+      ],
+      "protocolMappers": [
+        {
+          "name": "audience-kb-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "kb-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "true",
+            "claim.name": "groups",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "kb-tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "kb_tenant",
+            "claim.name": "kb_tenant",
+            "jsonType.label": "String",
+            "multivalued": "false",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "kb-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "kb_roles",
+            "claim.name": "kb_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "kb-clearance",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "kb_clearance",
+            "claim.name": "kb_clearance",
+            "jsonType.label": "String",
+            "multivalued": "false",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
       "id": "client-kb-identity-mgmt",
       "clientId": "kb-identity-mgmt",
-      "name": "Knowledge API 身份管理（服务账号，仅 manage-users）",
+      "name": "Knowledge API 身份管理（服务账号，用户/组管理）",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -177,7 +277,8 @@
       "attributes": {},
       "defaultClientScopes": [
         "basic",
-        "roles"
+        "roles",
+        "kc-admin-api"
       ],
       "optionalClientScopes": []
     }
@@ -365,7 +466,10 @@
       "notBefore": 0,
       "clientRoles": {
         "realm-management": [
-          "manage-users"
+          "manage-users",
+          "view-users",
+          "query-users",
+          "query-groups"
         ]
       },
       "groups": []

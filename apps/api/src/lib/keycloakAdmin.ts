@@ -1,7 +1,7 @@
 /**
  * Keycloak 管理接口客户端（产品化 P0-1，ADR-0006 §2）。
  *
- * 用专用机密客户端 kb-identity-mgmt 的服务账号（client_credentials，仅 manage-users）
+ * 用专用机密客户端 kb-identity-mgmt 的服务账号（client_credentials，用户/组管理 + kc-admin-api）
  * 管理用户与组。Keycloak 是用户与组的唯一事实源，本客户端是 API 通往它的唯一通道。
  *
  * 权限纪律：
@@ -10,7 +10,8 @@
  * - 不把 Keycloak 的 errorMessage 回传给上层——它可能回显调用方提交的值（姓名/邮箱）；
  *   只透出稳定的原因类别和字段名。
  *
- * 已实测的 Keycloak 26.0.7 行为（一次性容器 + 本地 realm，2026-11-24）：
+ * 已实测的 Keycloak 行为（26.0.7 基线 / 26.8.4 复核；26.8.4 起 Admin REST 要求
+ * 服务账号携带 kc-admin-api audience，realm 模板已补该默认 scope 及查询角色）：
  * - 建用户/组建返回 201 空体，id 在 Location 头；
  * - 用户 PUT 只带部分字段不会清掉其它字段和属性；组 PUT 必须带 name；
  * - 用户列表支持 q=属性:值 过滤并与 search 叠加；组成员端点的 q 被静默忽略，

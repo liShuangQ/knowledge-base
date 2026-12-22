@@ -168,7 +168,7 @@ export default async function DocumentDetailPage({
   const session = await requireSession();
   const { docId: rawId } = await params;
   // App Router params 为未解码原文（doc%3Axxx）；解码一次供展示与 API 调用
-  let docId = rawId;
+  let docId: string;
   try {
     docId = decodeURIComponent(rawId);
   } catch {

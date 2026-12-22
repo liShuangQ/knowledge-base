@@ -112,6 +112,7 @@ export function zodToJsonSchema(schema: z.ZodType): JsonSchema {
       `zodToJsonSchema: 无法转换 schema（fail closed）: ${
         err instanceof Error ? err.message : String(err)
       }`,
+      { cause: err },
     );
   }
 }

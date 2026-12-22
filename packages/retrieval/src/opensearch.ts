@@ -77,7 +77,7 @@ export class OpenSearchClient {
         continue; // 网络级失败：可重试的请求再试一次，否则走统一报错
       }
       const text = await res.text();
-      let json: Record<string, unknown> = {};
+      let json: Record<string, unknown>;
       try {
         json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
       } catch {

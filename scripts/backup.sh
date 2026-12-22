@@ -33,7 +33,7 @@ docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" -Fc > "$OUT/pg.dum
 
 echo "[backup] RustFS 数据卷 → $OUT/rustfs.tgz"
 docker run --rm -v kb_rustfs_data:/data:ro -v "$(cd "$OUT" && pwd)":/backup \
-  node:20-alpine tar czf /backup/rustfs.tgz -C /data .
+  node:26-alpine tar czf /backup/rustfs.tgz -C /data .
 
 echo "[backup] OpenSearch mappings/settings → $OUT/os-mappings.json"
 curl -sS ${OS_AUTH[@]+"${OS_AUTH[@]}"} "$OS_NODE/kb-chunks-*/_mapping" -o "$OUT/.tmp-map.json"

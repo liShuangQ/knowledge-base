@@ -11,7 +11,7 @@ export const PASSWORDS = {
 
 export type E2eUser = keyof typeof PASSWORDS;
 
-/** 通过登录页完成真实 Keycloak 登录（BFF password grant → 会话 Cookie） */
+/** 通过登录页完成真实 Keycloak 登录（授权码 + PKCE → BFF 会话 Cookie） */
 export async function login(page: Page, user: E2eUser): Promise<void> {
   await loginAs(page, user, PASSWORDS[user]);
 }
@@ -26,11 +26,16 @@ export async function loginAs(
   password: string,
 ): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel("用户名").fill(username);
-  await page.getByLabel("密码").fill(password);
-  await page.getByRole("button", { name: "登录" }).click();
+  await page.getByRole("link", { name: "使用 Keycloak 登录" }).click();
+  await page.waitForLoadState("domcontentloaded");
+  const usernameInput = page.locator("#username");
+  if (await usernameInput.isVisible().catch(() => false)) {
+    await usernameInput.fill(username);
+    await page.locator("#password").fill(password);
+    await page.locator("#kc-login").click();
+  }
   // 信息架构方向A：登录落地 = 工作台（/）
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/$/, { timeout: 30_000 });
 }
 
 /** 读取 fixture 文档内容（上传时以唯一文件名发出，内容保持固定以便断言） */

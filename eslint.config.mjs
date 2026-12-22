@@ -10,7 +10,6 @@ export default tseslint.config(
       "**/.next/**",
       "apps/web/next-env.d.ts",
       "tests/fixtures/golden/**",
-      "docs/html/**",
       // Step 12：k6 脚本（k6 运行时全局 __ENV/http）与 node 运维脚本不进 TS lint
       "perf/k6/**",
       "scripts/**",

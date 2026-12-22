@@ -311,7 +311,6 @@ export function UsersPanel() {
               });
               setEffect(null);
               setError(null);
-              setSelectedId(user.id);
               setEditing(null);
               reload();
             }}

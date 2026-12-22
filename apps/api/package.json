@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "pnpm --filter @kb/policy run build && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && pnpm --filter @kb/agent-harness run build && pnpm --filter @kb/telemetry run build && tsc --noEmit -p tsconfig.test.json",
     "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/spaces-index.test.ts' --exclude 'test/documents-search.test.ts' --exclude 'test/recycle.test.ts' --exclude 'test/purge.test.ts' --exclude 'test/upload.test.ts' --exclude 'test/query-security.test.ts' --exclude 'test/visibility.test.ts' --exclude 'test/injection.test.ts' --exclude 'test/revocation.test.ts'",
     "test:security": "pnpm --filter @kb/policy run build && vitest run test/security.test.ts",
     "test:acl-matrix": "pnpm --filter @kb/policy run build && vitest run test/acl-matrix.test.ts",
@@ -49,7 +49,7 @@
     "test:graph": "pnpm --filter @kb/policy run build && pnpm --filter @kb/retrieval run build && vitest run test/graph.test.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3",
+    "@aws-sdk/client-s3": "^3.1195.0",
     "@fastify/multipart": "^10.1.10",
     "@fastify/swagger": "^9.10.0",
     "@kb/agent-harness": "workspace:*",
@@ -58,14 +58,14 @@
     "@kb/retrieval": "workspace:*",
     "@kb/telemetry": "workspace:*",
     "fastify": "^5.12.10",
-    "jose": "^5.9.6",
-    "pg": "^8.12.0"
+    "jose": "^6.3.1",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/pg": "^8.11.6",
-    "tsx": "^4.19.0",
-    "typescript": "^5.5.4",
-    "vitest": "^2.1.1"
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   }
 }

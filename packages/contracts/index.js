@@ -48,4 +48,4 @@ export const SCAN_VERDICTS = ["pending", "clean", "infected", "unavailable"];
  * 同时更新 apps/ingestion-worker/src/kb_worker/pipeline_version.py
  * （两侧一致性由 worker 的 pytest 守卫断言）。幂等键 = doc+version+该版本。
  */
-export const PARSE_PIPELINE_VERSION = "1.0.0";
+export const PARSE_PIPELINE_VERSION = "2.0.0";

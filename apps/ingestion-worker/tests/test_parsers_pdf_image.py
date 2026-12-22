@@ -1,6 +1,8 @@
 """PDF 三型（文本/扫描/混合）与图片 OCR 解析回归。"""
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from conftest import fx, no_ocr_ctx, requires_ocr
@@ -9,6 +11,23 @@ from kb_worker.parsers import parse_bytes
 
 def texts(out):
     return [b.text for b in out.blocks]
+
+
+def _make_pdf(
+    pages: int = 1,
+    page_size: tuple[float, float] = (595, 842),
+    text_prefix: str | None = None,
+) -> bytes:
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=page_size)
+    for i in range(pages):
+        if text_prefix:
+            c.drawString(72, page_size[1] - 72, f"{text_prefix}-{i + 1}")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
 
 
 # ---- 文本型 PDF ----
@@ -118,19 +137,11 @@ def test_corrupt_image_fails(ctx):
 
 def test_pdf_pages_over_limit_routes_review(ctx):
     """页数超上限：只解析前 N 页，整篇进 quality_review（人工裁决）。"""
-    import fitz
-
-    buf = __import__("io").BytesIO()
-    doc = fitz.open()
-    for i in range(5):
-        page = doc.new_page()
-        page.insert_text((72, 72), f"page-{i+1} 内容")
-    doc.save(buf)
-    doc.close()
-
     from kb_worker.parsers.pdf_parser import parse_pdf
 
-    out = parse_pdf(buf.getvalue(), ocr_engine=ctx.ocr, max_pages=2)
+    out = parse_pdf(
+        _make_pdf(pages=5, text_prefix="page"), ocr_engine=ctx.ocr, max_pages=2
+    )
     assert out.metrics.page_count == 5  # 指标如实报总页数
     codes = [r["code"] for r in out.review_reasons]
     assert "pdf_pages_exceeded" in codes
@@ -140,17 +151,13 @@ def test_pdf_pages_over_limit_routes_review(ctx):
 
 def test_pdf_oversized_page_skips_render_routes_review(ctx):
     """MediaBox 攻击者可控：超大页跳过 OCR 渲染并进 review，不炸内存。"""
-    import fitz
-
-    buf = __import__("io").BytesIO()
-    doc = fitz.open()
-    doc.new_page(width=30000, height=100)  # 30000pt > 20000pt 上限（无文本=扫描页）
-    doc.save(buf)
-    doc.close()
-
     from kb_worker.parsers.pdf_parser import parse_pdf
 
-    out = parse_pdf(buf.getvalue(), ocr_engine=ctx.ocr, max_pages=10)
+    out = parse_pdf(
+        _make_pdf(pages=1, page_size=(30000, 100)),
+        ocr_engine=ctx.ocr,
+        max_pages=10,
+    )
     codes = [r["code"] for r in out.review_reasons]
     assert "pdf_page_oversized" in codes
     assert out.metrics.scanned_page_count == 0  # 超大页未进渲染路径

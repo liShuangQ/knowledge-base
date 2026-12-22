@@ -127,57 +127,83 @@ def write_text(name: str, content: str) -> None:
 
 
 def make_text_pdf(lines_by_page: list[list[str]]) -> bytes:
-    """生成文本型 PDF（fitz 内置 CJK 字体 china-s）。"""
-    import fitz
+    """生成文本型 PDF（reportlab + UnicodeCIDFont STSong-Light）。"""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
 
-    doc = fitz.open()
+    try:
+        pdfmetrics.getFont("STSong-Light")
+    except KeyError:
+        pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
     for lines in lines_by_page:
-        page = doc.new_page()  # A4 默认
         y = 72.0
         for line in lines:
-            page.insert_text((72, y), line, fontname="china-s", fontsize=12)
+            has_cjk = any(ord(ch) > 127 for ch in line)
+            c.setFont("STSong-Light" if has_cjk else "Helvetica", 12)
+            c.drawString(72, A4[1] - y, line)
             y += 24
-    out = doc.tobytes()
-    doc.close()
-    return out
+        c.showPage()
+    c.save()
+    return buf.getvalue()
 
 
 def rasterize_pages_to_images(pdf_bytes: bytes, dpi: int = 200) -> list[bytes]:
-    import fitz
+    import pypdfium2 as pdfium
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pdfium.PdfDocument(pdf_bytes)
     pngs = []
-    for page in doc:
-        pix = page.get_pixmap(dpi=dpi)
-        pngs.append(pix.tobytes("png"))
-    doc.close()
+    try:
+        for page in doc:
+            bitmap = page.render(scale=dpi / 72.0)
+            try:
+                buf = io.BytesIO()
+                bitmap.to_pil().save(buf, format="PNG")
+                pngs.append(buf.getvalue())
+            finally:
+                bitmap.close()
+    finally:
+        doc.close()
     return pngs
 
 
 def rasterize_pages_to_jpegs(pdf_bytes: bytes, dpi: int = 200) -> list[bytes]:
-    import fitz
+    import pypdfium2 as pdfium
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pdfium.PdfDocument(pdf_bytes)
     jpegs = []
-    for page in doc:
-        pix = page.get_pixmap(dpi=dpi)
-        jpegs.append(pix.tobytes("jpeg"))
-    doc.close()
+    try:
+        for page in doc:
+            bitmap = page.render(scale=dpi / 72.0)
+            try:
+                buf = io.BytesIO()
+                bitmap.to_pil().save(buf, format="JPEG")
+                jpegs.append(buf.getvalue())
+            finally:
+                bitmap.close()
+    finally:
+        doc.close()
     return jpegs
 
 
 def make_scanned_pdf(text_pages: list[list[str]]) -> bytes:
     """文本 PDF → 每页栅格化（JPEG，模拟扫描件）→ 图片贴回新 PDF（无文本层）。"""
-    import fitz
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
 
     jpegs = rasterize_pages_to_jpegs(make_text_pdf(text_pages))
-    doc = fitz.open()
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
     for jpg in jpegs:
-        page = doc.new_page()
-        page.insert_image(page.rect, stream=jpg)
-    out = doc.tobytes(deflate=True, garbage=3)
-    doc.close()
-    return out
+        c.drawImage(ImageReader(io.BytesIO(jpg)), 0, 0, width=A4[0], height=A4[1])
+        c.showPage()
+    c.save()
+    return buf.getvalue()
 
 
 def make_docx() -> bytes:
@@ -264,7 +290,7 @@ def make_pptx() -> bytes:
 
 
 def make_image_png(text_lines: list[str]) -> bytes:
-    """文本渲染成 PNG（经 fitz 栅格化，保证字形清晰可 OCR）。"""
+    """文本渲染成 PNG（经 pypdfium2 栅格化，保证字形清晰可 OCR）。"""
     pngs = rasterize_pages_to_images(make_text_pdf([text_lines]), dpi=200)
     return pngs[0]
 
@@ -359,31 +385,34 @@ def main() -> int:
             ]
         ),
     )
-    # 混合型：第 1 页文本层，第 2 页扫描图
-    import fitz
+    from pypdf import PdfReader, PdfWriter
 
-    text_part = fitz.open(
-        stream=make_text_pdf(
-            [[
-                "Hybrid Document Page One",
-                "This page carries a real text layer for extraction.",
-                "The second page of this document is a scanned image",
-                "without any text layer, so it must be routed to OCR.",
-            ]]
-        ),
-        filetype="pdf",
-    )
-    scanned_part = fitz.open(stream=make_scanned_pdf([["Hybrid Page Two Scanned"]]), filetype="pdf")
-    text_part.insert_pdf(scanned_part)
-    _write_bytes("hybrid.pdf", text_part.tobytes())
-    text_part.close()
-    scanned_part.close()
+    # 混合型：第 1 页文本层，第 2 页扫描图
+    writer = PdfWriter()
+    for pdf_bytes in (
+        make_text_pdf([[
+            "Hybrid Document Page One",
+            "This page carries a real text layer for extraction.",
+            "The second page of this document is a scanned image",
+            "without any text layer, so it must be routed to OCR.",
+        ]]),
+        make_scanned_pdf([["Hybrid Page Two Scanned"]]),
+    ):
+        for page in PdfReader(io.BytesIO(pdf_bytes)).pages:
+            writer.add_page(page)
+    hybrid_buf = io.BytesIO()
+    writer.write(hybrid_buf)
+    _write_bytes("hybrid.pdf", hybrid_buf.getvalue())
 
     _write_bytes("corrupt.pdf", b"%PDF-1.4\n\x00\x01broken-not-a-pdf")
-    blank = fitz.open()
-    blank.new_page()
-    _write_bytes("blank.pdf", blank.tobytes())
-    blank.close()
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    blank_buf = io.BytesIO()
+    blank_canvas = canvas.Canvas(blank_buf, pagesize=A4)
+    blank_canvas.showPage()
+    blank_canvas.save()
+    _write_bytes("blank.pdf", blank_buf.getvalue())
     _write_bytes("empty.txt", b"")
 
     # 图片 fixtures（PNG 为主，其余格式从 PNG 转换）

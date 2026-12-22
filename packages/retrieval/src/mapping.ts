@@ -67,7 +67,7 @@ export function buildChunkMapping(input: ChunkMappingInput): {
           dimension: input.embedding.dimension,
           method: {
             name: "hnsw",
-            // OS 2.17 lucene 引擎仅支持 l2/innerproduct；嵌入一律 L2 归一化
+            // lucene 引擎仅支持 l2/innerproduct；嵌入一律 L2 归一化
             // （mock 与 openai 适配器均归一），单位向量上 l2 距离与余弦相似度排序等价
             space_type: "l2",
             engine: "lucene",
