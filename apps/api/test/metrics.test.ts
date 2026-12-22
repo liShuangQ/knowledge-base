@@ -19,6 +19,8 @@ const TENANT = "tenant:metrics-test";
 const DOC = "doc:metrics-test";
 const VERSION = "ver:metrics-test";
 const QUERY = "q:metrics-test";
+const EVAL_SET = "evs:metrics-test";
+const EVAL_RUN = "evr:metrics-test";
 
 beforeAll(async () => {
   if (!hasDatabase) return;
@@ -54,8 +56,10 @@ beforeAll(async () => {
   await pool.query(
     `INSERT INTO query_run
        (id, tenant_id, principal_id, route, mode, retrieval_version,
-        rerank_provider, model, evidence_count, claim_count, dropped_claims)
-     VALUES ($1,$2,'user:metrics','semantic','answer','v1','mock','mock',2,2,0)
+        rerank_provider, model, evidence_count, claim_count, dropped_claims,
+        latency_ms, filters)
+     VALUES ($1,$2,'user:metrics','semantic','answer','v1','mock','mock',2,2,0,
+             120,'{"space_id":"default"}'::jsonb)
      ON CONFLICT (id) DO NOTHING`,
     [QUERY, TENANT],
   );
@@ -70,10 +74,33 @@ beforeAll(async () => {
      ON CONFLICT (id) DO NOTHING`,
     [TENANT, QUERY],
   );
+  await pool.query(
+    `INSERT INTO eval_case_set
+       (id, tenant_id, name, description, cases, cases_sha256, source, created_by)
+     VALUES ($1, $2, '指标测试集', '', '[]'::jsonb, 'sha', 'custom', 'user:admin')
+     ON CONFLICT (id) DO NOTHING`,
+    [EVAL_SET, TENANT],
+  );
+  await pool.query(
+    `INSERT INTO eval_run
+       (id, tenant_id, case_set_id, run_scope, config, status, totals, slices,
+        gates, versions, created_by, started_at, finished_at)
+     VALUES ($1, $2, $3, 'custom',
+             '{"provider":"real","useRerank":true,"limit":0}'::jsonb,
+             'passed',
+             '{"n":10,"retrievalN":8,"recallAt5":0.9,"recallAt10":1,"mrrAt10":0.85,"ndcgAt10":0.88,"citationOpenRate":1,"leaks":0,"injectionLeaks":0,"answerCorrect":0.8,"refusalCorrect":1,"factsCovered":0.8,"mustNotViolations":0,"p50Ms":800,"p95Ms":1500,"p99Ms":2000,"inputTokens":1000,"outputTokens":200}'::jsonb,
+             '[]'::jsonb, '[]'::jsonb,
+             '{"generator":"test-model"}'::jsonb,
+             'user:admin', now() - interval '1 minute', now())
+     ON CONFLICT (id) DO NOTHING`,
+    [EVAL_RUN, TENANT, EVAL_SET],
+  );
 });
 
 afterAll(async () => {
   if (!hasDatabase) return;
+  await pool.query("DELETE FROM eval_run WHERE id = $1", [EVAL_RUN]);
+  await pool.query("DELETE FROM eval_case_set WHERE id = $1", [EVAL_SET]);
   await pool.query("DELETE FROM query_run WHERE id = $1", [QUERY]);
   await pool.query("DELETE FROM source_version WHERE tenant_id = $1", [TENANT]);
   await pool.query("DELETE FROM source_document WHERE tenant_id = $1", [
@@ -147,5 +174,40 @@ describe.skipIf(!hasDatabase)("运营指标看板", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(Array.isArray(res.json().items)).toBe(true);
+  });
+
+  it("质量运营总览：聚合评测/查询/反馈，返回回归与延迟，不泄露内容", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/admin/quality/overview?range=7d&tenant_id=tenant:metrics-test",
+      headers: auth(adminToken),
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.tenant.tenant_id).toBe(TENANT);
+    expect(body.queries.total).toBe(1);
+    expect(body.queries.p95_ms).toBe(120);
+    expect(body.feedback.total).toBe(1);
+    expect(body.feedback.by_status.open).toBe(1);
+    expect(body.eval.latest.run_id).toBe(EVAL_RUN);
+    expect(body.eval.latest.totals.recallAt5).toBe(0.9);
+    expect(body.eval.pass_rate).toBe(1);
+    expect(body.eval.by_case_set[0].name).toBe("指标测试集");
+    expect(body.documents.total).toBe(1);
+    expect(JSON.stringify(body)).not.toContain("问题原文");
+
+    const denied = await app.inject({
+      method: "GET",
+      url: "/admin/quality/overview?range=7d",
+      headers: auth(aliceToken),
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const crossTenant = await app.inject({
+      method: "GET",
+      url: "/admin/quality/overview?range=7d&tenant_id=tenant:metrics-test",
+      headers: auth(adminBToken),
+    });
+    expect(crossTenant.statusCode).toBe(403);
   });
 });

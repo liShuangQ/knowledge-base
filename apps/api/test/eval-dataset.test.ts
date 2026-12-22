@@ -15,6 +15,11 @@ import {
   loadSeedCases,
   seedCasesSha256,
 } from "../src/eval/schema.js";
+import {
+  QUALITY_OPS_CASES,
+  QUALITY_OPS_DOCS,
+} from "../src/eval/qualityOpsCorpus.js";
+import { factCovered } from "../src/eval/runner.js";
 
 describe("eval 数据集契约（Step 11）", () => {
   it("加载并通过严格 schema 校验（≥120 条，ADR-0004）", () => {
@@ -65,5 +70,49 @@ describe("eval 数据集契约（Step 11）", () => {
   it("数据文件 sha256 稳定记录（防退化锚点，报告引用）", () => {
     const sha = seedCasesSha256();
     expect(sha).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("质量运营集契约：20 篇语料、171 条用例、gold 引用与切片覆盖自洽", () => {
+    expect(QUALITY_OPS_DOCS).toHaveLength(20);
+    expect(QUALITY_OPS_CASES).toHaveLength(171);
+    expect(new Set(QUALITY_OPS_CASES.map((c) => c.case_id)).size).toBe(171);
+    const docs = new Map(
+      QUALITY_OPS_DOCS.map((d) => [
+        d.docId,
+        new Set(d.blocks.map((b) => b.block_id)),
+      ]),
+    );
+    for (const c of QUALITY_OPS_CASES) {
+      for (const g of c.gold_evidence) {
+        expect(docs.get(g.doc_id)?.has(g.block_id), c.case_id).toBe(true);
+      }
+    }
+    for (const slice of [
+      "fact",
+      "paraphrase",
+      "table",
+      "multihop",
+      "version",
+      "no_evidence",
+      "security",
+      "injection",
+      "metadata",
+      "authority",
+      "agent",
+    ]) {
+      expect(
+        QUALITY_OPS_CASES.filter((c) => c.tags.includes(slice)).length,
+        slice,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("事实判定容忍中文数字写法，且不把“一线/一般”误判为数字", () => {
+    expect(factCovered("5", "P0 故障须在五分钟内响应")).toBe(true);
+    expect(factCovered("10", "满十年年假十天")).toBe(true);
+    expect(factCovered("20", "二十年")).toBe(true);
+    expect(factCovered("5", "百分之五")).toBe(true);
+    expect(factCovered("1", "一线城市")).toBe(false);
+    expect(factCovered("5", "一线城市住宿上限 650 元")).toBe(false);
   });
 });

@@ -38,9 +38,15 @@ import {
   getManifest,
   physicalIndexName,
   type EvidenceItem,
+  type MetadataFilters,
   type RetrievalStrategy,
 } from "@kb/retrieval";
-import { hashAnswer } from "./queryService.js";
+import {
+  echoQueryFilters,
+  hashAnswer,
+  normalizeQueryFilters,
+  type QueryFilterEcho,
+} from "./queryService.js";
 import {
   gateCandidates,
   rerankGatedCandidates,
@@ -52,6 +58,7 @@ import {
   type WikiContextItem,
 } from "./ragService.js";
 import { DeterministicMockGenerator, parseDraft } from "./generationService.js";
+import { hasInjection } from "../lib/injectionGuard.js";
 import { writeSecurityAudit } from "./securityAudit.js";
 import type { Tracer } from "@kb/telemetry";
 import { metrics as tm } from "@kb/telemetry";
@@ -88,6 +95,8 @@ export interface AgentRequestInput {
   question: string;
   asOf?: string;
   domain?: string;
+  /** 文档级元数据筛选（空间/业务域/来源/权威级别/标签） */
+  filters?: MetadataFilters;
   /** 检索策略：auto=BM25+kNN 混合；keyword=仅 BM25；semantic=仅 kNN */
   strategy?: RetrievalStrategy;
   /** 是否注册并使用 Wiki 辅助工具（默认 true；Wiki 仍只作导航/回查） */
@@ -123,6 +132,7 @@ export interface AgentQueryResponse {
     dropped_claims: number;
     strategy: RetrievalStrategy;
     wiki_enabled: boolean;
+    filters: QueryFilterEcho;
     agent: {
       outcome: "final" | "degraded";
       degraded: boolean;
@@ -173,6 +183,7 @@ export async function runAgentQuery(
   }
   const strategy = input.strategy ?? "auto";
   const includeWiki = input.includeWiki !== false;
+  const filters = normalizeQueryFilters(input.domain, input.filters);
 
   const queryId = `ar:${randomUUID()}`;
   const startedAt = Date.now();
@@ -190,7 +201,8 @@ export async function runAgentQuery(
 
   const registry = buildToolRegistry(deps, principal, {
     asOf,
-    domain: input.domain,
+    domain: filters.domain,
+    filters,
     strategy,
     includeWiki,
     evidenceStore,
@@ -271,12 +283,21 @@ export async function runAgentQuery(
     input.question,
     evidence,
   );
-  const { claims, gaps, dropped } = verifyDraftClaims(draft.claims, evidence);
+  const initialGaps = draft.missing_evidence.filter((m) => !hasInjection(m));
+  const verified = verifyDraftClaims(draft.claims, evidence, initialGaps);
+  let claims = verified.claims;
+  let gaps = verified.gaps;
+  const dropped = verified.dropped;
+  // 与 /query 同口径：模型自报 coverage=none 时，说明性 claim 不得包装成 answer
+  if (draft.coverage === "none" && claims.length > 0) {
+    claims = [];
+    if (gaps.length === 0) gaps = ["证据不足以回答问题，拒答。"];
+  }
   const conflicts = verifyDraftConflicts(draft.conflicts, evidence);
 
   const degraded = loop.outcome === "degraded";
   const mode: AgentQueryResponse["mode"] =
-    claims.length === 0
+    claims.length === 0 || draft.coverage === "none"
       ? "refusal"
       : dropped > 0 || draft.coverage === "partial"
         ? "partial"
@@ -330,6 +351,7 @@ export async function runAgentQuery(
       dropped_claims: dropped,
       strategy,
       wiki_enabled: Boolean(includeWiki && deps.wiki),
+      filters: echoQueryFilters(filters),
       agent: {
         outcome: loop.outcome,
         degraded,
@@ -347,7 +369,7 @@ export async function runAgentQuery(
       },
     },
   };
-  await persistAgentRun(deps, principal, resp);
+  await persistAgentRun(deps, principal, resp, Date.now() - startedAt);
   // Step 12 指标：Agent 查询延迟/模式/降级/预算轨迹（无内容）
   const agentMeta = resp.meta.agent;
   tm.queryDuration.observe({ route: "agent" }, (Date.now() - startedAt) / 1000);
@@ -427,6 +449,7 @@ interface RunMetrics {
 interface RunContext {
   asOf: Date;
   domain?: string;
+  filters: MetadataFilters;
   strategy: RetrievalStrategy;
   includeWiki: boolean;
   evidenceStore: Map<string, EvidenceItem>;
@@ -458,6 +481,8 @@ function buildToolRegistry(
       const retrieved = await retrieveCandidatesWithWiki(deps, principal, {
         question: args.query,
         asOf: ctx.asOf,
+        domain: ctx.filters.domain,
+        filters: ctx.filters,
         strategy: ctx.strategy,
         includeWiki: false,
       });
@@ -468,7 +493,8 @@ function buildToolRegistry(
         deps,
         principal,
         retrieved.candidates,
-        ctx.domain,
+        ctx.filters.domain,
+        ctx.filters,
       );
       const rerank = await rerankGatedCandidates(deps, args.query, gated);
       ctx.metrics.recalls.bm25 += retrieved.search.recalls.bm25;
@@ -534,7 +560,8 @@ function buildToolRegistry(
           const backfill = await retrieveWikiBackfill(deps, principal, {
             question: args.query,
             asOf: ctx.asOf,
-            domain: ctx.domain,
+            domain: ctx.filters.domain,
+            filters: ctx.filters,
             limit: args.limit ?? 5,
           });
           ctx.metrics.wikiRecalls += backfill.wikiRecalls;
@@ -881,6 +908,7 @@ async function persistAgentRun(
   deps: AgentServiceDeps,
   principal: PrincipalContext,
   resp: AgentQueryResponse,
+  latencyMs: number,
 ): Promise<void> {
   const client = await deps.pool.connect();
   try {
@@ -889,8 +917,8 @@ async function persistAgentRun(
       `INSERT INTO query_run (id, tenant_id, principal_id, route, mode, refusal_reason,
           generation_id, retrieval_version, rerank_provider, model, evidence_count,
           claim_count, dropped_claims, recalls, answer_hash,
-          retrieval_strategy, include_wiki)
-       VALUES ($1,$2,$3,'agent',$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)`,
+          retrieval_strategy, include_wiki, filters, latency_ms)
+       VALUES ($1,$2,$3,'agent',$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16::jsonb,$17)`,
       [
         resp.query_id,
         principal.tenant_id,
@@ -911,6 +939,8 @@ async function persistAgentRun(
         resp.answer_hash,
         resp.meta.strategy,
         resp.meta.wiki_enabled,
+        JSON.stringify(resp.meta.filters),
+        Math.max(0, Math.round(latencyMs)),
       ],
     );
     for (const e of resp.evidence) {

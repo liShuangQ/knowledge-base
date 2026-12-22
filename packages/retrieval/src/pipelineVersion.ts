@@ -10,8 +10,8 @@ export const CHUNKER_VERSION = "1.0.0";
 export const CONTEXTUALIZER_VERSION = "1.0.0";
 export const MAPPING_VERSION = "1.0.0";
 /** 检索/重排管线版本（Step 6；排序语义变更必须递增并同步 pre-baseline 防退化基线） */
-export const RETRIEVAL_PIPELINE_VERSION = "6.0.0";
-export const RERANK_PIPELINE_VERSION = "1.0.0";
+export const RETRIEVAL_PIPELINE_VERSION = "6.1.0";
+export const RERANK_PIPELINE_VERSION = "1.1.0";
 
 export interface EmbeddingConfig {
   provider: "mock" | "openai";

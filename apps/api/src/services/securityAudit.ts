@@ -61,7 +61,10 @@ export type SecurityAuditAction =
   | "eval.caseset.created"
   | "eval.caseset.updated"
   | "eval.caseset.deleted"
-  | "eval.run.started";
+  | "eval.run.started"
+  // 质量运营：用户反馈分诊与纠正入库（只记反馈 id/动作/用例 id，不记内容）
+  | "feedback.triaged"
+  | "feedback.promoted";
 
 export interface SecurityAuditEntry {
   tenant_id: string;

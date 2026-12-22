@@ -172,6 +172,13 @@ export interface QueryResult {
     wiki_recalls?: number;
     pruned_candidates: number;
     dropped_claims: number;
+    filters?: {
+      space_id: string | null;
+      domain: string | null;
+      tags: string[];
+      source_type: string | null;
+      authority_level: string | null;
+    };
   };
 }
 
@@ -387,6 +394,12 @@ export interface FeedbackReviewItem {
   feedback_type: "helpful" | "not_helpful" | "outdated";
   query_mode: string;
   evidence_ids: string[];
+  status: "open" | "resolved" | "dismissed" | "promoted";
+  resolution_note: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  promoted_case_set_id: string | null;
+  promoted_case_id: string | null;
   invalidated_reason: string | null;
   question_summary: string | null;
   created_at: string;
@@ -477,4 +490,145 @@ export interface EvalRunDetail extends EvalRunSummary {
     { case_id: string; tags: string[]; failureNotes: string[] }[] | null;
   versions: Record<string, string> | null;
   error: string | null;
+}
+
+export interface QualityEvalTotals {
+  n: number;
+  retrievalN: number;
+  recallAt5: number | null;
+  recallAt10: number | null;
+  mrrAt10: number | null;
+  ndcgAt10: number | null;
+  citationOpenRate: number;
+  leaks: number;
+  injectionLeaks: number;
+  answerCorrect: number | null;
+  refusalCorrect: number | null;
+  factsCovered: number | null;
+  mustNotViolations: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface QualityEvalRun {
+  run_id: string;
+  case_set_id: string;
+  case_set_name: string;
+  source: "builtin" | "custom";
+  provider: "mock" | "real";
+  status: string;
+  created_at: string;
+  finished_at: string | null;
+  totals: QualityEvalTotals | null;
+  slices: {
+    slice: string;
+    n: number;
+    recallAt5: number | null;
+    mrrAt10: number | null;
+    answerCorrect: number | null;
+    refusalCorrect: number | null;
+    p95Ms: number;
+  }[];
+  gates: { name: string; pass: boolean; detail: string }[];
+  versions: Record<string, string> | null;
+  error: string | null;
+}
+
+export interface QualityOverviewView {
+  generated_at: string;
+  range: {
+    key: "1d" | "7d" | "30d" | "90d";
+    days: number;
+    from: string;
+    to: string;
+    timezone: string;
+  };
+  tenant: { tenant_id: string; name: string; status: string };
+  queries: {
+    total: number;
+    active_principals: number;
+    by_route: { exact: number; semantic: number; agent: number };
+    by_mode: {
+      answer: number;
+      partial: number;
+      refusal: number;
+      degraded: number;
+    };
+    refusal_rate: number | null;
+    degraded_rate: number | null;
+    average_evidence: number;
+    average_claims: number;
+    dropped_claims: number;
+    p50_ms: number | null;
+    p95_ms: number | null;
+    p99_ms: number | null;
+  };
+  feedback: {
+    total: number;
+    by_status: {
+      open: number;
+      resolved: number;
+      dismissed: number;
+      promoted: number;
+    };
+    by_type: { helpful: number; not_helpful: number; outdated: number };
+    negative_rate: number | null;
+    open_count: number;
+    recent_open: {
+      feedback_id: string;
+      feedback_type: string;
+      query_mode: string;
+      created_at: string;
+    }[];
+  };
+  eval: {
+    total_runs: number;
+    pass_rate: number | null;
+    latest: QualityEvalRun | null;
+    by_case_set: {
+      case_set_id: string;
+      name: string;
+      source: "builtin" | "custom";
+      latest: QualityEvalRun;
+      previous: QualityEvalRun | null;
+      delta: {
+        recallAt5: number | null;
+        recallAt10: number | null;
+        mrrAt10: number | null;
+        ndcgAt10: number | null;
+        answerCorrect: number | null;
+        refusalCorrect: number | null;
+        citationOpenRate: number | null;
+        p95Ms: number | null;
+      } | null;
+    }[];
+    trend: {
+      run_id: string;
+      case_set_name: string;
+      provider: string;
+      status: string;
+      created_at: string;
+      recallAt5: number | null;
+      answerCorrect: number | null;
+      refusalCorrect: number | null;
+      citationOpenRate: number | null;
+      p95Ms: number | null;
+    }[];
+  };
+  documents: {
+    total: number;
+    published: number;
+    pending_review: number;
+    failed: number;
+  };
+  alerts: {
+    severity: "warn" | "info";
+    code: string;
+    title: string;
+    detail: string;
+  }[];
+  definitions: Record<string, string>;
 }

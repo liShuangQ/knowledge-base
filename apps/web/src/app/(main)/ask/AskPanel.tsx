@@ -20,6 +20,7 @@ import type {
   EvidenceItemView,
   QueryResult,
   RetrievalStrategyKey,
+  SpaceView,
 } from "@/lib/types";
 
 type FeedbackType = "helpful" | "not_helpful" | "outdated";
@@ -48,13 +49,16 @@ function agentMetaNote(result: AgentQueryResult): string | null {
 
 export function AskPanel({
   initialQuestion = "",
+  spaces = [],
 }: {
   initialQuestion?: string;
+  spaces?: SpaceView[];
 }) {
   // initialQuestion：工作台快捷提问经 GET /ask?q=… 带入（不自动发起查询）
   const [question, setQuestion] = useState(initialQuestion);
   const [asOf, setAsOf] = useState("");
   const [domain, setDomain] = useState("");
+  const [spaceId, setSpaceId] = useState("");
   const [deep, setDeep] = useState(false);
   const [strategy, setStrategy] = useState<RetrievalStrategyKey>("auto");
   const [includeWiki, setIncludeWiki] = useState(true);
@@ -102,6 +106,7 @@ export function AskPanel({
       include_wiki: includeWiki,
       ...(asOf ? { as_of: asOf } : {}),
       ...(domain.trim() ? { domain: domain.trim() } : {}),
+      ...(spaceId ? { space_id: spaceId } : {}),
     };
     try {
       await streamQuery<StageKind, QueryResult>(
@@ -237,6 +242,27 @@ export function AskPanel({
               placeholder="如 finance；留空不限"
             />
           </div>
+          {spaces.length > 0 ? (
+            <div className="field" style={{ flex: "0 0 190px" }}>
+              <label htmlFor="ask-space">
+                空间（可选）
+                <span className="hint">只在所选空间内作答</span>
+              </label>
+              <select
+                id="ask-space"
+                value={spaceId}
+                onChange={(e) => setSpaceId(e.target.value)}
+                disabled={busy}
+              >
+                <option value="">全部可见空间</option>
+                {spaces.map((s) => (
+                  <option key={s.space_id} value={s.space_id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="field" style={{ flex: "0 0 190px" }}>
             <label htmlFor="ask-strategy">
               检索方式
@@ -488,6 +514,32 @@ export function AskPanel({
                         : ""}
                       {result.meta.wiki_enabled !== undefined
                         ? ` · Wiki 辅助${result.meta.wiki_enabled ? "开启" : "关闭"}`
+                        : ""}
+                      {result.meta.filters &&
+                      (result.meta.filters.space_id ||
+                        result.meta.filters.domain ||
+                        result.meta.filters.source_type ||
+                        result.meta.filters.authority_level ||
+                        result.meta.filters.tags.length > 0)
+                        ? ` · 筛选 ${[
+                            result.meta.filters.space_id
+                              ? `空间=${result.meta.filters.space_id}`
+                              : null,
+                            result.meta.filters.domain
+                              ? `域=${result.meta.filters.domain}`
+                              : null,
+                            result.meta.filters.source_type
+                              ? `来源=${result.meta.filters.source_type}`
+                              : null,
+                            result.meta.filters.authority_level
+                              ? `权威=${result.meta.filters.authority_level}`
+                              : null,
+                            result.meta.filters.tags.length > 0
+                              ? `标签=${result.meta.filters.tags.join(",")}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}`
                         : ""}
                       {result.meta.rerank_degraded
                         ? " · 重排降级（cross-encoder 不可用，已退回确定性排序）"

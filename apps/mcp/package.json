@@ -1,0 +1,28 @@
+{
+  "name": "@kb/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "知识库 MCP Server（stdio）：复用现有用户 token 与 /query 可信 RAG、反馈分诊与个人笔记上传",
+  "main": "dist/server.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "dev": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

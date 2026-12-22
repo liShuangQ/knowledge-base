@@ -44,6 +44,9 @@ class WorkerConfig:
     vision_api_key: str | None = None
     vision_model: str | None = None
 
+    # 可选开源复杂文档解析（Docling，MIT）：默认关闭，启用需安装 requirements-docling.txt
+    docling_enabled: bool = False
+
     # ZIP 受控展开（与上传门禁同限；纵深防御，worker 侧再验一次）
     max_zip_entries: int = 2000
     max_zip_total_uncompressed: int = 256 * 1024 * 1024
@@ -104,6 +107,7 @@ def load_config() -> WorkerConfig:
         vision_base_url=os.environ.get("VISION_REVIEW_BASE_URL") or None,
         vision_api_key=os.environ.get("VISION_REVIEW_API_KEY") or None,
         vision_model=os.environ.get("VISION_REVIEW_MODEL") or None,
+        docling_enabled=_bool("DOCLING_ENABLED", False),
         max_zip_entries=_int("MAX_ZIP_ENTRIES", 2000),
         max_zip_total_uncompressed=_int("MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES", 268_435_456),
         max_zip_compression_ratio=_float("MAX_ZIP_COMPRESSION_RATIO", 100.0),

@@ -20,6 +20,12 @@ export interface SeedInput {
   blocks: IrBlock[];
   supersedes?: string;
   authority?: string;
+  domain?: string | null;
+  spaceId?: string;
+  spaceName?: string;
+  sourceType?: string;
+  tags?: string[];
+  meta?: Record<string, string>;
   effectiveFrom?: string | null;
   effectiveTo?: string | null;
 }
@@ -30,11 +36,30 @@ export async function seedVersion(pool: Pool, input: SeedInput): Promise<void> {
      ON CONFLICT (tenant_id) DO NOTHING`,
     [input.tenantId],
   );
+  const spaceId = input.spaceId ?? "default";
+  if (spaceId !== "default") {
+    await pool.query(
+      `INSERT INTO space (tenant_id, space_id, name, is_default)
+       VALUES ($1, $2, $3, false)
+       ON CONFLICT (tenant_id, space_id) DO NOTHING`,
+      [input.tenantId, spaceId, input.spaceName ?? spaceId],
+    );
+  }
   await pool.query(
-    `INSERT INTO source_document (tenant_id, doc_id, authority_level, domain)
-     VALUES ($1, $2, $3, 'finance')
+    `INSERT INTO source_document
+       (tenant_id, doc_id, authority_level, domain, space_id, source_type, tags, meta)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8::jsonb)
      ON CONFLICT (tenant_id, doc_id) DO NOTHING`,
-    [input.tenantId, input.docId, input.authority ?? "normal"],
+    [
+      input.tenantId,
+      input.docId,
+      input.authority ?? "normal",
+      input.domain === undefined ? "finance" : input.domain,
+      spaceId,
+      input.sourceType ?? "upload",
+      input.tags ?? [],
+      JSON.stringify(input.meta ?? {}),
+    ],
   );
   await pool.query(
     `INSERT INTO source_version (tenant_id, doc_id, version_id, content_hash,

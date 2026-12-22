@@ -1119,6 +1119,9 @@ export const governanceRoutes: FastifyPluginAsync<
                 "eval.caseset.updated",
                 "eval.caseset.deleted",
                 "eval.run.started",
+                // 质量运营：反馈分诊与纠正入库
+                "feedback.triaged",
+                "feedback.promoted",
               ],
             },
             limit: { type: "integer", minimum: 1, maximum: 200 },

@@ -54,6 +54,7 @@ import { agentRoutes } from "./routes/agent.js";
 import { feedbackRoutes } from "./routes/feedback.js";
 import { telemetryRoutes } from "./routes/telemetry.js";
 import { metricsRoutes } from "./routes/metrics.js";
+import { qualityRoutes } from "./routes/quality.js";
 import { wikiRoutes } from "./routes/wiki.js";
 import { adminEvalRoutes } from "./routes/adminEval.js";
 import {
@@ -443,6 +444,7 @@ export async function buildApp(
   // 产品化：评测中心（管理员用例集/运行/记录；子进程执行，见 evalAdminService）
   await app.register(adminEvalRoutes, { pool });
   await app.register(metricsRoutes, { pool });
+  await app.register(qualityRoutes, { pool });
   // Step 12：可观测出口（/metrics + 管理端 trace/看板；脱敏由构造保证）
   await app.register(telemetryRoutes, {
     metricsToken: telemetryConfigFromEnv().metricsToken,

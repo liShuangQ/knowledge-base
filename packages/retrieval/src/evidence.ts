@@ -143,10 +143,18 @@ export async function buildEvidencePack(
   for (; i < ranked.length && picked.length < o.maxItems; i++) {
     const c = ranked[i]!;
     const s = c.source;
+    // 表格父块没有数据行：不作为证据（召回侧已排除，这里再兜底一次）
+    if (str(s["role"]) === "parent" && str(s["kind"]) === "table") {
+      pruned += 1;
+      continue;
+    }
     // 去重：同父块只保留首个命中（small-to-big 父块代表完整语义）
-    const parentKey = c.parentChunkId
-      ? `${c.docId}|${c.versionId}|${c.parentChunkId}`
-      : null;
+    // 表格行组例外：同一张表的多个行组各自承载不同数据行，不能按父块折叠
+    const tableChild = str(s["kind"]) === "table_row_group";
+    const parentKey =
+      !tableChild && c.parentChunkId
+        ? `${c.docId}|${c.versionId}|${c.parentChunkId}`
+        : null;
     if (parentKey && seenParent.has(parentKey)) {
       pruned += 1;
       continue;
@@ -168,7 +176,11 @@ export async function buildEvidencePack(
           chunkDocId(tenantId, c.docId, c.versionId, c.parentChunkId),
         )
       : undefined;
-    const text = str(parent?.["body"]) ?? str(s["body"]) ?? "";
+    // 表格行组子块自身已复述表头+行数据；父块只是表头/行数，不能用它覆盖子块
+    const isTableChild = tableChild || str(parent?.["kind"]) === "table";
+    const text = isTableChild
+      ? (str(s["body"]) ?? "")
+      : (str(parent?.["body"]) ?? str(s["body"]) ?? "");
     if (text.length === 0) {
       pruned += 1;
       continue;
@@ -192,18 +204,23 @@ export async function buildEvidencePack(
       doc_id: c.docId,
       doc_title: str(s["doc_title"]) ?? c.docId,
       version_id: c.versionId,
-      chunk_id: parent?.["chunk_id"] ? String(parent["chunk_id"]) : c.chunkId,
+      chunk_id:
+        !isTableChild && parent?.["chunk_id"]
+          ? String(parent["chunk_id"])
+          : c.chunkId,
       parent_chunk_id: c.parentChunkId,
       text,
       context_prefix: prefix,
       section_path: str(s["section_path"]) ?? "",
-      block_ids: ((parent?.["block_ids"] as string[] | undefined) ??
-        (s["block_ids"] as string[] | undefined) ??
-        []) as string[],
+      block_ids: ((isTableChild
+        ? (s["block_ids"] as string[] | undefined)
+        : ((parent?.["block_ids"] as string[] | undefined) ??
+          (s["block_ids"] as string[] | undefined))) ?? []) as string[],
       page:
-        (s["page"] as number | null | undefined) ??
-        (parent?.["page"] as number | null | undefined) ??
-        null,
+        (isTableChild
+          ? (s["page"] as number | null | undefined)
+          : ((s["page"] as number | null | undefined) ??
+            (parent?.["page"] as number | null | undefined))) ?? null,
       bbox: ((s["bbox"] as number[] | null | undefined) ?? null) as
         number[] | null,
       table_ref: ((s["table_ref"] as

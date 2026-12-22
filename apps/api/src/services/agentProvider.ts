@@ -60,16 +60,29 @@ function overlap(a: string[], b: string[]): number {
   return hits / Math.max(a.length, b.length);
 }
 
+/** 协议层 user 消息带“问题：”前缀；抽取时先剥离，避免“问题”二字误命中任意文档 */
+function stripQuestionPrefix(text: string): string {
+  return text.replace(/^\s*问题[：:]\s*/, "");
+}
+
+/**
+ * 内容词：去掉单字 CJK，只保留 bigram 与拉丁词。
+ * 单字（如“的/是/问/题”）几乎命中所有文档，会让 mock 把无关证据当答案。
+ */
+function contentTerms(text: string): string[] {
+  return [...new Set(tokenize(text))].filter((t) => t.length >= 2);
+}
+
 function extractiveFinal(
   question: string,
   transcript: ModelCallRequest["transcript"],
 ): string {
-  const qTerms = [...new Set(tokenize(question))];
+  const qTerms = contentTerms(stripQuestionPrefix(question));
   const claims: { text: string; evidence_ids: string[] }[] = [];
   for (const ev of collectEvidenceFromTranscript(transcript)) {
     let best = { text: "", score: 0 };
     for (const s of sentences(ev.excerpt)) {
-      const score = overlap(qTerms, [...new Set(tokenize(s))]);
+      const score = overlap(qTerms, contentTerms(s));
       if (score > best.score) best = { text: s, score };
     }
     if (best.score > 0) {
@@ -97,7 +110,9 @@ export class DeterministicAgentProvider implements ModelGateway {
     this.calls += 1;
     // 记住问题（第一次调用的 user 消息；后续调用 transcript 头部仍在）
     const userMsg = req.transcript.find((m) => m.role === "user");
-    if (userMsg && userMsg.role === "user") this.question = userMsg.content;
+    if (userMsg && userMsg.role === "user") {
+      this.question = stripQuestionPrefix(userMsg.content);
+    }
 
     const hasToolResults = req.transcript.some((m) => m.role === "tool");
     const toolNames = req.tools.map((t) => t.function.name);

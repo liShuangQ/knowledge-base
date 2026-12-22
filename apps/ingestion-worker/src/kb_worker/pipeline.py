@@ -121,7 +121,9 @@ def run_parse_version(
                      f"format_rejected: {err}")
         return
 
-    parser_name, parser_version = parser_info(detected.extension)
+    parser_name, parser_version = parser_info(
+        detected.extension, docling_enabled=config.docling_enabled
+    )
     ctx = ParseContext(config=config)
     try:
         output = parse_bytes(data, detected.extension, ctx)

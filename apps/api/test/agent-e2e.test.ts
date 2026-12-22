@@ -271,7 +271,8 @@ d("Step 10：Agent 端到端（缺省确定性 mock 网关）", () => {
   it("无证据问题：拒答（fail closed，不拼凑答案）", async () => {
     const body = await ask(
       aliceToken,
-      `量子纠缠退相干时间 ${MARKER}XYZ 不存在主题`,
+      // 仅保留唯一无意义词，避免共享租户里的其他文档因常见词产生词法重叠
+      `量子纠缠退相干 ${MARKER}XYZ`,
     );
     expect(body.mode).toBe("refusal");
     expect(body.answer).toBeNull();

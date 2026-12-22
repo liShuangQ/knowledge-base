@@ -39,12 +39,22 @@ export interface Scenario {
   kind: "acl_tighten" | "delete";
 }
 
+export interface EvalFilters {
+  space_id?: string;
+  domain?: string;
+  tags?: string[];
+  source_type?: string;
+  authority_level?: string;
+}
+
 export interface EvalCase {
   case_id: string;
   snapshot: string;
   question: string;
   principal_fixture: string;
   as_of: string | null;
+  /** 可选：问答时附加的文档级元数据筛选（空间/业务域/标签/来源/权威级别） */
+  filters?: EvalFilters;
   answerability: Answerability;
   gold_evidence: {
     doc_id: string;
@@ -213,6 +223,43 @@ export function validateCaseObject(
     }
   }
 
+  const filtersRaw = obj["filters"];
+  if (filtersRaw !== undefined && filtersRaw !== null) {
+    if (typeof filtersRaw !== "object" || Array.isArray(filtersRaw)) {
+      errors.push("filters 必须是对象或 null");
+    } else {
+      const f = filtersRaw as Record<string, unknown>;
+      for (const key of [
+        "space_id",
+        "domain",
+        "source_type",
+        "authority_level",
+      ]) {
+        const v = f[key];
+        if (v !== undefined && (typeof v !== "string" || v.length === 0)) {
+          errors.push(`filters.${key} 必须是非空字符串`);
+        }
+      }
+      if (f["authority_level"] !== undefined) {
+        if (
+          !["normal", "official", "authoritative"].includes(
+            String(f["authority_level"]),
+          )
+        ) {
+          errors.push("filters.authority_level 非法");
+        }
+      }
+      if (f["tags"] !== undefined) {
+        if (
+          !Array.isArray(f["tags"]) ||
+          f["tags"].some((t) => typeof t !== "string" || t.length === 0)
+        ) {
+          errors.push("filters.tags 必须是非空字符串数组");
+        }
+      }
+    }
+  }
+
   const gold = obj["gold_evidence"];
   if (!Array.isArray(gold)) {
     errors.push("gold_evidence 必须是数组");
@@ -310,6 +357,9 @@ export function toEvalCase(obj: Record<string, unknown>): EvalCase {
     question: obj["question"] as string,
     principal_fixture: obj["principal_fixture"] as string,
     as_of: (obj["as_of"] as string | null) ?? null,
+    ...(obj["filters"] && typeof obj["filters"] === "object"
+      ? { filters: obj["filters"] as EvalFilters }
+      : {}),
     answerability: obj["answerability"] as Answerability,
     gold_evidence: obj["gold_evidence"] as EvalCase["gold_evidence"],
     expected_answer: {

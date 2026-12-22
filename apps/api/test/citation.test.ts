@@ -255,6 +255,29 @@ d("make test-citation：证据包与引用", () => {
     expect(body.gaps.some((g) => g.includes("数值"))).toBe(true);
   });
 
+  it("模型自报 coverage=none：说明性 claim 不包装成 answer，按拒答返回并保留 gaps", async () => {
+    const body = await ask("KB-2026-CITE6 报销单提交期限", (input) => {
+      const ev = pickOurs(input.evidences);
+      return {
+        claims: [
+          {
+            text: "现有证据中未包含报销单提交期限的规定。",
+            evidence_ids: [ev.evidence_id],
+          },
+        ],
+        coverage: "none",
+        self_reported_coverage: "none",
+        conflicts: [],
+        missing_evidence: ["缺少报销单提交期限条款"],
+      };
+    });
+    expect(body.mode).toBe("refusal");
+    expect(body.refusal_reason).toBe("unanswerable");
+    expect(body.answer).toBeNull();
+    expect(body.claims).toHaveLength(0);
+    expect(body.gaps).toContain("缺少报销单提交期限条款");
+  });
+
   it("模型上报冲突：id 有效保留、id 无效丢弃", async () => {
     const body = await ask("KB-2026-CITE6 报销单提交期限", (input) => {
       const ev = pickOurs(input.evidences);

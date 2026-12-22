@@ -4,7 +4,7 @@ COMPOSE := docker compose --env-file .env -f infra/compose/docker-compose.yml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env up down ps logs health migrate test test-unit test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e eval-ci eval-security eval-baseline ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list test-documents-search test-recycle test-purge
+.PHONY: help env up down ps logs health migrate test test-unit test-security test-acl-matrix test-upload test-parse test-quality test-index test-visibility test-feedback test-documents-preview test-e2e test-injection test-revocation test-wiki test-wiki-acl test-wiki-invalidation test-harness test-agent-security test-agent-budget test-agent-e2e test-mcp eval-ci eval-security eval-baseline eval-quality eval-quality-mock test-quality-ops ci backup backup-restore-check perf-smoke security-check test-graph eval-graph reconcile lint typecheck fmt keycloak-reset test-spaces-index perf-list test-documents-search test-recycle test-purge
 
 help: ## 显示可用目标
 	@echo "企业级知识库（Step 10：自研 Harness 与有界 Agentic RAG）"
@@ -72,7 +72,8 @@ test-parse: ## Step 4：解析回归（容器内 pytest：全格式解析器/契
 	$(COMPOSE) run --rm ingestion-worker python -m pytest \
 	  tests/test_detect.py tests/test_parsers_textlike.py tests/test_parsers_office.py \
 	  tests/test_parsers_pdf_image.py tests/test_parsers_email_zip.py \
-	  tests/test_ir_determinism.py tests/test_pipeline_contract.py -q
+	  tests/test_ir_determinism.py tests/test_pipeline_contract.py \
+	  tests/test_docling_adapter.py -q
 
 test-quality: ## Step 4：质量门禁与 Worker 端到端（真实 PG/S3/clamd；需先 make up + make migrate）
 	$(COMPOSE) run --rm ingestion-worker python -m pytest \
@@ -190,6 +191,9 @@ test-wiki-invalidation: ## Step 9：Wiki 来源更新/删除/撤权/撤版立即
 test-harness: ## Step 10：自研 Harness 单元测试（预算/transcript/工具授权/降级；纯 mock 无外部依赖）
 	pnpm --filter @kb/agent-harness run test
 
+test-mcp: ## MCP Server 单元/协议测试（InMemoryTransport；无外部依赖）
+	pnpm --filter @kb/mcp run test
+
 test-agent-security: ## Step 10：Agent 安全（principal 注入/越权工具/注入防线/SSE；需先 make up）
 	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
 	pnpm --filter @kb/api run reindex:mock || true; \
@@ -244,8 +248,28 @@ eval-baseline: ## Step 11：真实质量基线（.env 真实 provider；消融 b
 	pnpm --filter @kb/api run eval -- --mode baseline; rc=$$?; \
 	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
 
-ci: ## 合并门禁（eval-ci + eval-security + test-unit + lint + typecheck 全绿才允许合并）
-	$(MAKE) eval-ci && $(MAKE) eval-security && $(MAKE) test-unit && $(MAKE) lint && $(MAKE) typecheck
+eval-quality: ## 质量运营业务集（真实 provider；20 篇原创制度 + 171 条用例；写 docs/eval/quality-ops.md）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	pnpm --filter @kb/api run quality:ops -- eval --provider real; rc=$$?; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+eval-quality-mock: ## 质量运营业务集（mock 全链路；不报告语义质量；写 docs/eval/quality-ops-mock.md）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run quality:ops -- eval --provider mock; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+test-quality-ops: ## 质量运营集契约 + mock 全链路 + 元数据筛选/权威度重排（真实 PG/OS；需先 make up）
+	$(COMPOSE) stop api ingestion-worker >/dev/null 2>&1 || true; \
+	pnpm --filter @kb/api run reindex:mock || true; \
+	pnpm --filter @kb/api run test:quality-ops; rc=$$?; \
+	pnpm --filter @kb/api run reindex:env || true; \
+	$(COMPOSE) start api ingestion-worker >/dev/null 2>&1 || true; exit $$rc
+
+ci: ## 合并门禁（eval-ci + eval-security + test-unit + test-mcp + lint + typecheck 全绿才允许合并）
+	$(MAKE) eval-ci && $(MAKE) eval-security && $(MAKE) test-unit && $(MAKE) test-mcp && $(MAKE) lint && $(MAKE) typecheck
 
 backup: ## Step 12：备份 PG(pg_dump)/RustFS(卷 tar)/OS(mapping) → backups/backup-<ts>（含 SHA256SUMS）
 	./scripts/backup.sh

@@ -14,6 +14,10 @@ import { RETRIEVAL_STRATEGIES, type RetrievalStrategy } from "@kb/retrieval";
 import { AuthError } from "../plugins/auth.js";
 import { tracer } from "../lib/telemetry.js";
 import {
+  parseQueryFilterBody,
+  QUERY_FILTER_BODY_PROPS,
+} from "../lib/queryFilters.js";
+import {
   EvidenceNotFoundError,
   QueryAbortedError,
   QueryInputError,
@@ -44,6 +48,10 @@ export async function queryRoutes(
       question?: unknown;
       as_of?: unknown;
       domain?: unknown;
+      space_id?: unknown;
+      tags?: unknown;
+      source_type?: unknown;
+      authority_level?: unknown;
       strategy?: unknown;
       include_wiki?: unknown;
     };
@@ -59,6 +67,7 @@ export async function queryRoutes(
             question: { type: "string", minLength: 2, maxLength: 500 },
             as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             domain: { type: "string", minLength: 1, maxLength: 255 },
+            ...QUERY_FILTER_BODY_PROPS,
             strategy: { type: "string", enum: [...RETRIEVAL_STRATEGIES] },
             include_wiki: { type: "boolean" },
           },
@@ -75,6 +84,7 @@ export async function queryRoutes(
         typeof req.body.domain === "string" && req.body.domain.trim()
           ? req.body.domain.trim()
           : undefined;
+      const filters = parseQueryFilterBody(req.body);
       const strategy = parseStrategy(req.body.strategy);
       const includeWiki = req.body.include_wiki !== false;
       try {
@@ -90,6 +100,7 @@ export async function queryRoutes(
               question,
               asOf,
               domain,
+              ...(filters ? { filters } : {}),
               strategy,
               includeWiki,
             }),
@@ -125,6 +136,10 @@ export async function queryRoutes(
       question?: unknown;
       as_of?: unknown;
       domain?: unknown;
+      space_id?: unknown;
+      tags?: unknown;
+      source_type?: unknown;
+      authority_level?: unknown;
       strategy?: unknown;
       include_wiki?: unknown;
     };
@@ -142,6 +157,7 @@ export async function queryRoutes(
             question: { type: "string", minLength: 2, maxLength: 500 },
             as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             domain: { type: "string", minLength: 1, maxLength: 255 },
+            ...QUERY_FILTER_BODY_PROPS,
             strategy: { type: "string", enum: [...RETRIEVAL_STRATEGIES] },
             include_wiki: { type: "boolean" },
           },
@@ -158,6 +174,7 @@ export async function queryRoutes(
         typeof req.body.domain === "string" && req.body.domain.trim()
           ? req.body.domain.trim()
           : undefined;
+      const filters = parseQueryFilterBody(req.body);
       const strategy = parseStrategy(req.body.strategy);
       const includeWiki = req.body.include_wiki !== false;
       reply.hijack();
@@ -183,7 +200,14 @@ export async function queryRoutes(
         const resp = await runQuery(
           deps,
           principal,
-          { question, asOf, domain, strategy, includeWiki },
+          {
+            question,
+            asOf,
+            domain,
+            ...(filters ? { filters } : {}),
+            strategy,
+            includeWiki,
+          },
           // SSE 安全进度：只发阶段枚举（QueryStage），内容一律不进中间事件
           {
             onProgress: (stage) => send("progress", { stage }),

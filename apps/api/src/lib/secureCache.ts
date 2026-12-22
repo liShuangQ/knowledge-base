@@ -13,6 +13,7 @@ import type { PrincipalContext } from "@kb/policy";
 import {
   normalizeQuery,
   RETRIEVAL_PIPELINE_VERSION,
+  type MetadataFilters,
   type RetrievalStrategy,
 } from "@kb/retrieval";
 import { GENERATION_PIPELINE_VERSION } from "../services/generationVersion.js";
@@ -53,13 +54,15 @@ export interface QueryCacheKeyInput {
   strategy?: RetrievalStrategy;
   /** 是否启用 Wiki 辅助 */
   includeWiki?: boolean;
+  /** 文档级元数据筛选（空间/业务域/来源/权威级别/标签） */
+  filters?: MetadataFilters;
 }
 
 /** 组装并哈希缓存键（规范问题原文绝不进键明文/日志） */
 export function buildQueryCacheKey(input: QueryCacheKeyInput): string {
   const nq = normalizeQuery(input.question);
   const material = JSON.stringify({
-    v: 1, // 键结构版本：变更后旧键全部自然失效
+    v: 2, // 键结构版本：变更后旧键全部自然失效（v2：加入元数据筛选）
     tenant_id: input.principal.tenant_id,
     principal_id: input.principal.principal_id,
     fingerprint: permissionFingerprint(input.principal),
@@ -68,6 +71,13 @@ export function buildQueryCacheKey(input: QueryCacheKeyInput): string {
     query: { normalized: nq.normalized, codes: nq.codes, terms: nq.terms },
     domain: input.domain ?? null,
     as_of: input.asOf ?? null,
+    filters: {
+      space_id: input.filters?.spaceId ?? null,
+      domain: input.filters?.domain ?? null,
+      source_type: input.filters?.sourceType ?? null,
+      authority_level: input.filters?.authorityLevel ?? null,
+      tags: [...(input.filters?.tags ?? [])].sort(),
+    },
     model: input.model,
     rerank: input.rerankProvider,
     strategy: input.strategy ?? "auto",

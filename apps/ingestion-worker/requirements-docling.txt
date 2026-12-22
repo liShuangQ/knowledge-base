@@ -1,0 +1,6 @@
+# 可选：复杂文档布局/表格/公式解析（Docling，MIT License）
+# 默认镜像不安装（避免 PyTorch 等大体积依赖）；启用方式：
+#   pip install -r requirements-docling.txt
+#   DOCLING_ENABLED=true
+# 注意：首次运行需下载模型；离线环境可设置 DOCLING_ARTIFACTS_PATH。
+docling==2.159.1

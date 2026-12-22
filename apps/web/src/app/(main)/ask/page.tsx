@@ -1,4 +1,6 @@
 import { requireSession } from "@/lib/auth";
+import { apiJson } from "@/lib/api";
+import type { SpaceView } from "@/lib/types";
 import { AskPanel } from "./AskPanel";
 
 export const dynamic = "force-dynamic";
@@ -8,8 +10,13 @@ export default async function AskPage({
 }: {
   searchParams: Promise<{ q?: string }>;
 }) {
-  await requireSession();
+  const session = await requireSession();
   const { q } = await searchParams;
+  const spaces = await apiJson<{ items: SpaceView[] }>("/spaces", {
+    token: session.access_token,
+  })
+    .then((r) => r.items)
+    .catch(() => []);
   return (
     <div>
       <div className="hero-band">
@@ -19,7 +26,7 @@ export default async function AskPage({
         </p>
       </div>
       {/* key=q：同一 /ask 路由上 q 变化时强制重挂，保证预填跟随最新参数 */}
-      <AskPanel key={q ?? ""} initialQuestion={q ?? ""} />
+      <AskPanel key={q ?? ""} initialQuestion={q ?? ""} spaces={spaces} />
     </div>
   );
 }

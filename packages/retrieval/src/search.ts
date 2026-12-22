@@ -94,6 +94,104 @@ export function routeQuery(nq: NormalizedQuery): QueryRoute {
   return nq.codes.length > 0 ? "exact" : "semantic";
 }
 
+/**
+ * 元数据筛选（文档级治理字段）。
+ * 索引 mapping 暂未冗余这些字段（避免强制全量重建代际），因此先在 PG 解析出
+ * 满足条件的 doc_id，再把 doc_id 作为 OS 前置过滤下推——与 ACL 预过滤同层，
+ * 不改变「打分前排除」的语义；超过上限时退化为召回后 PG 过滤。
+ */
+export interface MetadataFilters {
+  spaceId?: string;
+  domain?: string;
+  sourceType?: string;
+  authorityLevel?: string;
+  /** 全部标签命中（AND） */
+  tags?: string[];
+}
+
+export function hasMetadataFilters(filters?: MetadataFilters): boolean {
+  if (!filters) return false;
+  return Boolean(
+    filters.spaceId ||
+    filters.domain ||
+    filters.sourceType ||
+    filters.authorityLevel ||
+    (filters.tags && filters.tags.length > 0),
+  );
+}
+
+/** 单次下推的 doc_id 上限；超过后退化到召回后 PG 过滤，避免 terms 查询过大 */
+export const MAX_FILTER_DOCS = 5000;
+
+export interface ResolvedFilterDocs {
+  /** null = 命中文档超过上限，调用方应退化到召回后过滤 */
+  docIds: string[] | null;
+  truncated: boolean;
+}
+
+export async function resolveFilterDocIds(
+  pool: Pool,
+  tenantId: string,
+  filters: MetadataFilters,
+): Promise<ResolvedFilterDocs> {
+  const tags = filters.tags && filters.tags.length > 0 ? filters.tags : null;
+  const { rows } = await pool.query<{ doc_id: string }>(
+    `SELECT doc_id FROM source_document
+      WHERE tenant_id = $1
+        AND ($2::text IS NULL OR space_id = $2)
+        AND ($3::text IS NULL OR domain = $3)
+        AND ($4::text IS NULL OR source_type = $4)
+        AND ($5::text IS NULL OR authority_level = $5)
+        AND ($6::text[] IS NULL OR tags @> $6::text[])
+      ORDER BY doc_id
+      LIMIT $7`,
+    [
+      tenantId,
+      filters.spaceId ?? null,
+      filters.domain ?? null,
+      filters.sourceType ?? null,
+      filters.authorityLevel ?? null,
+      tags,
+      MAX_FILTER_DOCS + 1,
+    ],
+  );
+  const truncated = rows.length > MAX_FILTER_DOCS;
+  return {
+    docIds: truncated ? null : rows.map((row) => row.doc_id),
+    truncated,
+  };
+}
+
+/** 在已知 doc_id 集合内按元数据筛选（供候选复核与 Wiki claim 门控共用）。 */
+export async function filterDocIdsByMetadata(
+  pool: Pool,
+  tenantId: string,
+  docIds: string[],
+  filters: MetadataFilters,
+): Promise<Set<string>> {
+  if (docIds.length === 0) return new Set();
+  const tags = filters.tags && filters.tags.length > 0 ? filters.tags : null;
+  const { rows } = await pool.query<{ doc_id: string }>(
+    `SELECT doc_id FROM source_document
+      WHERE tenant_id = $1 AND doc_id = ANY($2)
+        AND ($3::text IS NULL OR space_id = $3)
+        AND ($4::text IS NULL OR domain = $4)
+        AND ($5::text IS NULL OR source_type = $5)
+        AND ($6::text IS NULL OR authority_level = $6)
+        AND ($7::text[] IS NULL OR tags @> $7::text[])`,
+    [
+      tenantId,
+      docIds,
+      filters.spaceId ?? null,
+      filters.domain ?? null,
+      filters.sourceType ?? null,
+      filters.authorityLevel ?? null,
+      tags,
+    ],
+  );
+  return new Set(rows.map((row) => row.doc_id));
+}
+
 export interface HybridSearchInput {
   question: string;
   principal: {
@@ -109,6 +207,8 @@ export interface HybridSearchInput {
   route?: QueryRoute;
   /** 检索策略（缺省 auto：BM25 与向量双路并行 + RRF） */
   strategy?: RetrievalStrategy;
+  /** 文档级元数据筛选（空间/业务域/来源/权威级别/标签） */
+  filters?: MetadataFilters;
 }
 
 export interface HybridSearchDeps {
@@ -125,6 +225,8 @@ export interface HybridSearchResult {
   generationId: string | null;
   /** 各路实际命中数（观测用；不进入日志正文） */
   recalls: { bm25: number; vector: number };
+  /** 元数据筛选命中的文档数；未提供筛选为 null，超上限退化为 null */
+  filteredDocs: number | null;
 }
 
 /** 业务时效过滤：effective_from ≤ asOf < effective_to（null 边界视为无穷） */
@@ -144,15 +246,36 @@ export function buildPrefilter(input: {
   tenantId: string;
   aclTokens: string[];
   asOf: Date;
+  docIds?: string[];
 }): Record<string, unknown> {
+  const filter: unknown[] = [
+    { term: { tenant_id: input.tenantId } },
+    { terms: { acl_tokens: input.aclTokens } },
+    { term: { state: "active" } },
+    temporalFilter(input.asOf),
+    // 表格父块只有表头+行数，没有表格行；召回只走 table_row_group 子块，
+    // 避免小到大扩展时用空表头覆盖真实行数据。
+    {
+      bool: {
+        must_not: [
+          {
+            bool: {
+              filter: [
+                { term: { role: "parent" } },
+                { term: { kind: "table" } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ];
+  if (input.docIds && input.docIds.length > 0) {
+    filter.push({ terms: { doc_id: input.docIds } });
+  }
   return {
     bool: {
-      filter: [
-        { term: { tenant_id: input.tenantId } },
-        { terms: { acl_tokens: input.aclTokens } },
-        { term: { state: "active" } },
-        temporalFilter(input.asOf),
-      ],
+      filter,
     },
   };
 }
@@ -307,7 +430,7 @@ export async function hybridSearch(
   const nq = normalizeQuery(input.question);
   const route = input.route ?? routeQuery(nq);
   const strategy = input.strategy ?? "auto";
-  const k = input.recallK ?? 50;
+  let k = input.recallK ?? 50;
   const generation = await getActiveGeneration(deps.pool);
   if (!generation) {
     return {
@@ -317,14 +440,44 @@ export async function hybridSearch(
       normalized: nq,
       generationId: null,
       recalls: { bm25: 0, vector: 0 },
+      filteredDocs: null,
     };
   }
   const asOf = input.asOf ?? new Date();
   const aclTokens = principalTokens(input.principal);
+  const hasFilters = hasMetadataFilters(input.filters);
+  let docIds: string[] | undefined;
+  let filteredDocs: number | null = null;
+  if (hasFilters && input.filters) {
+    const resolved = await resolveFilterDocIds(
+      deps.pool,
+      input.principal.tenant_id,
+      input.filters,
+    );
+    if (resolved.docIds && resolved.docIds.length === 0) {
+      return {
+        candidates: [],
+        route,
+        strategy,
+        normalized: nq,
+        generationId: generation.generation_id,
+        recalls: { bm25: 0, vector: 0 },
+        filteredDocs: 0,
+      };
+    }
+    if (resolved.docIds) {
+      docIds = resolved.docIds;
+      filteredDocs = resolved.docIds.length;
+    } else {
+      // 命中文档超过下推上限：扩大召回后在 gateByMetadata 做 PG 过滤
+      k = Math.max(k, 200);
+    }
+  }
   const prefilter = buildPrefilter({
     tenantId: input.principal.tenant_id,
     aclTokens,
     asOf,
+    ...(docIds ? { docIds } : {}),
   });
   const [bm25Hits, vectorHits] = await Promise.all([
     strategy === "semantic"
@@ -349,5 +502,6 @@ export async function hybridSearch(
     normalized: nq,
     generationId: generation.generation_id,
     recalls: { bm25: bm25Hits.length, vector: vectorHits.length },
+    filteredDocs,
   };
 }

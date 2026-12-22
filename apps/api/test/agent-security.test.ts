@@ -444,7 +444,8 @@ d("Step 10：Agent 工具授权与注入防线", () => {
       method: "POST",
       url: "/agent/query",
       headers: { authorization: `Bearer ${bobToken}` },
-      payload: { question: `并购对价总额 ${FIN_MARKER} 是多少` },
+      // 唯一标记只存在于 finance 文档；避免常见词命中租户内其他可见文档
+      payload: { question: FIN_MARKER },
     });
     expect(res.statusCode).toBe(200);
     const body = res.json() as AgentBody;

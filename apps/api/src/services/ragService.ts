@@ -11,6 +11,7 @@ import type { PgPolicyStore, PrincipalContext } from "@kb/policy";
 import { decide } from "@kb/policy";
 import {
   buildEvidencePack,
+  filterDocIdsByMetadata,
   getActiveGeneration,
   getManifest,
   hybridSearch,
@@ -20,9 +21,11 @@ import {
   searchWikiClaims,
   verifyClaimSupport,
   RRF_K,
+  hasMetadataFilters,
   type EvidenceItem,
   type HybridSearchDeps,
   type HybridSearchResult,
+  type MetadataFilters,
   type RerankProvider,
   type RerankResult,
   type RecallCandidate,
@@ -63,6 +66,7 @@ export interface RetrieveCandidatesInput {
   question: string;
   asOf: Date;
   domain?: string;
+  filters?: MetadataFilters;
   strategy?: RetrievalStrategy;
   includeWiki?: boolean;
   recallK?: number;
@@ -115,11 +119,16 @@ export async function retrieveCandidatesWithWiki(
 ): Promise<RetrievedCandidates> {
   const strategy = input.strategy ?? "auto";
   const includeWiki = input.includeWiki !== false;
+  const filters: MetadataFilters = {
+    ...(input.filters ?? {}),
+    ...(input.domain ? { domain: input.domain } : {}),
+  };
   const search = await hybridSearch(deps.search, {
     question: input.question,
     principal: searchPrincipal(principal),
     asOf: input.asOf,
     strategy,
+    ...(hasMetadataFilters(filters) ? { filters } : {}),
     ...(input.recallK !== undefined ? { recallK: input.recallK } : {}),
   });
 
@@ -137,12 +146,17 @@ export async function retrieveCandidatesWithWiki(
     wikiRecalls = wikiHits.length;
     if (wikiHits.length > 0) {
       const gated = await gateWikiClaims(deps.wiki, principal, wikiHits);
-      wikiClaims = gated;
+      wikiClaims = await filterWikiClaimsByMetadata(
+        deps.pool,
+        principal.tenant_id,
+        gated,
+        filters,
+      );
       candidates = await backfillWikiSourceChunks(
         deps.search.os,
         physicalIndexName(search.generationId),
         search.candidates,
-        gated,
+        wikiClaims,
       );
     }
   }
@@ -175,7 +189,13 @@ export async function retrieveCandidatesWithWiki(
 export async function retrieveWikiBackfill(
   deps: RagCoreDeps,
   principal: PrincipalContext,
-  input: { question: string; asOf: Date; domain?: string; limit?: number },
+  input: {
+    question: string;
+    asOf: Date;
+    domain?: string;
+    filters?: MetadataFilters;
+    limit?: number;
+  },
 ): Promise<WikiBackfillResult> {
   if (!deps.wiki) {
     return {
@@ -208,14 +228,28 @@ export async function retrieveWikiBackfill(
       candidates: [],
     };
   }
-  const gated = await gateWikiClaims(deps.wiki, principal, wikiHits);
+  const gated = await filterWikiClaimsByMetadata(
+    deps.pool,
+    principal.tenant_id,
+    await gateWikiClaims(deps.wiki, principal, wikiHits),
+    {
+      ...(input.filters ?? {}),
+      ...(input.domain ? { domain: input.domain } : {}),
+    },
+  );
   let candidates = await backfillWikiSourceChunks(
     deps.search.os,
     physicalIndexName(generation.generation_id),
     [],
     gated,
   );
-  candidates = await gateCandidates(deps, principal, candidates, input.domain);
+  candidates = await gateCandidates(
+    deps,
+    principal,
+    candidates,
+    input.domain,
+    input.filters,
+  );
   return {
     generationId: generation.generation_id,
     wikiClaims: gated,
@@ -267,6 +301,7 @@ export async function gateCandidates(
   principal: PrincipalContext,
   candidates: RecallCandidate[],
   domain?: string,
+  filters?: MetadataFilters,
 ): Promise<RecallCandidate[]> {
   const versionGated = await gateByManifest(
     deps.pool,
@@ -274,8 +309,12 @@ export async function gateCandidates(
     candidates,
   );
   const pdpAllowed = await gateByPdp(deps, principal, versionGated);
-  return domain
-    ? gateByDomain(deps.pool, principal.tenant_id, pdpAllowed, domain)
+  const combined: MetadataFilters = {
+    ...(filters ?? {}),
+    ...(domain ? { domain } : {}),
+  };
+  return hasMetadataFilters(combined)
+    ? gateByMetadata(deps.pool, principal.tenant_id, pdpAllowed, combined)
     : pdpAllowed;
 }
 
@@ -363,6 +402,42 @@ export async function gateByPdp(
   return allowed;
 }
 
+/**
+ * 元数据收敛（纵深防御）：与 OS 前置过滤同语义，PG 侧再核一遍。
+ * 同时覆盖「命中文档超过下推上限」时的退化路径。
+ */
+export async function gateByMetadata(
+  pool: Pool,
+  tenantId: string,
+  candidates: RecallCandidate[],
+  filters: MetadataFilters,
+): Promise<RecallCandidate[]> {
+  const docIds = [...new Set(candidates.map((candidate) => candidate.docId))];
+  if (docIds.length === 0) return [];
+  const allowed = await filterDocIdsByMetadata(pool, tenantId, docIds, filters);
+  return candidates.filter((candidate) => allowed.has(candidate.docId));
+}
+
+/**
+ * Wiki claim 的元数据门控：claim 的全部 required 来源都必须落在筛选范围内。
+ * 与原文候选同一口径（先筛选后召回），避免筛选只约束原文、Wiki 旁路漏出。
+ */
+export async function filterWikiClaimsByMetadata(
+  pool: Pool,
+  tenantId: string,
+  claims: GatedWikiClaim[],
+  filters: MetadataFilters,
+): Promise<GatedWikiClaim[]> {
+  if (claims.length === 0 || !hasMetadataFilters(filters)) return claims;
+  const docIds = [
+    ...new Set(claims.flatMap((claim) => claim.required.map((r) => r.doc_id))),
+  ];
+  const allowed = await filterDocIdsByMetadata(pool, tenantId, docIds, filters);
+  return claims.filter((claim) =>
+    claim.required.every((r) => allowed.has(r.doc_id)),
+  );
+}
+
 /** 业务域收敛：只保留 source_document.domain === domain 的候选。 */
 export async function gateByDomain(
   pool: Pool,
@@ -370,15 +445,7 @@ export async function gateByDomain(
   candidates: RecallCandidate[],
   domain: string,
 ): Promise<RecallCandidate[]> {
-  const docIds = [...new Set(candidates.map((candidate) => candidate.docId))];
-  if (docIds.length === 0) return [];
-  const { rows } = await pool.query<{ doc_id: string }>(
-    `SELECT doc_id FROM source_document
-      WHERE tenant_id = $1 AND doc_id = ANY($2) AND domain = $3`,
-    [tenantId, docIds, domain],
-  );
-  const allowed = new Set(rows.map((row) => row.doc_id));
-  return candidates.filter((candidate) => allowed.has(candidate.docId));
+  return gateByMetadata(pool, tenantId, candidates, { domain });
 }
 
 export function toWikiContextItems(

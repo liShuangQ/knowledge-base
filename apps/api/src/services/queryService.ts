@@ -26,6 +26,7 @@ import {
   RETRIEVAL_PIPELINE_VERSION,
   type EvidenceItem,
   type GenerationRow,
+  type MetadataFilters,
   type RecallCandidate,
   type RerankProvider,
   type RetrievalStrategy,
@@ -96,10 +97,20 @@ export interface QueryRequestInput {
   asOf?: string;
   /** 业务域过滤（Step 7 复核反馈）：只在该业务域文档内检索作答；缺省不限 */
   domain?: string;
+  /** 文档级元数据筛选（空间/业务域/来源/权威级别/标签） */
+  filters?: MetadataFilters;
   /** 检索策略：auto=BM25+kNN 混合；keyword=仅 BM25；semantic=仅 kNN */
   strategy?: RetrievalStrategy;
   /** 是否启用 Wiki 辅助（默认 true；Wiki 仍只作导航/回查，不单独支撑事实引用） */
   includeWiki?: boolean;
+}
+
+export interface QueryFilterEcho {
+  space_id: string | null;
+  domain: string | null;
+  tags: string[];
+  source_type: string | null;
+  authority_level: string | null;
 }
 
 export interface QueryResponse {
@@ -143,6 +154,45 @@ export interface QueryResponse {
     generation_usage?: { input_tokens: number; output_tokens: number } | null;
     /** Step 8：安全缓存命中重放标记（仅命中响应携带） */
     cache_hit?: boolean;
+    /** 本次查询生效的文档级筛选（回显 + 落账，用于质量运营分析） */
+    filters: QueryFilterEcho;
+  };
+}
+
+/** 归一化元数据筛选：去空白、标签去重排序、domain 与 filters.domain 合并 */
+export function normalizeQueryFilters(
+  domain?: string,
+  filters?: MetadataFilters,
+): MetadataFilters {
+  const clean = (value: string | undefined): string | undefined => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : undefined;
+  };
+  const mergedDomain = clean(filters?.domain) ?? clean(domain);
+  const tags = [
+    ...new Set((filters?.tags ?? []).map((t) => t.trim()).filter(Boolean)),
+  ].sort();
+  const out: MetadataFilters = {
+    ...(clean(filters?.spaceId) ? { spaceId: clean(filters?.spaceId) } : {}),
+    ...(mergedDomain ? { domain: mergedDomain } : {}),
+    ...(clean(filters?.sourceType)
+      ? { sourceType: clean(filters?.sourceType) }
+      : {}),
+    ...(clean(filters?.authorityLevel)
+      ? { authorityLevel: clean(filters?.authorityLevel) }
+      : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+  };
+  return out;
+}
+
+export function echoQueryFilters(filters: MetadataFilters): QueryFilterEcho {
+  return {
+    space_id: filters.spaceId ?? null,
+    domain: filters.domain ?? null,
+    tags: filters.tags ?? [],
+    source_type: filters.sourceType ?? null,
+    authority_level: filters.authorityLevel ?? null,
   };
 }
 
@@ -193,6 +243,7 @@ export async function runQuery(
   }
   const strategy = input.strategy ?? "auto";
   const includeWiki = input.includeWiki !== false;
+  const filters = normalizeQueryFilters(input.domain, input.filters);
 
   // ---- 安全缓存（Step 8，§6.5）：先取索引代际（键成分），命中即同权限面重放 ----
   // 撤权/删除/ACL 变更 → bumpTenantAuthzGeneration → principal.authz_generation
@@ -204,7 +255,8 @@ export async function runQuery(
         principal,
         question: input.question,
         asOf: input.asOf,
-        domain: input.domain,
+        domain: filters.domain,
+        filters,
         indexGeneration: generation?.generation_id ?? null,
         model: deps.generator.model,
         rerankProvider: deps.reranker?.provider ?? "none",
@@ -226,6 +278,8 @@ export async function runQuery(
     generation,
     strategy,
     includeWiki,
+    filters,
+    startedAt: started,
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
@@ -271,6 +325,8 @@ async function executeQuery(
     generation: GenerationRow | null;
     strategy: RetrievalStrategy;
     includeWiki: boolean;
+    filters: MetadataFilters;
+    startedAt: number;
     onProgress?: (stage: QueryStage) => void;
     signal?: AbortSignal;
   },
@@ -303,6 +359,8 @@ async function executeQuery(
       const result = await retrieveCandidatesWithWiki(deps, principal, {
         question: input.question,
         asOf: ctx.asOf,
+        domain: ctx.filters.domain,
+        filters: ctx.filters,
         strategy: ctx.strategy,
         includeWiki: ctx.includeWiki,
         augmentCandidates: deps.augmentCandidates,
@@ -328,7 +386,8 @@ async function executeQuery(
         deps,
         principal,
         retrieved.candidates,
-        input.domain,
+        ctx.filters.domain,
+        ctx.filters,
       );
       a.setAttribute("out_candidates", allowed.length);
       return allowed;
@@ -386,6 +445,7 @@ async function executeQuery(
     pruned_candidates: pruned,
     dropped_claims: 0,
     generation_usage: null,
+    filters: echoQueryFilters(ctx.filters),
   };
 
   // ---- 无证据：拒答（fail closed，不进入生成）----
@@ -406,7 +466,7 @@ async function executeQuery(
     };
     // 断连的拒答不落库（无消费者；QueryAbortedError 在上方守卫抛出，
     // 这里能到说明未断连）
-    await persistRun(deps, principal, resp);
+    await persistRun(deps, principal, resp, Date.now() - ctx.startedAt);
     return resp;
   }
 
@@ -459,11 +519,16 @@ async function executeQuery(
   const verifyT0 = Date.now();
   // 模型自报缺口先过注入防线（free text 进用户可见 gaps 的唯一来源）
   const initialGaps = draft.missing_evidence.filter((m) => !hasInjection(m));
-  const { claims, gaps, dropped } = verifyDraftClaims(
-    draft.claims,
-    evidence,
-    initialGaps,
-  );
+  const verified = verifyDraftClaims(draft.claims, evidence, initialGaps);
+  let claims = verified.claims;
+  let gaps = verified.gaps;
+  const dropped = verified.dropped;
+  // 模型自报 coverage=none：说明性 claim（如“证据未包含…”）不得包装成 answer。
+  // 与拒答语义对齐：丢弃 claim、保留缺口清单，fail closed 走 refusal。
+  if (draft.coverage === "none" && claims.length > 0) {
+    claims = [];
+    if (gaps.length === 0) gaps = ["证据不足以回答问题，拒答。"];
+  }
 
   // 冲突：证据包内的版本过渡冲突 + 模型上报（id 校验通过才保留）
   const conflicts: QueryResponse["conflicts"] = [];
@@ -485,7 +550,7 @@ async function executeQuery(
   const mode: QueryResponse["mode"] =
     generationDegraded && claims.length > 0
       ? "degraded"
-      : claims.length === 0
+      : claims.length === 0 || draft.coverage === "none"
         ? "refusal"
         : dropped > 0 || draft.coverage === "partial"
           ? "partial"
@@ -540,7 +605,7 @@ async function executeQuery(
     wiki: wikiContext,
     meta: { ...baseMeta, dropped_claims: dropped },
   };
-  await persistRun(deps, principal, resp);
+  await persistRun(deps, principal, resp, Date.now() - ctx.startedAt);
   return resp;
 }
 
@@ -574,6 +639,7 @@ async function persistRun(
   deps: QueryServiceDeps,
   principal: PrincipalContext,
   resp: QueryResponse,
+  latencyMs: number,
 ): Promise<void> {
   const client = await deps.pool.connect();
   try {
@@ -582,8 +648,8 @@ async function persistRun(
       `INSERT INTO query_run (id, tenant_id, principal_id, route, mode, refusal_reason,
           generation_id, retrieval_version, rerank_provider, model, evidence_count,
           claim_count, dropped_claims, recalls, answer_hash,
-          retrieval_strategy, include_wiki)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17)`,
+          retrieval_strategy, include_wiki, filters, latency_ms)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18::jsonb,$19)`,
       [
         resp.query_id,
         principal.tenant_id,
@@ -602,6 +668,8 @@ async function persistRun(
         resp.answer_hash,
         resp.meta.strategy,
         resp.meta.wiki_enabled,
+        JSON.stringify(resp.meta.filters),
+        Math.max(0, Math.round(latencyMs)),
       ],
     );
     for (const e of resp.evidence) {

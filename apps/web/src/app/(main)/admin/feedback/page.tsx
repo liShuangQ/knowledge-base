@@ -11,6 +11,7 @@ import {
 import { formatTime, shortId } from "@/lib/format";
 import type { FeedbackReviewItem } from "@/lib/types";
 import { ApiErrorState, EmptyState } from "@/components/ui";
+import { FeedbackTriage } from "./FeedbackTriage";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,20 @@ const TYPE_TONES: Record<string, string> = {
   helpful: "ok",
   not_helpful: "danger",
   outdated: "warn",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  open: "待处理",
+  resolved: "已解决",
+  dismissed: "已忽略",
+  promoted: "已入库评测",
+};
+
+const STATUS_TONES: Record<string, string> = {
+  open: "warn",
+  resolved: "ok",
+  dismissed: "muted",
+  promoted: "info",
 };
 
 export default async function AdminFeedbackPage() {
@@ -50,6 +65,9 @@ export default async function AdminFeedbackPage() {
                 >
                   {FEEDBACK_TYPE_LABELS[fb.feedback_type] ?? fb.feedback_type}
                 </span>
+                <span className={`badge ${STATUS_TONES[fb.status] ?? "muted"}`}>
+                  {STATUS_LABELS[fb.status] ?? fb.status}
+                </span>
                 <span className="mono">{fb.principal_id}</span>
                 <span className="badge muted">{fb.query_mode}</span>
                 <span className="muted">
@@ -79,6 +97,13 @@ export default async function AdminFeedbackPage() {
                   </span>
                 </p>
               )}
+              {fb.resolution_note ? (
+                <p className="hint" style={{ marginBottom: 0 }}>
+                  处理备注：{fb.resolution_note}
+                  {fb.resolved_by ? ` · ${fb.resolved_by}` : ""}
+                </p>
+              ) : null}
+              <FeedbackTriage item={fb} />
             </div>
           ))
         )}

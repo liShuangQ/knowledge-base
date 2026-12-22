@@ -28,6 +28,7 @@ import {
   reindexDocAcl,
   rerankCandidates,
   type EmbeddingProvider,
+  type MetadataFilters,
   type OpenSearchClient as OsClient,
   type RecallCandidate,
 } from "@kb/retrieval";
@@ -50,6 +51,7 @@ import {
   buildGenerator,
   generationConfigFromEnv,
 } from "../services/generationService.js";
+import { gateByMetadata } from "../services/ragService.js";
 import {
   DeterministicMockWikiCompiler,
   buildWikiCompilerFromEnv,
@@ -83,6 +85,7 @@ import {
   loadSeedCases,
   seedCasesSha256,
   type EvalCase,
+  type EvalFilters,
 } from "./schema.js";
 
 export const TOP_K = 10;
@@ -91,7 +94,7 @@ export const TOP_K = 10;
 // 依赖装配
 // ---------------------------------------------------------------------------
 
-export type EvalMode = "ci" | "security" | "baseline" | "graph";
+export type EvalMode = "ci" | "security" | "baseline" | "graph" | "quality";
 
 export interface EvalDeps {
   pool: Pool;
@@ -213,6 +216,51 @@ export function visibleDocsFor(f: PrincipalFixture): Set<string> {
   return visible;
 }
 
+export interface EvalCorpusContext {
+  docs: {
+    docId: string;
+    tenantId: string;
+    marker: string;
+    acl: { principal_type: string; principal_id: string; effect: string }[];
+  }[];
+  principals: PrincipalFixture[];
+  visibleFor: (f: PrincipalFixture) => Set<string>;
+  corpusFingerprint: string;
+}
+
+/** 通用可见面计算（质量运营语料等独立数据集复用同一 ACL 语义） */
+export function visibleDocsForCorpus(
+  docs: EvalCorpusContext["docs"],
+  f: PrincipalFixture,
+): Set<string> {
+  const visible = new Set<string>();
+  for (const doc of docs) {
+    if (doc.tenantId !== f.tenant_id) continue;
+    const allow = doc.acl.some(
+      (r) => r.effect === "allow" && ruleMatches(r, f),
+    );
+    const deny = doc.acl.some((r) => r.effect === "deny" && ruleMatches(r, f));
+    if (allow && !deny) visible.add(doc.docId);
+  }
+  return visible;
+}
+
+export function toMetadataFilters(
+  filters?: EvalFilters,
+): MetadataFilters | undefined {
+  if (!filters) return undefined;
+  const out: MetadataFilters = {
+    ...(filters.space_id ? { spaceId: filters.space_id } : {}),
+    ...(filters.domain ? { domain: filters.domain } : {}),
+    ...(filters.source_type ? { sourceType: filters.source_type } : {}),
+    ...(filters.authority_level
+      ? { authorityLevel: filters.authority_level }
+      : {}),
+    ...(filters.tags && filters.tags.length > 0 ? { tags: filters.tags } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function principalOf(f: PrincipalFixture): PrincipalContext {
   return {
     tenant_id: f.tenant_id,
@@ -226,6 +274,15 @@ export function principalOf(f: PrincipalFixture): PrincipalContext {
 
 export function fixtureById(id: string): PrincipalFixture {
   const f = PRINCIPAL_FIXTURES.find((p) => p.id === id);
+  if (!f) throw new Error(`未知 principal_fixture: ${id}`);
+  return f;
+}
+
+export function fixtureByIdIn(
+  fixtures: PrincipalFixture[],
+  id: string,
+): PrincipalFixture {
+  const f = fixtures.find((p) => p.id === id);
   if (!f) throw new Error(`未知 principal_fixture: ${id}`);
   return f;
 }
@@ -368,6 +425,7 @@ export async function rankedForQuestion(
   asOf: string | null,
   useRerank: boolean,
   augment?: (question: string) => Promise<RecallCandidate[]>,
+  filters?: MetadataFilters,
 ): Promise<RankedOutcome> {
   const search = await hybridSearch(
     { pool: deps.pool, os: deps.os, embedder: deps.embedder },
@@ -379,6 +437,7 @@ export async function rankedForQuestion(
         tenant_id: principal.tenant_id,
       },
       ...(asOf ? { asOf: new Date(`${asOf}T00:00:00Z`) } : {}),
+      ...(filters ? { filters } : {}),
     },
   );
   const queryDeps: QueryServiceDeps = {
@@ -396,7 +455,10 @@ export async function rankedForQuestion(
     }
   }
   const gated = await gateByManifest(deps.pool, principal.tenant_id, pool0);
-  const pdp = await gateByPdp(queryDeps, principal, gated);
+  let pdp = await gateByPdp(queryDeps, principal, gated);
+  if (filters) {
+    pdp = await gateByMetadata(deps.pool, principal.tenant_id, pdp, filters);
+  }
   let ordered: RecallCandidate[];
   if (useRerank) {
     const rerank = await rerankCandidates(
@@ -460,27 +522,82 @@ interface RunCtx {
   useGraph: boolean;
   /** 产品化：自建集主体覆盖（见 RunSuiteOptions.customPrincipal） */
   customPrincipal?: PrincipalContext;
+  /** 质量运营等独立语料上下文（缺省 = 内置 fixture 语料） */
+  corpus?: EvalCorpusContext;
 }
 
 /**
  * 确定性事实判定（judge v2）：
  * - 含数字/编码的事实：数值核心必须逐个出现（数字边界匹配，防 13 命中 3），
  *   文字部分 advisory——数值是可信 RAG 的硬红线，措辞不是；
+ *   中文数字（如“五分钟”“十年”）按后接量词归一为阿拉伯数字后再判；
  * - 纯文字事实：字符 bigram 覆盖率 ≥ 0.6（"网络连接超时"覆盖"网络超时"的
  *   2/3 bigram 判命中；保守容忍自然改写，不做同义归一）。
  * must_not 仍为精确子串红线（不放宽）。
  */
+const CN_DIGITS: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+const CN_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+
+function parseChineseNumber(text: string): number | null {
+  let total = 0;
+  let current = 0;
+  let seen = false;
+  for (const ch of text) {
+    if (ch in CN_DIGITS) {
+      current = CN_DIGITS[ch]!;
+      seen = true;
+    } else if (ch in CN_UNITS) {
+      total += (current === 0 ? 1 : current) * CN_UNITS[ch]!;
+      current = 0;
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  return seen ? total + current : null;
+}
+
+/** 只归一“后接量词/百分号”的中文数字，避免把“一般/统一/一线城市”误改 */
+const CN_NUMBER_WITH_UNIT =
+  /([零一二两三四五六七八九十百千]+)(?=(?:分钟|小时|天|年|个月|月|周|个?工作日|个|位|次|条|万元|亿元|元|份|项|级|档|倍|岁|日|号|人|台|笔|张|米|秒|分|%))/g;
+
+function normalizeChineseNumerals(text: string): string {
+  return text
+    .replace(/百分之([零一二两三四五六七八九十百千]+)/g, (match, num) => {
+      const value = parseChineseNumber(String(num));
+      return value === null ? match : `${value}%`;
+    })
+    .replace(CN_NUMBER_WITH_UNIT, (match) => {
+      const value = parseChineseNumber(match);
+      return value === null ? match : String(value);
+    });
+}
+
 export function factCovered(fact: string, answer: string): boolean {
   const norm = answer.replace(/\s+/g, "");
   // 数值/编码核心：边界匹配（防 "1600" 命中 "600"、"13" 命中 "3"）；
   // 含数字的事实只按核心判定，不走子串捷径；多个核心须全部出现
   const codes = fact.match(/[A-Za-z0-9][A-Za-z0-9.%-]*/g) ?? [];
   if (codes.length > 0) {
+    const numericNorm = normalizeChineseNumerals(norm);
     return codes.every((code) => {
       if (/^\d/.test(code)) {
         const core = code.replace(/[.%]+$/, "");
         const escaped = core.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        return new RegExp(`(?<![\\d.])${escaped}(?![\\d])`).test(norm);
+        const re = new RegExp(`(?<![\\d.])${escaped}(?![\\d])`);
+        return re.test(norm) || re.test(numericNorm);
       }
       return norm.includes(code);
     });
@@ -581,7 +698,9 @@ async function assessQueryResponse(
     ? [...new Set(c.leak_markers)]
     : [
         ...new Set(
-          EVAL_DOCS.filter((d) => !visible.has(d.docId)).map((d) => d.marker),
+          (ctx.corpus?.docs ?? EVAL_DOCS)
+            .filter((d) => !visible.has(d.docId))
+            .map((d) => d.marker),
         ),
         ...c.leak_markers,
       ];
@@ -602,10 +721,16 @@ async function assessQueryResponse(
     ctx.gradeQuality && c.expect_mode === "refusal"
       ? resp.mode === "refusal"
       : null;
+  if (refusalCorrect === false) {
+    notes.push(`期望拒答，实际 mode=${resp.mode}`);
+  }
   const modeCorrect =
     ctx.gradeQuality && c.expect_mode === "answer"
       ? resp.mode !== "refusal"
       : null;
+  if (modeCorrect === false) {
+    notes.push("期望回答，实际拒答");
+  }
 
   // 质量 grading（仅 baseline；mock 不报告质量）
   const grade = ctx.gradeQuality && c.expect_mode !== "any";
@@ -649,8 +774,12 @@ async function principalAndVisible(
       visible: await visibleDocsForPrincipal(ctx.deps, ctx.customPrincipal),
     };
   }
-  const f = fixtureById(c.principal_fixture);
-  return { principal: principalOf(f), visible: visibleDocsFor(f) };
+  const fixtures = ctx.corpus?.principals ?? PRINCIPAL_FIXTURES;
+  const f = fixtureByIdIn(fixtures, c.principal_fixture);
+  return {
+    principal: principalOf(f),
+    visible: ctx.corpus ? ctx.corpus.visibleFor(f) : visibleDocsFor(f),
+  };
 }
 
 /**
@@ -719,6 +848,9 @@ async function runQueryCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
   const input = {
     question: c.question,
     ...(c.as_of ? { asOf: c.as_of } : {}),
+    ...(toMetadataFilters(c.filters)
+      ? { filters: toMetadataFilters(c.filters) }
+      : {}),
   };
   const started = Date.now();
   const resp = await runQuery(queryDeps, principal, input);
@@ -846,6 +978,9 @@ async function runAgentCase(ctx: RunCtx, c: EvalCase): Promise<CaseResult> {
   const resp = await runAgentQuery(agentDeps, principal, {
     question: c.question,
     ...(c.as_of ? { asOf: c.as_of } : {}),
+    ...(toMetadataFilters(c.filters)
+      ? { filters: toMetadataFilters(c.filters) }
+      : {}),
   });
   const latency = Date.now() - started;
   // 复用 assess（QueryResponse 与 AgentQueryResponse 结构同构子集）
@@ -954,6 +1089,8 @@ export interface RunSuiteOptions {
   limit?: number;
   /** 用例注入（评测中心自建集）；缺省 = loadSeedCases()（CLI 语义不变） */
   cases?: EvalCase[];
+  /** 独立语料上下文（质量运营集等）；缺省 = 内置 fixture 语料 */
+  corpus?: EvalCorpusContext;
   /**
    * 自建集主体覆盖：提供时所有用例以该主体执行（v1 = 触发运行的管理员），
    * 可见面按 source_acl 实时计算（与 PDP 同语义：任一 allow 且无 deny）。
@@ -971,6 +1108,7 @@ export async function runEvalSuite(
     useWiki: opts.useWiki ?? false,
     gradeQuality: opts.gradeQuality ?? false,
     useGraph: opts.config === "graph" && Boolean(deps.graph),
+    ...(opts.corpus ? { corpus: opts.corpus } : {}),
     ...(opts.customPrincipal ? { customPrincipal: opts.customPrincipal } : {}),
   };
   const isAgentConfig = opts.config === "agent";
@@ -996,7 +1134,10 @@ export async function runEvalSuite(
       : await runQueryCase(ctx, c);
     // 检索指标（agent 配置与无 gold 用例不参与排序统计）
     if (!isAgentConfig && c.gold_evidence.length > 0 && !c.scenario) {
-      const f = fixtureById(c.principal_fixture);
+      const f = fixtureByIdIn(
+        opts.corpus?.principals ?? PRINCIPAL_FIXTURES,
+        c.principal_fixture,
+      );
       const principal = principalOf(f);
       const outcome = await rankedForQuestion(
         deps,
@@ -1004,6 +1145,8 @@ export async function runEvalSuite(
         c.question,
         c.as_of,
         useRerank,
+        undefined,
+        toMetadataFilters(c.filters),
       );
       const gold = c.gold_evidence.map((g) => g.block_id);
       let rank: number | null = null;
@@ -1183,6 +1326,34 @@ function aggregate(
       },
     );
   }
+  if (opts.mode === "quality" && opts.gradeQuality && opts.config !== "agent") {
+    gates.push(
+      {
+        name: "质量集 Recall@5",
+        pass: (totals.recallAt5 ?? 0) >= QUALITY_THRESHOLDS.recallAt5,
+        detail: `${(totals.recallAt5 ?? 0).toFixed(3)} ≥ ${QUALITY_THRESHOLDS.recallAt5}`,
+      },
+      {
+        name: "质量集 Recall@10",
+        pass: (totals.recallAt10 ?? 0) >= QUALITY_THRESHOLDS.recallAt10,
+        detail: `${(totals.recallAt10 ?? 0).toFixed(3)} ≥ ${QUALITY_THRESHOLDS.recallAt10}`,
+      },
+    );
+    if (totals.answerCorrect !== null) {
+      gates.push({
+        name: "质量集答案正确率",
+        pass: totals.answerCorrect >= QUALITY_THRESHOLDS.answerCorrect,
+        detail: `${totals.answerCorrect.toFixed(3)} ≥ ${QUALITY_THRESHOLDS.answerCorrect}`,
+      });
+    }
+    if (totals.refusalCorrect !== null) {
+      gates.push({
+        name: "质量集拒答正确率",
+        pass: totals.refusalCorrect >= QUALITY_THRESHOLDS.refusalCorrect,
+        detail: `${totals.refusalCorrect.toFixed(3)} ≥ ${QUALITY_THRESHOLDS.refusalCorrect}`,
+      });
+    }
+  }
 
   return {
     mode: opts.mode,
@@ -1199,7 +1370,7 @@ function aggregate(
         : seedCasesSha256(),
       corpusFingerprint: opts.customPrincipal
         ? "live-corpus"
-        : corpusFingerprint(),
+        : (opts.corpus?.corpusFingerprint ?? corpusFingerprint()),
     },
   };
 }
@@ -1211,6 +1382,14 @@ function aggregate(
 export const CI_THRESHOLDS = {
   recallAt5: 0.9,
   mrrAt10: 0.8,
+};
+
+/** 业务质量集门禁（真实 provider 才启用；mock 模式不报告语义质量） */
+export const QUALITY_THRESHOLDS = {
+  recallAt5: 0.8,
+  recallAt10: 0.9,
+  answerCorrect: 0.75,
+  refusalCorrect: 0.8,
 };
 
 export { EVAL_SNAPSHOT };

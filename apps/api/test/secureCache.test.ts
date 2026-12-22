@@ -174,6 +174,21 @@ describe("buildQueryCacheKey（§6.5 键成分完备性）", () => {
     );
   });
 
+  it("元数据筛选（空间/标签/权威级别）→ 键变；标签顺序无关", () => {
+    expect(
+      buildQueryCacheKey(keyInput({ filters: { spaceId: "sp-a" } })),
+    ).not.toBe(buildQueryCacheKey(base));
+    expect(
+      buildQueryCacheKey(keyInput({ filters: { authorityLevel: "official" } })),
+    ).not.toBe(buildQueryCacheKey(base));
+    expect(
+      buildQueryCacheKey(keyInput({ filters: { tags: ["a", "b"] } })),
+    ).toBe(buildQueryCacheKey(keyInput({ filters: { tags: ["b", "a"] } })));
+    expect(buildQueryCacheKey(keyInput({ filters: { tags: ["a"] } }))).not.toBe(
+      buildQueryCacheKey(base),
+    );
+  });
+
   it("权限指纹不含明文组名（哈希输出）", () => {
     const fp = permissionFingerprint(principal());
     expect(fp).toMatch(/^[0-9a-f]{64}$/);

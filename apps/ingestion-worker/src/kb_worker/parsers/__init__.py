@@ -44,6 +44,10 @@ ParserFn = Callable[[bytes, ParseContext], ParseOutput]
 REGISTRY: dict[str, ParserFn] = {}
 PARSER_META: dict[str, tuple[str, str]] = {}
 
+# 可选 Docling 适配器覆盖的扩展名（与 docling_adapter.DOCLING_EXTENSIONS 一致；
+# 此处复制常量是为了避免默认环境 import docling 依赖）。
+DOCLING_EXTENSIONS = frozenset({"pdf", "docx", "pptx", "xlsx", "html", "htm"})
+
 
 def _register(*extensions: str, name: str, version: str):
     def wrap(fn: ParserFn):
@@ -167,8 +171,12 @@ def _zip(data: bytes, ctx: ParseContext) -> ParseOutput:
     return parse_zip(data, ctx=ctx)
 
 
-def parser_info(extension: str) -> tuple[str, str]:
+def parser_info(
+    extension: str, *, docling_enabled: bool = False
+) -> tuple[str, str]:
     """(parser_name, parser_version)；不支持的扩展名明确报错。"""
+    if docling_enabled and extension in DOCLING_EXTENSIONS:
+        return ("docling-adapter", "1.0.0")
     meta = PARSER_META.get(extension)
     if meta is None:
         from ..detect import FormatError
@@ -178,6 +186,10 @@ def parser_info(extension: str) -> tuple[str, str]:
 
 
 def parse_bytes(data: bytes, extension: str, ctx: ParseContext) -> ParseOutput:
+    if ctx.config.docling_enabled and extension in DOCLING_EXTENSIONS:
+        from .docling_adapter import parse_with_docling
+
+        return parse_with_docling(data, extension)
     fn = REGISTRY.get(extension)
     if fn is None:
         from ..detect import FormatError

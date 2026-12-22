@@ -74,7 +74,21 @@ export class DeterministicReranker implements RerankProvider {
     // 双路命中奖励（BM25+向量都召回的块更可信）
     const bothRecall =
       c.bm25Score !== null && c.vectorScore !== null ? 0.15 : 0;
-    return codeRatio * 4 + termRatio + bothRecall + Math.min(c.rrfScore, 0.1);
+    // 权威级别微调：不覆盖编号/词法主信号，只在相近候选间优先正式/权威文档
+    const authority = String(c.source["authority_level"] ?? "normal");
+    const authorityBoost =
+      authority === "authoritative"
+        ? 0.25
+        : authority === "official"
+          ? 0.12
+          : 0;
+    return (
+      codeRatio * 4 +
+      termRatio +
+      bothRecall +
+      authorityBoost +
+      Math.min(c.rrfScore, 0.1)
+    );
   }
 }
 

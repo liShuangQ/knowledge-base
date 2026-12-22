@@ -14,6 +14,9 @@ function candidate(over: {
   versionId?: string;
   body?: string;
   chunkHash?: string;
+  kind?: string;
+  role?: string;
+  blockIds?: string[];
 }): RecallCandidate {
   return {
     docId: over.docId ?? "doc:1",
@@ -34,7 +37,9 @@ function candidate(over: {
       body: over.body ?? `正文-${over.chunkId}`,
       codes: [],
       chunk_hash: over.chunkHash ?? `hash-${over.chunkId}`,
-      block_ids: [`${over.chunkId}-b1`],
+      block_ids: over.blockIds ?? [`${over.chunkId}-b1`],
+      kind: over.kind ?? "paragraph",
+      role: over.role ?? "child",
       page: 1,
       bbox: null,
       table_ref: null,
@@ -165,5 +170,97 @@ describe("buildEvidencePack", () => {
     const pack = await buildEvidencePack(stubOs({}), "idx", "t1", [c], [0.9]);
     expect(pack.items[0]!.sources).toEqual(["bm25", "vector"]);
     expect(pack.items[0]!.rerank_score).toBe(0.9);
+  });
+
+  it("表格行组子块保留真实行数据（不被只有表头的父块覆盖）", async () => {
+    const tableParentOs = {
+      mget: async () => [
+        {
+          tenant_id: "t1",
+          doc_id: "doc:1",
+          version_id: "ver:1",
+          chunk_id: "p-table",
+          kind: "table",
+          body: "表头: 城市 | 上限\n数据行数: 1",
+          block_ids: ["blk:header"],
+          page: 2,
+        },
+      ],
+    } as unknown as OpenSearchClient;
+    const row = candidate({
+      chunkId: "c-row",
+      parentChunkId: "p-table",
+      kind: "table_row_group",
+      body: "城市 | 上限\n一线 | 650",
+      blockIds: ["blk:row1"],
+    });
+    const pack = await buildEvidencePack(
+      tableParentOs,
+      "idx",
+      "t1",
+      [row],
+      [1],
+    );
+    expect(pack.items[0]!.text).toBe("城市 | 上限\n一线 | 650");
+    expect(pack.items[0]!.chunk_id).toBe("c-row");
+    expect(pack.items[0]!.block_ids).toEqual(["blk:row1"]);
+  });
+
+  it("表格父块本身不进入证据包（无数据行）", async () => {
+    const parentOnly = candidate({
+      chunkId: "p-table",
+      kind: "table",
+      role: "parent",
+      body: "表头: 城市 | 上限\n数据行数: 1",
+    });
+    const pack = await buildEvidencePack(
+      stubOs({}),
+      "idx",
+      "t1",
+      [parentOnly],
+      [1],
+    );
+    expect(pack.items).toHaveLength(0);
+    expect(pack.pruned).toBe(1);
+  });
+
+  it("同一张表的多个行组不被父块去重折叠（大表不丢行）", async () => {
+    const tableParentOs = {
+      mget: async () => [
+        {
+          tenant_id: "t1",
+          doc_id: "doc:1",
+          version_id: "ver:1",
+          chunk_id: "p-table",
+          kind: "table",
+          body: "表头: 城市 | 上限\n数据行数: 8",
+          block_ids: ["blk:header"],
+          page: 2,
+        },
+      ],
+    } as unknown as OpenSearchClient;
+    const g1 = candidate({
+      chunkId: "c-g1",
+      parentChunkId: "p-table",
+      kind: "table_row_group",
+      body: "城市 | 上限\n一线 | 650",
+      blockIds: ["blk:r1"],
+    });
+    const g2 = candidate({
+      chunkId: "c-g2",
+      parentChunkId: "p-table",
+      kind: "table_row_group",
+      body: "城市 | 上限\n二线 | 500",
+      blockIds: ["blk:r2"],
+    });
+    const pack = await buildEvidencePack(
+      tableParentOs,
+      "idx",
+      "t1",
+      [g1, g2],
+      [1, 0.9],
+    );
+    expect(pack.items).toHaveLength(2);
+    expect(pack.items.map((e) => e.text).join("\n")).toContain("二线 | 500");
   });
 });

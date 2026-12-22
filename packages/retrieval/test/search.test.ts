@@ -71,7 +71,7 @@ describe("fuseRRF", () => {
 });
 
 describe("buildPrefilter", () => {
-  it("包含 tenant/ACL tokens/state=active/时效四类子句", () => {
+  it("包含 tenant/ACL tokens/state=active/时效/表格父块排除五类子句", () => {
     const asOf = new Date("2026-06-01T00:00:00Z");
     const pre = buildPrefilter({
       tenantId: "t1",
@@ -79,12 +79,25 @@ describe("buildPrefilter", () => {
       asOf,
     });
     const clauses = prefilterClauses(pre) as Record<string, unknown>[];
-    expect(clauses).toHaveLength(4);
+    expect(clauses).toHaveLength(5);
     expect(clauses[0]).toEqual({ term: { tenant_id: "t1" } });
     expect(clauses[1]).toEqual({
       terms: { acl_tokens: ["user:alice", "group:finance"] },
     });
     expect(clauses[2]).toEqual({ term: { state: "active" } });
     expect(JSON.stringify(clauses[3])).toContain("effective_from");
+    expect(JSON.stringify(clauses[4])).toContain('"kind":"table"');
+  });
+
+  it("元数据筛选解析出的 docIds 作为第 6 个子句下推（打分前排除）", () => {
+    const pre = buildPrefilter({
+      tenantId: "t1",
+      aclTokens: ["user:alice"],
+      asOf: new Date("2026-06-01T00:00:00Z"),
+      docIds: ["doc:a", "doc:b"],
+    });
+    const clauses = prefilterClauses(pre) as Record<string, unknown>[];
+    expect(clauses).toHaveLength(6);
+    expect(clauses[5]).toEqual({ terms: { doc_id: ["doc:a", "doc:b"] } });
   });
 });
