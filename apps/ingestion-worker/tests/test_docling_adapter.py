@@ -49,7 +49,7 @@ def test_parse_with_docling_converts_markdown_to_ir():
 
 
 def test_parser_info_switches_only_when_enabled():
-    assert parser_info("pdf", docling_enabled=False) == ("hybrid-pdf", "1.1.0")
+    assert parser_info("pdf", docling_enabled=False) == ("hybrid-pdf", "2.0.0")
     assert parser_info("pdf", docling_enabled=True) == (
         PARSER_NAME,
         PARSER_VERSION,
