@@ -2,6 +2,13 @@
  * 展示层常量（镜像 @kb/contracts 的 DOCUMENT_VERSION_STATUSES 等，仅用于 UI 文案与配色；
  * 权威状态机在 API 侧，前端不做任何状态/权限判断）。
  */
+import type { RetrievalStrategyKey } from "./types";
+
+export const RETRIEVAL_STRATEGY_LABELS: Record<RetrievalStrategyKey, string> = {
+  auto: "自动（混合）",
+  keyword: "关键词",
+  semantic: "语义",
+};
 
 export const STATUS_LABELS: Record<string, string> = {
   uploaded: "已上传",

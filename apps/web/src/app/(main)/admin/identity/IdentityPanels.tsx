@@ -126,6 +126,7 @@ export function UsersPanel() {
     effect: IdentityEffect | null;
   } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
 
   const load = useCallback(async () => {
@@ -152,6 +153,10 @@ export function UsersPanel() {
   }, [load, tick]);
 
   const reload = () => setTick((n) => n + 1);
+  const selected = items?.find((u) => u.id === selectedId) ?? null;
+  const enabledCount = items?.filter((u) => u.enabled).length ?? 0;
+  const groupedCount =
+    items?.filter((u) => u.group_names.length > 0).length ?? 0;
 
   async function setEnabled(user: IdentityUser, enable: boolean) {
     const verb = enable ? "启用" : "禁用";
@@ -217,7 +222,7 @@ export function UsersPanel() {
   }
 
   return (
-    <div>
+    <div className="idm-workspace">
       {revealed ? (
         <PasswordReveal
           label={revealed.label}
@@ -233,6 +238,31 @@ export function UsersPanel() {
           {error}
         </div>
       ) : null}
+
+      <div className="idm-overview">
+        <div className="idm-stat-card">
+          <span className="idm-stat-label">用户总数</span>
+          <strong>{total.toLocaleString()}</strong>
+          <span className="muted">当前查询结果</span>
+        </div>
+        <div className="idm-stat-card">
+          <span className="idm-stat-label">已启用</span>
+          <strong>{enabledCount.toLocaleString()}</strong>
+          <span className="muted">当前页</span>
+        </div>
+        <div className="idm-stat-card">
+          <span className="idm-stat-label">已加入用户组</span>
+          <strong>{groupedCount.toLocaleString()}</strong>
+          <span className="muted">当前页</span>
+        </div>
+        <div className="idm-stat-card">
+          <span className="idm-stat-label">已禁用</span>
+          <strong>
+            {Math.max(0, (items?.length ?? 0) - enabledCount).toLocaleString()}
+          </strong>
+          <span className="muted">当前页</span>
+        </div>
+      </div>
 
       <div className="card">
         <div className="idm-toolbar">
@@ -261,6 +291,7 @@ export function UsersPanel() {
             onClick={() => {
               setCreating((v) => !v);
               setEditing(null);
+              setSelectedId(null);
             }}
           >
             {creating ? "收起" : "新建用户"}
@@ -280,6 +311,8 @@ export function UsersPanel() {
               });
               setEffect(null);
               setError(null);
+              setSelectedId(user.id);
+              setEditing(null);
               reload();
             }}
             onError={setError}
@@ -324,10 +357,8 @@ export function UsersPanel() {
                     user={u}
                     busy={busyId === u.id}
                     editing={editing?.id === u.id}
-                    onEdit={() => {
-                      setEditing(u);
-                      setCreating(false);
-                    }}
+                    selected={selectedId === u.id}
+                    onSelect={() => setSelectedId(u.id)}
                     onEnable={() => setEnabled(u, true)}
                     onDisable={() => setEnabled(u, false)}
                     onResetPassword={() => resetPassword(u)}
@@ -366,6 +397,22 @@ export function UsersPanel() {
           </div>
         </div>
       </div>
+      {selected ? (
+        <UserDetailDrawer
+          user={selected}
+          busy={busyId === selected.id}
+          editing={editing?.id === selected.id}
+          onClose={() => setSelectedId(null)}
+          onEdit={() => {
+            setEditing(selected);
+            setCreating(false);
+            setSelectedId(null);
+          }}
+          onEnable={() => setEnabled(selected, true)}
+          onDisable={() => setEnabled(selected, false)}
+          onResetPassword={() => resetPassword(selected)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -374,7 +421,8 @@ function UserRow({
   user,
   busy,
   editing,
-  onEdit,
+  selected,
+  onSelect,
   onEnable,
   onDisable,
   onResetPassword,
@@ -382,16 +430,24 @@ function UserRow({
   user: IdentityUser;
   busy: boolean;
   editing: boolean;
-  onEdit: () => void;
+  selected: boolean;
+  onSelect: () => void;
   onEnable: () => void;
   onDisable: () => void;
   onResetPassword: () => void;
 }) {
   return (
-    <tr>
+    <tr className={selected ? "selected" : undefined} onClick={onSelect}>
       <td>
-        <span className="mono">{user.username}</span>
-        <div className="mono muted">{user.principal_id}</div>
+        <div className="idm-user-identity">
+          <span className="idm-avatar" aria-hidden="true">
+            {(user.first_name || user.username).slice(0, 1).toUpperCase()}
+          </span>
+          <span>
+            <strong>{user.username}</strong>
+            <span className="mono muted">{user.principal_id}</span>
+          </span>
+        </div>
       </td>
       <td className="nowrap">
         {user.last_name} {user.first_name}
@@ -416,11 +472,173 @@ function UserRow({
       <td className="muted nowrap">{formatTime(user.created_at)}</td>
       <td>
         <div className="idm-row-actions">
-          <button className="btn small ghost" onClick={onEdit} disabled={busy}>
-            {editing ? "收起" : "编辑资料"}
+          <button
+            type="button"
+            className="btn small ghost"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect();
+            }}
+            disabled={busy}
+          >
+            {selected || editing ? "已选中" : "查看"}
           </button>
           <button
+            type="button"
             className="btn small ghost"
+            onClick={(e) => {
+              e.stopPropagation();
+              onResetPassword();
+            }}
+            disabled={busy || !user.enabled}
+            title={
+              user.enabled
+                ? "生成新密码并使旧登录凭证失效"
+                : "已禁用的用户无需重置"
+            }
+          >
+            重置密码
+          </button>
+          {user.enabled ? (
+            <button
+              type="button"
+              className="btn small danger"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDisable();
+              }}
+              disabled={busy}
+            >
+              禁用
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn small"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEnable();
+              }}
+              disabled={busy}
+            >
+              启用
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function UserDetailDrawer({
+  user,
+  busy,
+  editing,
+  onClose,
+  onEdit,
+  onEnable,
+  onDisable,
+  onResetPassword,
+}: {
+  user: IdentityUser;
+  busy: boolean;
+  editing: boolean;
+  onClose: () => void;
+  onEdit: () => void;
+  onEnable: () => void;
+  onDisable: () => void;
+  onResetPassword: () => void;
+}) {
+  const displayName =
+    `${user.last_name} ${user.first_name}`.trim() || user.username;
+  return (
+    <div className="drawer-mask" role="presentation" onClick={onClose}>
+      <aside
+        className="drawer idm-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`用户详情：${displayName}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="drawer-head">
+          <div className="idm-drawer-identity">
+            <span className="idm-avatar idm-avatar-lg" aria-hidden="true">
+              {(user.first_name || user.username).slice(0, 1).toUpperCase()}
+            </span>
+            <div>
+              <span className="badge info">用户详情</span>
+              <h2>{displayName}</h2>
+              <span className="mono muted">{user.username}</span>
+            </div>
+          </div>
+          <button type="button" className="btn small ghost" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+
+        <div className="idm-detail-grid">
+          <div>
+            <span>用户名</span>
+            <strong className="mono">{user.username}</strong>
+          </div>
+          <div>
+            <span>主体标识</span>
+            <strong className="mono">{user.principal_id}</strong>
+          </div>
+          <div>
+            <span>姓名</span>
+            <strong>{displayName}</strong>
+          </div>
+          <div>
+            <span>邮箱</span>
+            <strong>{user.email || "—"}</strong>
+          </div>
+          <div>
+            <span>账号状态</span>
+            <strong>
+              {user.enabled ? (
+                <span className="badge ok">正常</span>
+              ) : (
+                <span className="badge danger">已禁用</span>
+              )}
+            </strong>
+          </div>
+          <div>
+            <span>创建时间</span>
+            <strong>{formatTime(user.created_at)}</strong>
+          </div>
+        </div>
+
+        <div className="idm-detail-section">
+          <h3>所属用户组</h3>
+          {user.group_names.length === 0 ? (
+            <p className="muted">尚未加入任何用户组。</p>
+          ) : (
+            <div className="idm-tags">
+              {user.group_names.map((group) => (
+                <span className="tag" key={group}>
+                  {group}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="muted idm-detail-note">
+            授权通过用户组继承；改组、禁用或重置密码会使该用户此前签发的登录凭证立即失效。
+          </p>
+        </div>
+
+        <div className="idm-detail-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={onEdit}
+            disabled={busy}
+          >
+            {editing ? "正在编辑资料" : "编辑资料"}
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
             onClick={onResetPassword}
             disabled={busy || !user.enabled}
             title={
@@ -433,20 +651,26 @@ function UserRow({
           </button>
           {user.enabled ? (
             <button
-              className="btn small danger"
+              type="button"
+              className="btn danger"
               onClick={onDisable}
               disabled={busy}
             >
-              禁用
+              禁用用户
             </button>
           ) : (
-            <button className="btn small" onClick={onEnable} disabled={busy}>
-              启用
+            <button
+              type="button"
+              className="btn"
+              onClick={onEnable}
+              disabled={busy}
+            >
+              启用用户
             </button>
           )}
         </div>
-      </td>
-    </tr>
+      </aside>
+    </div>
   );
 }
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import swagger from "@fastify/swagger";
 import multipart from "@fastify/multipart";
 import { API_VERSION } from "@kb/contracts";
@@ -53,6 +53,7 @@ import { queryRoutes } from "./routes/query.js";
 import { agentRoutes } from "./routes/agent.js";
 import { feedbackRoutes } from "./routes/feedback.js";
 import { telemetryRoutes } from "./routes/telemetry.js";
+import { metricsRoutes } from "./routes/metrics.js";
 import { wikiRoutes } from "./routes/wiki.js";
 import { adminEvalRoutes } from "./routes/adminEval.js";
 import {
@@ -169,7 +170,7 @@ export async function buildApp(
     });
   });
 
-  app.setErrorHandler((err, req, reply) => {
+  app.setErrorHandler((err: FastifyError, req, reply) => {
     const status =
       typeof err.statusCode === "number" && err.statusCode >= 400
         ? err.statusCode
@@ -407,12 +408,13 @@ export async function buildApp(
   // 产品化 P0-2（ADR-0007）：空间与空间级授权；规则变更时与治理路由共用同一个缓存实例做失效
   await app.register(spaceRoutes, { store, pool, cache: secureCache });
   // Step 6：混合检索/重排/证据与引用（生成缺省确定性 mock；真实 provider 经 env 接入）
+  const reranker = buildRerankerFromEnv();
   const queryDeps: QueryServiceDeps = {
     pool,
     search: { pool, os: indexDeps.os, embedder: indexDeps.embedder },
     store,
     generator: buildGenerator(generationConfigFromEnv()),
-    reranker: buildRerankerFromEnv(),
+    reranker,
     cache: secureCache,
     tracer,
     // Step 9：Wiki claim 召回 + 回查 raw（off 模式不接入，查询行为与 Step 8 一致）
@@ -426,6 +428,7 @@ export async function buildApp(
     search: { pool, os: indexDeps.os, embedder: indexDeps.embedder },
     store,
     gateway: buildAgentGatewayFromEnv(),
+    reranker,
     tracer,
     budgetSpec: agentBudgetSpecFromEnv(),
     businessApi: businessApiFromEnv(),
@@ -439,6 +442,7 @@ export async function buildApp(
   await app.register(wikiRoutes, { deps: wikiDeps, store });
   // 产品化：评测中心（管理员用例集/运行/记录；子进程执行，见 evalAdminService）
   await app.register(adminEvalRoutes, { pool });
+  await app.register(metricsRoutes, { pool });
   // Step 12：可观测出口（/metrics + 管理端 trace/看板；脱敏由构造保证）
   await app.register(telemetryRoutes, {
     metricsToken: telemetryConfigFromEnv().metricsToken,

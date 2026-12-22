@@ -18,6 +18,10 @@ import type { Pool } from "pg";
 /** RRF 常数（标准 k=60；排名越靠前贡献越大） */
 export const RRF_K = 60;
 
+/** 检索策略：auto=BM25+kNN 混合；keyword=仅 BM25；semantic=仅 kNN */
+export const RETRIEVAL_STRATEGIES = ["auto", "keyword", "semantic"] as const;
+export type RetrievalStrategy = (typeof RETRIEVAL_STRATEGIES)[number];
+
 export interface RecallCandidate {
   docId: string;
   versionId: string;
@@ -103,6 +107,8 @@ export interface HybridSearchInput {
   recallK?: number;
   /** BM25 字段权重（exact 路由提高编号字段权重） */
   route?: QueryRoute;
+  /** 检索策略（缺省 auto：BM25 与向量双路并行 + RRF） */
+  strategy?: RetrievalStrategy;
 }
 
 export interface HybridSearchDeps {
@@ -114,6 +120,7 @@ export interface HybridSearchDeps {
 export interface HybridSearchResult {
   candidates: RecallCandidate[];
   route: QueryRoute;
+  strategy: RetrievalStrategy;
   normalized: NormalizedQuery;
   generationId: string | null;
   /** 各路实际命中数（观测用；不进入日志正文） */
@@ -299,12 +306,14 @@ export async function hybridSearch(
 ): Promise<HybridSearchResult> {
   const nq = normalizeQuery(input.question);
   const route = input.route ?? routeQuery(nq);
+  const strategy = input.strategy ?? "auto";
   const k = input.recallK ?? 50;
   const generation = await getActiveGeneration(deps.pool);
   if (!generation) {
     return {
       candidates: [],
       route,
+      strategy,
       normalized: nq,
       generationId: null,
       recalls: { bm25: 0, vector: 0 },
@@ -318,20 +327,25 @@ export async function hybridSearch(
     asOf,
   });
   const [bm25Hits, vectorHits] = await Promise.all([
-    bm25Recall(deps.os, generation.physical_index, nq, route, prefilter, k),
-    vectorRecall(
-      deps.os,
-      deps.embedder,
-      generation.physical_index,
-      nq,
-      prefilter,
-      k,
-    ),
+    strategy === "semantic"
+      ? Promise.resolve([])
+      : bm25Recall(deps.os, generation.physical_index, nq, route, prefilter, k),
+    strategy === "keyword"
+      ? Promise.resolve([])
+      : vectorRecall(
+          deps.os,
+          deps.embedder,
+          generation.physical_index,
+          nq,
+          prefilter,
+          k,
+        ),
   ]);
   const candidates = fuseRRF(bm25Hits, vectorHits);
   return {
     candidates,
     route,
+    strategy,
     normalized: nq,
     generationId: generation.generation_id,
     recalls: { bm25: bm25Hits.length, vector: vectorHits.length },

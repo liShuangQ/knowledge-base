@@ -122,4 +122,4 @@ function deny(error: string, message: string): DeniedOutcome {
 }
 
 /** 类型辅助：严格对象 schema 的窄化（注册工具时用） */
-export type StrictSchema = z.ZodObject<z.ZodRawShape, "strict">;
+export type StrictSchema = z.ZodObject<z.ZodRawShape, z.core.$strict>;

@@ -50,6 +50,9 @@ interface AgentBody {
   }[];
   meta: {
     route: string;
+    strategy: string;
+    wiki_enabled: boolean;
+    recalls: { bm25: number; vector: number };
     dropped_claims: number;
     agent: {
       outcome: "final" | "degraded";
@@ -156,6 +159,9 @@ d("Step 10：Agent 端到端（缺省确定性 mock 网关）", () => {
   it("多步补证 → 终局答案可验证、引用可打开", async () => {
     const body = await ask(aliceToken, `差旅制度 ${MARKER} 住宿报销上限是多少`);
     expect(body.meta.route).toBe("agent");
+    expect(body.meta.strategy).toBe("auto");
+    expect(body.meta.wiki_enabled).toBe(true);
+    expect(body.meta.recalls).toBeDefined();
     expect(body.meta.agent.stop_reason).toBe("completed");
     expect(body.meta.agent.degraded).toBe(false);
     // 多步证据：至少一次检索工具 + 终局模型调用
@@ -202,11 +208,14 @@ d("Step 10：Agent 端到端（缺省确定性 mock 网关）", () => {
 
     // query_run 落账 route='agent'（迁移 017 放开的枚举）
     const { rows } = await pool.query(
-      `SELECT route, mode, model FROM query_run WHERE id = $1`,
+      `SELECT route, mode, model, retrieval_strategy, include_wiki
+         FROM query_run WHERE id = $1`,
       [body.query_id],
     );
     expect(rows[0]?.route).toBe("agent");
     expect(rows[0]?.mode).toBe(body.mode);
+    expect(rows[0]?.retrieval_strategy).toBe("auto");
+    expect(rows[0]?.include_wiki).toBe(true);
   });
 
   it("确定性重放：同问题两次运行结果一致（transcript 驱动）", async () => {

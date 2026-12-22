@@ -126,7 +126,8 @@ packages/retrieval/src/
 ├── wiki.ts          <span class="note"># Wiki claim 召回（k=20，claim_text^2/entity_name^1.5/codes^4，152-207）</span>
 └── pipelineVersion.ts <span class="note"># RETRIEVAL_PIPELINE_VERSION=6.0.0 / RERANK_PIPELINE_VERSION=1.0.0</span>
 apps/api/src/services/
-├── queryService.ts  <span class="hl"># 查询编排：executeQuery（194-483）/ 三道复核门 / claim 校验 / 落账 / openEvidence（703-804）</span>
+├── queryService.ts  <span class="hl"># 查询编排：executeQuery / 缓存 / 生成与降级 / 落账 / openEvidence</span>
+├── ragService.ts    <span class="hl"># 共享 RAG 核心：原文+Wiki 候选、manifest/PDP/domain 门、重排、claim 校验</span>
 ├── generationService.ts <span class="note"># system prompt（116-122）/ temperature:0（158）/ parseDraft 收窄（197-259）</span>
 └── generationVersion.ts <span class="note"># GENERATION_PIPELINE_VERSION = "1.0.0"</span>
 apps/api/src/lib/secureCache.ts <span class="note"># 安全查询缓存：键成分（51-71）/ LRU+TTL（88-92）</span>
@@ -146,11 +147,11 @@ tests/eval/pre-baseline.queries.jsonl <span class="note"># 12 条固定查询 + 
           <span class="arrow">→</span>
           <span class="node accent" data-note="routeQuery（89-91）：问题里抽到编号（codes&gt;0）走 exact 路由，编号字段 boost 从 2 提到 8；否则 semantic。确定性路由：同问题永远同路。"><b>② 路由判定</b><span>exact / semantic</span></span>
           <span class="arrow">→</span>
-          <span class="node teal" data-note="hybridSearch（320-330）：BM25 的 multi_match 与向量 kNN 用 Promise.all 并行，每路上限 recallK=50；两路共用同一个 buildPrefilter 四子句。无 active 代际返回空。"><b>③ BM25 + kNN 并行</b><span>同 prefilter</span></span>
+          <span class="node teal" data-note="hybridSearch：strategy=auto 时 BM25 与 kNN 并行，keyword 只跑 BM25，semantic 只跑 kNN；每路上限 recallK=50，两路共用 buildPrefilter 四子句。无 active 代际返回空。"><b>③ 按策略召回</b><span>auto / keyword / semantic</span></span>
           <span class="arrow">→</span>
           <span class="node purple" data-note="fuseRRF（182-225）：rrf += 1/(60+rank)；按 _id 去重、未命中路贡献 0；同分按 chunkId 字典序，排序稳定可回归。"><b>④ RRF 融合</b><span>1/(k+rank)</span></span>
           <span class="arrow">→</span>
-          <span class="node amber" data-note="Step 9 加的 W 路：searchWikiClaims（k=20）→ gateWikiClaims 精确门 → backfillWikiSourceChunks 沿 source_refs 回查 raw chunk（只收 state=active，补位分 1/(60+200)），并入候选池但不当事实引用。"><b>⑤ Wiki 召回+门+回查</b><span>导航信号</span></span>
+          <span class="node amber" data-note="include_wiki=true 且 Wiki 启用时：searchWikiClaims（k=20）→ gateWikiClaims 精确门 → 沿 source_refs 回查 raw chunk（只收 state=active，补位分 1/(60+200)），并入候选池；include_wiki=false 时整段跳过。"><b>⑤ Wiki 召回+门+回查</b><span>可选导航信号</span></span>
           <span class="arrow">→</span>
           <span class="node dark" data-note="gateByManifest（queryService.ts:537-567）：候选版本必须 ∈ {current, fallback} 且未 blocked；无 manifest 视为不可见。旧版本候选在这里被终审掉。"><b>⑥ manifest 终审</b><span>current/fallback</span></span>
           <span class="arrow">→</span>
@@ -162,7 +163,7 @@ tests/eval/pre-baseline.queries.jsonl <span class="note"># 12 条固定查询 + 
           <span class="arrow">→</span>
           <span class="node teal" data-note="buildEvidencePack：父块补全（mget）/同父去重/单文档≤3/总预算 12000 字符/同 doc 多版本打 conflict。证据为空 → 拒答 no_evidence，不进生成。"><b>⑩ 证据包</b><span>12/3/12000</span></span>
           <span class="arrow">→</span>
-          <span class="node purple" data-note="生成结构化草稿：system prompt 强制严格 JSON、temperature:0、response_format=json_object；user 消息按「id｜标题｜章节\n前缀\n正文」逐条列证据。失败 → 拒答 generation_unavailable（不缓存）。"><b>⑪ 生成草稿</b><span>claims+coverage</span></span>
+          <span class="node purple" data-note="生成结构化草稿：system prompt 强制严格 JSON、temperature:0、response_format=json_object；user 消息按「id｜标题｜章节\n前缀\n正文」逐条列证据。生成失败 → 确定性证据摘录并标 mode=degraded（不缓存）。"><b>⑪ 生成草稿</b><span>claims+coverage</span></span>
           <span class="arrow">→</span>
           <span class="node red" data-note="第 5 道逐 claim 校验：evidence_id 必须在包内 → 注入扫描命中即删 → verifyClaimSupport 数值/编号必须被证据覆盖。删 claim 进 gaps；mode 按 claims/dropped/coverage 判 answer|partial|refusal 后渲染。"><b>⑫ 校验与渲染</b><span>代码说了算</span></span>
         </div>
@@ -201,7 +202,7 @@ tests/eval/pre-baseline.queries.jsonl <span class="note"># 12 条固定查询 + 
       <div class="timeline">
         <div class="timeline-item">
           <b>第 0 步 · 入参与时钟（queryService.ts:147-157）</b>
-          <span>POST /query 的 body：<span class="mono">question 2-500 字符、as_of（YYYY-MM-DD）、domain</span>（routes/query.ts:43）。
+          <span>POST /query 的 body：<span class="mono">question 2-500 字符、as_of（YYYY-MM-DD）、domain、strategy（auto|keyword|semantic）、include_wiki（boolean，默认 true）</span>（routes/query.ts）。
           asOf 归一为 <span class="mono">T00:00:00Z</span>；格式错抛 QueryInputError（400）。数据：一个 Date 视角，后续时效过滤都用它。</span>
         </div>
         <div class="timeline-item">
@@ -214,8 +215,8 @@ tests/eval/pre-baseline.queries.jsonl <span class="note"># 12 条固定查询 + 
           <span>hybridSearch（见下节）。失败/空：无 active 代际返回空候选——不是错误，是“库还没发布内容”。</span>
         </div>
         <div class="timeline-item">
-          <b>第 3 步 · Wiki 召回与回查（219-257）</b>
-          <span>searchWikiClaims → gateWikiClaims（精确门：全部必需来源都要过 PDP+manifest）→
+          <b>第 3 步 · Wiki 召回与回查（可选）</b>
+          <span>仅当 <span class="mono">include_wiki=true</span> 且 Wiki 启用时执行：searchWikiClaims → gateWikiClaims（精确门：全部必需来源都要过 PDP+manifest）→
           导航上下文 slice(0,5) → backfillWikiSourceChunks 沿 source_refs mget 回查
           （只收 state=active，去重后以补位分 1/(RRF_K+200)≈0.004 并入，489-530）。</span>
         </div>
@@ -608,7 +609,8 @@ tests/eval/pre-baseline.queries.jsonl <span class="note"># 12 条固定查询 + 
       <div class="code-block">
         <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;① 请求与证据输入</span></div>
         <pre><code><span class="c"># POST /query（Bearer: alice@finance）</span>
-{ <span class="s">"question"</span>: <span class="s">"一线城市住宿报销上限是多少？"</span>, <span class="s">"as_of"</span>: <span class="s">"2026-11-18"</span> }
+{ <span class="s">"question"</span>: <span class="s">"一线城市住宿报销上限是多少？"</span>, <span class="s">"as_of"</span>: <span class="s">"2026-11-18"</span>,
+  <span class="s">"strategy"</span>: <span class="s">"auto"</span>, <span class="s">"include_wiki"</span>: true }
 
 <span class="c"># 双路召回+过滤+重排后，证据包 1 条（父块正文）。</span>
 <span class="c"># 送给生成器的 user 消息（generationService.ts:134-142）：</span>
@@ -658,6 +660,8 @@ ev:9f2c8a41-…｜差旅费管理制度｜住宿标准
   <span class="s">"wiki"</span>: [],
   <span class="s">"meta"</span>: {
     <span class="s">"route"</span>: <span class="s">"semantic"</span>,                   <span class="c">// 问题里没有编号 → semantic</span>
+    <span class="s">"strategy"</span>: <span class="s">"auto"</span>,                     <span class="c">// auto / keyword / semantic</span>
+    <span class="s">"wiki_enabled"</span>: true,                    <span class="c">// Wiki 辅助是否实际启用</span>
     <span class="s">"recalls"</span>: { <span class="s">"bm25"</span>: 12, <span class="s">"vector"</span>: 9 },
     <span class="s">"wiki_recalls"</span>: 0,
     <span class="s">"pruned_candidates"</span>: 4,                  <span class="c">// 预算/多样性裁掉的候选数</span>
@@ -712,6 +716,7 @@ ev:9f2c8a41-…｜差旅费管理制度｜住宿标准
   index_generation,                      <span class="c">// 索引蓝绿切换 → 键变</span>
   query: { normalized, codes, terms },   <span class="c">// 查询规范化（问题原文不进键明文）</span>
   domain, as_of,
+  strategy, include_wiki,                <span class="c">// 检索策略与 Wiki 辅助开关</span>
   model, rerank,                         <span class="c">// 生成模型与重排器标识</span>
   versions: { generation, retrieval } }  <span class="c">// 生成/检索管线版本（prompt 变更→键变）</span></code></pre>
       </div>
@@ -728,7 +733,7 @@ ev:9f2c8a41-…｜差旅费管理制度｜住宿标准
         <span class="mono">query_run</span>（<span class="mono">queryService.ts:613-691</span>）逐次落账，字段：
         <span class="mono">id / tenant_id / principal_id / route / mode / refusal_reason / generation_id /
         retrieval_version / rerank_provider / model / evidence_count / claim_count / dropped_claims /
-        recalls(jsonb) / answer_hash</span>——<strong>不含问题、答案、证据正文</strong>。
+        recalls(jsonb) / answer_hash / retrieval_strategy / include_wiki</span>——<strong>不含问题、答案、证据正文</strong>。
       </p>
       <div class="grid grid-2">
         <div class="card red">
@@ -765,6 +770,8 @@ ev:9f2c8a41-…｜差旅费管理制度｜住宿标准
             <tr><td class="mono">RERANK_URL / RERANK_API_KEY / RERANK_MODEL</td><td>—</td><td class="mono">queryService.ts:813-815</td><td>重排端点地址；provider 标识进缓存键（换模型→缓存失效）</td></tr>
             <tr><td class="mono">QUERY_CACHE_TTL_MS</td><td>60000（≤0 关闭）</td><td class="mono">secureCache.ts:174（env）</td><td>调大→更快但撤权后最长 TTL 内依赖键机制+显式失效；调小→命中率降；0=彻底关闭</td></tr>
             <tr><td class="mono">QUERY_CACHE_MAX_ENTRIES</td><td>1000</td><td class="mono">secureCache.ts:175</td><td>进程内 LRU 容量；调大占内存，调小频繁淘汰</td></tr>
+            <tr><td class="mono">strategy</td><td class="mono">auto</td><td>请求 body（routes/query.ts）</td><td>auto=BM25+kNN 混合；keyword=仅 BM25（适合编号/条款）；semantic=仅向量（适合同义改写）。仍共享同一套 ACL/manifest/PDP/重排/校验</td></tr>
+            <tr><td class="mono">include_wiki</td><td class="mono">true</td><td>请求 body（routes/query.ts）</td><td>false 时跳过 Wiki claim 召回与回查，直接按 strategy 检索原文；Wiki 始终不能单独支撑事实引用</td></tr>
             <tr><td>常量 <span class="mono">recallK</span></td><td>50</td><td class="mono">search.ts:302（代码常量）</td><td>两路召回上限：调大→召回更全、延迟与重排成本升；调小→快但可能漏 gold（pre-baseline 会红）</td></tr>
             <tr><td>常量 <span class="mono">RRF_K</span></td><td>60</td><td class="mono">search.ts:19</td><td>融合分母：调小→头部排名权重更陡（第一名更强势）；调大→名次差异被抹平。排序语义变更须递增 RETRIEVAL_PIPELINE_VERSION 并同步基线</td></tr>
             <tr><td>常量 证据包 <span class="mono">maxItems/maxPerDoc/charBudget</span></td><td>12 / 3 / 12000</td><td class="mono">evidence.ts:55-59</td><td>调大→上下文更全但生成成本升、注入面变大；调小→容易 partial。设计初始实验 8-15 条</td></tr>
@@ -913,7 +920,8 @@ lint / typecheck exit 0</code></pre>
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">fd4dbe3 step(6): 混合检索、重排、证据与引用 API</span>。</p>
         <p><b>关键文件：</b><span class="mono">packages/retrieval/src/{search,rerank,evidence,verify}.ts</span>、<span class="mono">apps/api/src/services/{queryService,generationService}.ts</span>、<span class="mono">apps/api/src/routes/query.ts</span>、<span class="mono">tests/eval/pre-baseline.queries.jsonl</span>。</p>
-        <p><b>本页事实来源：</b>真实代码勘误（2026-11）。</p>
+        <p><b>本页事实来源：</b>真实代码勘误（2026-11）。
+        2026-12-22 勘误：新增 <span class="mono">strategy</span>（auto/keyword/semantic）与 <span class="mono">include_wiki</span>；普通查询与 Agent 共享 <span class="mono">ragService.ts</span> 的候选召回/门控/重排/校验；生成失败的实际行为是 <span class="mono">degraded</span> 证据摘录，不是整体拒答。</p>
       </div>
     </div>
   </main>

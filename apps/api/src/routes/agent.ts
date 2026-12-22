@@ -8,6 +8,7 @@
  * - 问题走 POST body（不进 URL/访问日志）。
  */
 import type { FastifyInstance } from "fastify";
+import { RETRIEVAL_STRATEGIES, type RetrievalStrategy } from "@kb/retrieval";
 import { AuthError } from "../plugins/auth.js";
 import { tracer } from "../lib/telemetry.js";
 import {
@@ -27,9 +28,18 @@ const BODY_SCHEMA = {
     question: { type: "string", minLength: 2, maxLength: 500 },
     as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
     domain: { type: "string", minLength: 1, maxLength: 255 },
+    strategy: { type: "string", enum: [...RETRIEVAL_STRATEGIES] },
+    include_wiki: { type: "boolean" },
   },
   additionalProperties: false,
 } as const;
+
+function parseStrategy(value: unknown): RetrievalStrategy | undefined {
+  return typeof value === "string" &&
+    (RETRIEVAL_STRATEGIES as readonly string[]).includes(value)
+    ? (value as RetrievalStrategy)
+    : undefined;
+}
 
 export async function agentRoutes(
   app: FastifyInstance,
@@ -38,7 +48,13 @@ export async function agentRoutes(
   const { deps } = opts;
 
   app.post<{
-    Body: { question?: unknown; as_of?: unknown; domain?: unknown };
+    Body: {
+      question?: unknown;
+      as_of?: unknown;
+      domain?: unknown;
+      strategy?: unknown;
+      include_wiki?: unknown;
+    };
   }>(
     "/agent/query",
     {
@@ -58,6 +74,8 @@ export async function agentRoutes(
         typeof req.body.domain === "string" && req.body.domain.trim()
           ? req.body.domain.trim()
           : undefined;
+      const strategy = parseStrategy(req.body.strategy);
+      const includeWiki = req.body.include_wiki !== false;
       try {
         const resp = await tracer.withSpan(
           "http.agent_query",
@@ -71,6 +89,8 @@ export async function agentRoutes(
               question,
               asOf,
               domain,
+              strategy,
+              includeWiki,
             }),
         );
         // 日志只记 id/计数/停止原因（硬规则 8：问题/证据/答案不落日志）
@@ -80,6 +100,8 @@ export async function agentRoutes(
             mode: resp.mode,
             stop_reason: resp.meta.agent.stop_reason,
             degraded: resp.meta.agent.degraded,
+            strategy: resp.meta.strategy,
+            wiki_enabled: resp.meta.wiki_enabled,
             tool_calls: resp.meta.agent.tool_calls,
             denied_tool_calls: resp.meta.agent.denied_tool_calls,
             claims: resp.claims.length,
@@ -97,7 +119,13 @@ export async function agentRoutes(
   );
 
   app.post<{
-    Body: { question?: unknown; as_of?: unknown; domain?: unknown };
+    Body: {
+      question?: unknown;
+      as_of?: unknown;
+      domain?: unknown;
+      strategy?: unknown;
+      include_wiki?: unknown;
+    };
   }>(
     "/agent/query/stream",
     {
@@ -117,6 +145,8 @@ export async function agentRoutes(
         typeof req.body.domain === "string" && req.body.domain.trim()
           ? req.body.domain.trim()
           : undefined;
+      const strategy = parseStrategy(req.body.strategy);
+      const includeWiki = req.body.include_wiki !== false;
       reply.hijack();
       reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -138,7 +168,7 @@ export async function agentRoutes(
         const resp = await runAgentQuery(
           deps,
           principal,
-          { question, asOf, domain },
+          { question, asOf, domain, strategy, includeWiki },
           {
             signal: abort.signal,
             onProgress: (stage) => send("progress", { stage }),
@@ -151,6 +181,8 @@ export async function agentRoutes(
             mode: resp.mode,
             stop_reason: resp.meta.agent.stop_reason,
             degraded: resp.meta.agent.degraded,
+            strategy: resp.meta.strategy,
+            wiki_enabled: resp.meta.wiki_enabled,
           },
           "agent stream completed",
         );

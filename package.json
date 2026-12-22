@@ -5,7 +5,12 @@
   "description": "企业级知识库试点基线：可信 RAG、有界 Agentic RAG 与 LLM Wiki",
   "packageManager": "pnpm@9.15.0",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=26.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "postcss": "8.5.35"
+    }
   },
   "scripts": {
     "lint": "eslint . && prettier --check .",

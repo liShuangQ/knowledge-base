@@ -15,6 +15,7 @@ const CRUMBS: { prefix: string; label: string }[] = [
   { prefix: "/admin/eval", label: "治理中心 / 评测中心" },
   { prefix: "/admin/tenants", label: "治理中心 / 租户管理" },
   { prefix: "/admin/ops", label: "治理中心 / 运维" },
+  { prefix: "/admin/metrics", label: "治理中心 / 运营指标" },
   { prefix: "/admin", label: "治理中心 / 文档治理" },
   { prefix: "/wiki/graph", label: "Wiki / 关系图" },
   { prefix: "/wiki", label: "Wiki 知识库" },

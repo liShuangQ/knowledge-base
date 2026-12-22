@@ -603,7 +603,7 @@ expect(inPackage).toEqual(inDocs);
         </div>
         <div class="stack-row">
           <b>packageManager: pnpm@9.15.0</b>
-          <span>corepack（Node 自带的包管理器版本切换器）按这个字段准备 pnpm 版本，避免“我机器上是 8，你机器上是 9”。</span>
+          <span><span class="mono">packageManager</span> 锁定 pnpm 版本，避免“我机器上是 8，你机器上是 9”。Node 26 已不再自带 Corepack（Node 自带的包管理器版本切换器），因此 Docker/CI 按该字段显式安装 pnpm 9.15.0。</span>
           <span class="tag badge">工具链</span>
         </div>
         <div class="stack-row">
@@ -720,7 +720,8 @@ expect(inPackage).toEqual(inDocs);
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">35737c4 step(0): 项目冻结、ADR 与工程骨架</span>。</p>
         <p><b>关键文件：</b><span class="mono">AGENTS.md</span>、<span class="mono">docs/adr/0001-stack-and-scope.md</span>、<span class="mono">docs/contracts/document-ir.schema.json</span>、<span class="mono">scripts/verify_step0.py</span>、<span class="mono">scripts/next_step.py</span>。</p>
-        <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。</p>
+        <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。
+        2026-12-20 勘误：Node 26 不再自带 Corepack（Node 自带的包管理器版本切换器）；<span class="mono">packageManager: pnpm@9.15.0</span> 仍是版本事实源，由 Docker/CI 显式安装。</p>
       </div>
     </div>
   </main>

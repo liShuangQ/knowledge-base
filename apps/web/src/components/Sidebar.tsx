@@ -114,7 +114,7 @@ export function Sidebar({
 }) {
   const pathname = usePathname();
   const isAdmin = isAdminRole(me?.roles);
-  const govOpen = pathname === "/admin" || pathname.startsWith("/admin/");
+  const govOpen = isAdmin;
   const isActive = (item: { href: string; exact?: boolean }) =>
     item.exact
       ? pathname === item.href

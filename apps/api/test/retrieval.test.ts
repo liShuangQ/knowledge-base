@@ -242,6 +242,7 @@ d("make test-retrieval：混合检索回归", () => {
       { pool, os, embedder },
       { question: "住宿费用报销上限标准", principal: ALICE },
     );
+    expect(res.strategy).toBe("auto");
     expect(res.recalls.bm25).toBeGreaterThan(0);
     expect(res.recalls.vector).toBeGreaterThan(0);
     expect(res.candidates.length).toBeGreaterThan(0);
@@ -249,6 +250,40 @@ d("make test-retrieval：混合检索回归", () => {
       (c) => c.bm25Score !== null && c.vectorScore !== null,
     );
     expect(both.length).toBeGreaterThan(0);
+  });
+
+  it("keyword 策略只走 BM25：向量召回为 0，候选只有 bm25Score", async () => {
+    const res = await hybridSearch(
+      { pool, os, embedder },
+      {
+        question: "住宿费用报销上限标准",
+        principal: ALICE,
+        strategy: "keyword",
+      },
+    );
+    expect(res.strategy).toBe("keyword");
+    expect(res.recalls.bm25).toBeGreaterThan(0);
+    expect(res.recalls.vector).toBe(0);
+    expect(res.candidates.length).toBeGreaterThan(0);
+    expect(res.candidates.every((c) => c.vectorScore === null)).toBe(true);
+  });
+
+  it("semantic 策略只走向量：BM25 召回为 0，候选只有 vectorScore", async () => {
+    const res = await hybridSearch(
+      { pool, os, embedder },
+      {
+        question: "出差住酒店一个晚上最多能报多少钱",
+        principal: ALICE,
+        strategy: "semantic",
+      },
+    );
+    expect(res.strategy).toBe("semantic");
+    expect(res.recalls.bm25).toBe(0);
+    expect(res.recalls.vector).toBeGreaterThan(0);
+    expect(res.candidates.length).toBeGreaterThan(0);
+    expect(res.candidates.every((c) => c.bm25Score === null)).toBe(true);
+    const gated = await gateByManifest(pool, TENANT, res.candidates);
+    expect(gated.some((c) => c.docId === "doc:rt-travel")).toBe(true);
   });
 
   it("ACL 前置过滤：bob 的 token 对 alice-only 差旅文档 0 命中，hr 文档可见", async () => {

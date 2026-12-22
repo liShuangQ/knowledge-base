@@ -166,6 +166,12 @@ describe("buildQueryCacheKey（§6.5 键成分完备性）", () => {
     expect(
       buildQueryCacheKey(keyInput({ rerankProvider: "cross-encoder" })),
     ).not.toBe(buildQueryCacheKey(base));
+    expect(buildQueryCacheKey(keyInput({ strategy: "keyword" }))).not.toBe(
+      buildQueryCacheKey(base),
+    );
+    expect(buildQueryCacheKey(keyInput({ includeWiki: false }))).not.toBe(
+      buildQueryCacheKey(base),
+    );
   });
 
   it("权限指纹不含明文组名（哈希输出）", () => {

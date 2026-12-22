@@ -492,7 +492,7 @@ claim B（文档乙）："KB-2026-001 差旅住宿报销上限为 1000 元"
         设计 §7.2 的检索图里，Wiki 是与 BM25（信息检索的经典词频打分算法）/向量并列的第三路召回（W 路）。本步的接线：
       </p>
       <ol>
-        <li><span class="mono">searchWikiClaims</span>：对 <span class="mono">kb-wiki-claims</span> 做 BM25（claim 文本×2 + 实体名×1.5 + 编号精确×4），前置过滤 tenant/acl_tokens 并集/state=active/来源时效窗口（from=max(必需来源.from)、to=min(必需来源.to) 的保守合成）。</li>
+        <li><span class="mono">searchWikiClaims</span>：对 <span class="mono">kb-wiki-claims</span> 做 BM25（claim 文本×2 + 实体名×1.5 + 编号精确×4），前置过滤 tenant/acl_tokens 并集/state=active/来源时效窗口（from=max(必需来源.from)、to=min(必需来源.to) 的保守合成）。普通查询默认启用，请求字段 <span class="mono">include_wiki=false</span> 可关闭。</li>
         <li><span class="mono">gateWikiClaims</span> 精确门（六规则）→ 幸存 claim 进入 <span class="mono">wiki_context</span>（每查询最多 5 条，含 claim_id/page_id/实体名/标题(若全可见)/来源定位）。</li>
         <li><b>回查 raw</b>：把幸存 claim 必需来源的 chunk_ids 从当前代际物理索引 <span class="mono">mget</span> 回来，只接受 state=active 的 chunk，与 raw 候选按 chunkId 去重后<b>并入统一候选池</b>——它们随后走与 raw 完全相同的 manifest 终审 → PDP 复核 → 重排 → 证据包路径（纵深防御：即使 wiki 门有 bug，raw 门还在）。</li>
       </ol>
@@ -501,6 +501,12 @@ claim B（文档乙）："KB-2026-001 差旅住宿报销上限为 1000 元"
         Wiki 文本永远不能单独支撑事实引用（§7.4）。若 Wiki 与原文冲突，原文进冲突裁决、claim 标记待处理——
         "以原文为准"不是口号，是引用校验的结构性结果。回查补位分恒低于任何 RRF（倒数排名融合：两路结果只看排名不看原始分）命中（RRF_K=60，补位 1/(60+200)），
         只补召回缺口不抢排名，最终次序交给重排。
+      </p>
+      <p>
+        深度查询（Agent）通过 <span class="mono">search_wiki</span> 使用同一套 claim 精确门；
+        <span class="mono">search_wiki</span> 会把命中 claim 的必需来源回查为原文 chunk，并把回查结果作为
+        <span class="mono">evidence_id</span> 返回；Wiki 文本仍只作导航，不进入证据账本。
+        请求字段 <span class="mono">include_wiki=false</span> 时，Agent 不注册该工具。
       </p>
       <div class="callout">
         <div class="callout-title">通俗例子：博物馆的语音导览</div>
@@ -559,7 +565,8 @@ apps/api/src/
 ├─ services/
 │  ├─ <span class="hl">wikiService.ts</span>      <span class="note">编译主流程（:530）/ Lint（:595）/ 冲突（:944）/ 迁移（:1035）</span>
 │  │                      <span class="note">可见性门（:1185）/ 血缘（:1756）/ 任务入队（:1839）</span>
-│  ├─ queryService.ts     <span class="note">W 路召回（:1636 gateWikiClaims 接入）+ 回查 raw</span>
+│  ├─ ragService.ts       <span class="note">共享 W 路召回（searchWikiClaims → gateWikiClaims → 回查 raw）</span>
+│  ├─ queryService.ts     <span class="note">普通查询编排：include_wiki 开关 + 共享候选门控</span>
 │  └─ generationVersion.ts <span class="note">管线版本常量（缓存键成分）</span>
 ├─ routes/
 │  └─ wiki.ts             <span class="note">pages/review/invalidated/lineage/recompile 五组端点</span>
@@ -579,6 +586,7 @@ apps/api/test/
             <tr><td class="mono">WIKI_COMPILER_MODE</td><td class="mono">mock</td><td class="mono">apps/api 环境变量</td><td>mock=确定性基线；provider=真实 LLM（缺 URL/API_KEY/MODEL 任一启动即 fail closed）；off=任务 no-op，查询行为同 Step 8。</td></tr>
             <tr><td class="mono">WIKI_COMPILER_URL / API_KEY / MODEL</td><td>空</td><td class="mono">apps/api 环境变量</td><td>provider 模式三件套；配齐才编译真实知识，缺一不静默降 mock。</td></tr>
             <tr><td class="mono">WIKI_COMPILER_TIMEOUT_MS</td><td>120000（120s）</td><td class="mono">apps/api 环境变量</td><td>调小：慢网关超时增多、编译任务重试；调大：任务占用更久（priority 4 会排队）。</td></tr>
+            <tr><td class="mono">include_wiki</td><td class="mono">true</td><td>请求 body（/query、/agent/query）</td><td>false：跳过 Wiki claim 召回/回查（Agent 不注册 search_wiki）；true：Wiki 作导航并回查原文，事实引用仍只认原文 evidence_id。</td></tr>
             <tr><td>编译输入预算</td><td class="mono">60_000 字符/段，≤8 段</td><td class="mono">wikiService.ts:148,154 常量</td><td>调大：更长文档少分段但单请求更贵更慢；调小：分段更多、上下文更碎。</td></tr>
             <tr><td>claim 数上限</td><td>mock 40 / 单 provider 60 / 全局 200</td><td class="mono">wikiService.ts 常量</td><td>放宽上限需同步考虑审核队列吞吐与 OS 写入量。</td></tr>
             <tr><td>候选判据</td><td>长度 12-500 + 数字或 POLICY_MARKERS</td><td class="mono">wikiService.ts:87,101</td><td>收紧：沉淀更少更准；放宽：噪声 claim 变多（Lint 与审核压力升）。</td></tr>
@@ -657,6 +665,20 @@ apps/api/test/
         <li>命令行直查：<span class="mono">curl -H "Authorization: Bearer $T" localhost:8080/wiki/pages</span>（用户投影）、<span class="mono">/wiki/review</span>（admin）、<span class="mono">/wiki/pages/:pageId/lineage</span>（血缘）。</li>
       </ol>
 
+      <h3>用户阅读面与交互式关系图（2026-12-17 新增，2026-12-20 交互升级）</h3>
+      <p>
+        用户侧 <span class="mono">/wiki</span> 已提供知识页列表、标题搜索与正文投影；<span class="mono">/wiki/graph</span>
+        进一步把「文档 ↔ 知识页」的溯源关系画成可操作的关系图：左列文档、右列知识页，连线粗细表达引用权重，
+        支持关键字搜索、缩放、拖拽画布、节点详情侧栏和一键跳到文档/知识页详情。
+        图数据仍由 <span class="mono">GET /wiki/graph</span> 在服务端完成 PDP（策略决策点）+ manifest 终审与标题交集投影，
+        前端只消费已过滤结果，不做授权裁决；不可见文档及其边整条不出图，部分可见页面的
+        <span class="mono">entity_name/title</span> 保持双空，防止敏感实体名借图元数据泄露。
+      </p>
+      <p class="table-note">
+        验证：<span class="mono">apps/api/test/wiki-graph.test.ts</span> 7/7 通过（权限过滤、标题投影、无悬挂边、节点上限）；
+        <span class="mono">tests/e2e/productization-console.spec.ts</span> 覆盖搜索、节点详情与关闭交互。
+      </p>
+
       <h2 data-kicker="Boundaries">本步不做 / 留给后续</h2>
       <ul>
         <li><b>真实编译质量</b>——缺省确定性 mock 只验证链路；真实 provider（WIKI_COMPILER_*）接入后的综合质量由 Step 11 评测（+Wiki 消融切片）裁决。</li>
@@ -664,7 +686,7 @@ apps/api/test/
         <li><b>页面摘要文本</b>——summary 字段与投影门已就位，编译器尚未生成摘要内容（真实 provider 接入时补）。</li>
         <li><b>好答案申请沉淀入口</b>——设计 §8.3 的"重走来源与审核"流程未开放用户 UI，管线（source_ref + review）已具备承载能力。</li>
         <li><b>wiki 索引代际化与 Lint 定期巡检</b>——单物理索引 + 事件驱动 Lint 已满足试点；全量 Lint 巡检、索引代际重建编排属 Step 12 运维基线。</li>
-        <li><b>Agent 消费 Wiki（search_wiki 工具）</b>——Step 10 的工具注册表将把本步的 claim 精确门作为工具授权内核复用。</li>
+        <li><b>Agent 消费 Wiki（search_wiki 工具）</b>——已接入：Agent 的 search_wiki 复用本步 claim 精确门，并回查原文 evidence_id；include_wiki=false 时不注册该工具。</li>
       </ul>
 
       <div class="step-nav">
@@ -675,7 +697,10 @@ apps/api/test/
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">f29ede3 step(9): LLM Wiki、claim 权限与失效——编译/审核/投影/立即失效/回查原文</span>；哈希回填 <span class="mono">932f632</span>。</p>
         <p><b>关键文件：</b><span class="mono">infra/migrations/016_wiki.sql</span>、<span class="mono">packages/retrieval/src/wiki.ts</span>（claim 索引/检索/失效即删）、<span class="mono">apps/api/src/services/wikiService.ts</span>（编译/Lint/冲突/风险/审核/投影/失效/血缘）、<span class="mono">apps/api/src/services/queryService.ts</span>（W 路召回与回查）、<span class="mono">apps/api/src/routes/wiki.ts</span>、<span class="mono">packages/retrieval/src/indexer.ts</span>（switch 路径补 DocumentPublished）、<span class="mono">apps/web/src/app/(main)/admin/wiki/*</span>（治理四视图）、<span class="mono">apps/api/test/wiki{,-acl,-invalidation}.test.ts</span>。</p>
-        <p>本页事实来源：真实代码勘误（2026-11）。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。
+        2026-12-20 勘误：用户侧新增 Wiki 阅读面与纯 SVG 交互式关系图（搜索、缩放/拖拽、节点详情抽屉、节点跳转）；
+        图仍严格按当前主体的 PDP + manifest 过滤，部分可见页面标题与实体名双隐藏。
+        2026-12-22 勘误：普通查询支持 <span class="mono">include_wiki</span> 开关；Agent 的 search_wiki 已回查原文证据。</p>
       </div>
     </div>
   </main>

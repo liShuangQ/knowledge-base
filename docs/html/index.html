@@ -443,7 +443,7 @@
             </tr>
             <tr>
               <td><b>Node API / Web</b></td>
-              <td class="mono">node:20-alpine</td>
+              <td class="mono">node:26-alpine</td>
               <td>与 TS 技术基线一致；Fastify 轻量；Next.js standalone 产物自包含</td>
               <td>多阶段构建：build 阶段装全量依赖并编译，运行阶段只带产物；非 root <span class="mono">node</span> 用户</td>
               <td><a href="step-7.html#sec-next-image">Step 7</a></td>
@@ -654,7 +654,7 @@
       </p>
 
       <h2 data-kicker="Quick Start">快速上手：把它跑起来</h2>
-      <p>前置：Docker（给 OpenSearch 至少 2GB 内存）、Node ≥ 20、pnpm 9.15（corepack 自动提供）。</p>
+      <p>前置：Docker（给 OpenSearch 至少 2GB 内存）、Node ≥ 26、pnpm 9.15（显式安装；Node 26 不再自带 Corepack）。</p>
 
       <div class="code-block">
         <div class="code-head"><span><span class="dots"><i></i><i></i><i></i></span> &nbsp;terminal</span></div>
@@ -795,6 +795,7 @@ make test</code></pre>
       <div class="footer">
         <p><b>文档基线：</b>设计文档 v2.0（2026-11-16 冻结）· 实施计划 v1.1 · ADR-0001~0004 · 代码截至 commit <span class="mono">b3d43e6</span>。</p>
         <p><b>本页改版：</b>v2 深化版（2026-11-18）——全套 12 篇统一补齐「运转流程逐步拆解（含动画）/ 核心代码地图 / 参数与配置表 / 数据样例 / 复刻清单」，并对英文术语做首现中文注释。</p>
+        <p><b>2026-12-20 勘误：</b>Node API/Web 基础镜像由 <span class="mono">node:20-alpine</span> 升级为 <span class="mono">node:26-alpine</span>；pnpm 9.15.0 改为显式固定安装（Node 26 不再自带 Corepack）；同步 Fastify 5、Zod 4、OpenAI SDK 7、Next.js 15.5.31 依赖基线。</p>
         <p><b>事实来源优先级：</b>真实命令输出 &gt; 提交记录 &gt; 产物存在 &gt; 文档声明。文档与代码冲突时，以代码与验收输出为准，并回读对应 Step 的「台账与限制」。</p>
         <p><b>维护约定：</b>每完成一个 Step，按 <span class="mono">AGENTS.md</span> 的「HTML 设计文档协议」新增/更新同编号文档，并在本页 Step 地图与镜像表中补链接；不把下一步的设计提前写成既成事实。</p>
       </div>

@@ -13,8 +13,7 @@
  * - 日志/审计/账本不含问题、证据、答案原文（硬规则 8）。
  */
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
-import type { PrincipalContext, PgPolicyStore } from "@kb/policy";
+import type { PrincipalContext } from "@kb/policy";
 import { assertEgressAllowed, decide } from "@kb/policy";
 import {
   Budget,
@@ -37,25 +36,22 @@ import {
 import {
   buildEvidencePack,
   getManifest,
-  hybridSearch,
   physicalIndexName,
-  searchWikiClaims,
-  verifyClaimSupport,
   type EvidenceItem,
-  type HybridSearchDeps,
-  type RecallCandidate,
+  type RetrievalStrategy,
 } from "@kb/retrieval";
-import { gateWikiClaims, type WikiServiceDeps } from "./wikiService.js";
+import { hashAnswer } from "./queryService.js";
 import {
-  gateByDomain,
-  gateByManifest,
-  gateByPdp,
-  hashAnswer,
-  type QueryServiceDeps,
+  gateCandidates,
+  rerankGatedCandidates,
+  retrieveCandidatesWithWiki,
+  retrieveWikiBackfill,
+  verifyDraftClaims,
+  verifyDraftConflicts,
+  type RagCoreDeps,
   type WikiContextItem,
-} from "./queryService.js";
+} from "./ragService.js";
 import { DeterministicMockGenerator, parseDraft } from "./generationService.js";
-import { hasInjection } from "../lib/injectionGuard.js";
 import { writeSecurityAudit } from "./securityAudit.js";
 import type { Tracer } from "@kb/telemetry";
 import { metrics as tm } from "@kb/telemetry";
@@ -78,12 +74,7 @@ export interface BusinessApiEndpoint {
   paramTemplates?: Record<string, string>;
 }
 
-export interface AgentServiceDeps {
-  pool: Pool;
-  search: HybridSearchDeps;
-  store: PgPolicyStore;
-  /** Step 9 Wiki 依赖（启用时注册 search_wiki；缺省不注册） */
-  wiki?: WikiServiceDeps;
+export interface AgentServiceDeps extends RagCoreDeps {
   /** 模型网关（mock 缺省；真实 provider 经 AGENT_* env 装配） */
   gateway: ModelGateway;
   budgetSpec?: Partial<BudgetSpec>;
@@ -97,6 +88,10 @@ export interface AgentRequestInput {
   question: string;
   asOf?: string;
   domain?: string;
+  /** 检索策略：auto=BM25+kNN 混合；keyword=仅 BM25；semantic=仅 kNN */
+  strategy?: RetrievalStrategy;
+  /** 是否注册并使用 Wiki 辅助工具（默认 true；Wiki 仍只作导航/回查） */
+  includeWiki?: boolean;
 }
 
 export type AgentProgressStage = AgentStage | "verifying";
@@ -118,8 +113,16 @@ export interface AgentQueryResponse {
     tenant_id: string;
     authz_generation: number;
     index_generation: string | null;
+    retrieval_version: string;
+    rerank_provider: string;
+    rerank_degraded: boolean;
     model: string;
+    recalls: { bm25: number; vector: number };
+    wiki_recalls: number;
+    pruned_candidates: number;
     dropped_claims: number;
+    strategy: RetrievalStrategy;
+    wiki_enabled: boolean;
     agent: {
       outcome: "final" | "degraded";
       degraded: boolean;
@@ -145,7 +148,7 @@ const EXCERPT_LEDGER_CHARS = 2000; // query_evidence 摘录上限（与 /query �
 
 const AGENT_SYSTEM_PROMPT = `你是企业知识库的多步补证 Agent。规则：
 1. 只能调用提供的工具获取证据；禁止虚构 evidence_id；答案中每个事实必须引用真实返回的 evidence_id。
-2. 证据不足时先改写检索词或换工具补证；同一工具的相同参数不要重复调用。
+2. 证据不足时先改写检索词或换工具补证；若工具列表提供 search_wiki，可用它获取 Wiki 导航并回查原文证据；同一工具的相同参数不要重复调用。
 3. 最终输出严格 JSON：{"claims":[{"text":"...","evidence_ids":["ev:..."]}],"coverage":"complete|partial|none","conflicts":[{"description":"...","evidence_ids":["ev:..."]}],"missing_evidence":["..."]}
 4. 不使用工具结果之外的任何知识；不输出 JSON 以外的任何内容。`;
 
@@ -168,6 +171,8 @@ export async function runAgentQuery(
   if (Number.isNaN(asOf.getTime())) {
     throw new AgentInputError("as_of 必须是 YYYY-MM-DD");
   }
+  const strategy = input.strategy ?? "auto";
+  const includeWiki = input.includeWiki !== false;
 
   const queryId = `ar:${randomUUID()}`;
   const startedAt = Date.now();
@@ -175,13 +180,23 @@ export async function runAgentQuery(
   const evidenceStore = new Map<string, EvidenceItem>();
   const wikiContext: WikiContextItem[] = [];
   const wikiSeen = new Set<string>();
+  const metrics: RunMetrics = {
+    recalls: { bm25: 0, vector: 0 },
+    wikiRecalls: 0,
+    prunedCandidates: 0,
+    rerankProvider: deps.reranker?.provider ?? "none",
+    rerankDegraded: false,
+  };
 
   const registry = buildToolRegistry(deps, principal, {
     asOf,
     domain: input.domain,
+    strategy,
+    includeWiki,
     evidenceStore,
     wikiContext,
     wikiSeen,
+    metrics,
   });
   const budgetSpec = {
     maxModelCalls: 8,
@@ -256,19 +271,8 @@ export async function runAgentQuery(
     input.question,
     evidence,
   );
-  const { claims, gaps, dropped } = verifyClaims(draft.claims, evidence);
-
-  const conflicts: AgentQueryResponse["conflicts"] = [];
-  const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
-  for (const c of draft.conflicts) {
-    if (hasInjection(c.description)) continue;
-    if (
-      c.evidence_ids.length > 0 &&
-      c.evidence_ids.every((id) => byId.has(id))
-    ) {
-      conflicts.push(c);
-    }
-  }
+  const { claims, gaps, dropped } = verifyDraftClaims(draft.claims, evidence);
+  const conflicts = verifyDraftConflicts(draft.conflicts, evidence);
 
   const degraded = loop.outcome === "degraded";
   const mode: AgentQueryResponse["mode"] =
@@ -316,8 +320,16 @@ export async function runAgentQuery(
       tenant_id: principal.tenant_id,
       authz_generation: principal.authz_generation,
       index_generation: null,
+      retrieval_version: "agent-harness",
+      rerank_provider: metrics.rerankProvider,
+      rerank_degraded: metrics.rerankDegraded,
       model: deps.gateway.profile.model,
+      recalls: metrics.recalls,
+      wiki_recalls: metrics.wikiRecalls,
+      pruned_candidates: metrics.prunedCandidates,
       dropped_claims: dropped,
+      strategy,
+      wiki_enabled: Boolean(includeWiki && deps.wiki),
       agent: {
         outcome: loop.outcome,
         degraded,
@@ -400,62 +412,27 @@ async function buildFinalDraft(
   });
 }
 
-/** 第 5 道：账本内引用 + 注入防线 + 数值/编号覆盖（返回存活 claims + 缺口） */
-function verifyClaims(
-  rawClaims: { text: string; evidence_ids: string[] }[],
-  evidence: EvidenceItem[],
-): {
-  claims: { text: string; evidence_ids: string[] }[];
-  gaps: string[];
-  dropped: number;
-} {
-  const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
-  const claims: { text: string; evidence_ids: string[] }[] = [];
-  const gaps: string[] = [];
-  let dropped = 0;
-  for (const claim of rawClaims) {
-    const cited = claim.evidence_ids
-      .map((id) => byId.get(id))
-      .filter((e): e is EvidenceItem => Boolean(e));
-    if (cited.length === 0) {
-      dropped += 1;
-      gaps.push("claim 引用的证据不在本次证据账本内，已删除。");
-      continue;
-    }
-    if (hasInjection(claim.text)) {
-      dropped += 1;
-      gaps.push("claim 命中疑似提示注入模式，已删除。");
-      continue;
-    }
-    const violations = verifyClaimSupport(
-      claim.text,
-      cited.map((e) => `${e.context_prefix}\n${e.text}`),
-    );
-    if (violations.length > 0) {
-      dropped += 1;
-      gaps.push(
-        `claim 含证据未覆盖的${violations[0]!.kind === "number" ? "数值" : "编号"}，已删除。`,
-      );
-      continue;
-    }
-    claims.push({
-      text: claim.text,
-      evidence_ids: cited.map((e) => e.evidence_id),
-    });
-  }
-  return { claims, gaps, dropped };
-}
-
 // ---------------------------------------------------------------------------
 // 工具注册表（全部只读；principal 运行时注入）
 // ---------------------------------------------------------------------------
 
+interface RunMetrics {
+  recalls: { bm25: number; vector: number };
+  wikiRecalls: number;
+  prunedCandidates: number;
+  rerankProvider: string;
+  rerankDegraded: boolean;
+}
+
 interface RunContext {
   asOf: Date;
   domain?: string;
+  strategy: RetrievalStrategy;
+  includeWiki: boolean;
   evidenceStore: Map<string, EvidenceItem>;
   wikiContext: WikiContextItem[];
   wikiSeen: Set<string>;
+  metrics: RunMetrics;
 }
 
 function buildToolRegistry(
@@ -465,12 +442,12 @@ function buildToolRegistry(
 ): ToolRegistry {
   const registry = new ToolRegistry();
 
-  // ---- search_raw：BM25+向量混合检索原文（第 2 道预过滤在 hybridSearch 内；
-  // 第 3 道 manifest+PDP 在此再过；输出只回摘录，全文留在服务端证据仓）----
+  // ---- search_raw：按请求策略检索原文（自动=BM25+kNN，关键词=BM25，语义=kNN）
+  // 输出只回摘录，全文留在服务端证据仓；重排只改变已授权候选顺序。
   registry.register({
     name: "search_raw",
     description:
-      "在企业知识库原文中混合检索（BM25+向量）。返回证据条目（evidence_id+摘录）。principal 由系统注入，不可指定。",
+      "按当前检索策略（自动=BM25+向量，关键词=BM25，语义=向量）在企业知识库原文中检索。返回证据条目（evidence_id+摘录）。principal 由系统注入，不可指定。",
     inputSchema: strictObject({
       query: z.string().min(2).max(200),
       limit: z.number().int().min(1).max(10).optional(),
@@ -478,49 +455,39 @@ function buildToolRegistry(
     readOnly: true,
     authz: "internal-pdp", // hybridSearch 预过滤 + manifest/PDP/domain 三道门（execute 内）
     async execute(args): Promise<ToolExecutionResult> {
-      const search = await hybridSearch(deps.search, {
+      const retrieved = await retrieveCandidatesWithWiki(deps, principal, {
         question: args.query,
-        principal: {
-          principal_id: principal.principal_id,
-          group_ids: principal.group_ids,
-          tenant_id: principal.tenant_id,
-        },
         asOf: ctx.asOf,
+        strategy: ctx.strategy,
+        includeWiki: false,
       });
-      if (!search.generationId) {
+      if (!retrieved.search.generationId) {
         return { ok: true, result: { results: [], note: "索引不可用" } };
       }
-      let candidates: RecallCandidate[] = [...search.candidates];
-      candidates = await gateByManifest(
-        deps.pool,
-        principal.tenant_id,
-        candidates,
-      );
-      candidates = await gateByPdp(
-        { store: deps.store } as unknown as QueryServiceDeps,
+      const gated = await gateCandidates(
+        deps,
         principal,
-        candidates,
+        retrieved.candidates,
+        ctx.domain,
       );
-      if (ctx.domain) {
-        candidates = await gateByDomain(
-          deps.pool,
-          principal.tenant_id,
-          candidates,
-          ctx.domain,
-        );
-      }
-      candidates.sort((a, b) => (b.rrfScore ?? 0) - (a.rrfScore ?? 0));
-      const top = candidates.slice(0, args.limit ?? 5);
+      const rerank = await rerankGatedCandidates(deps, args.query, gated);
+      ctx.metrics.recalls.bm25 += retrieved.search.recalls.bm25;
+      ctx.metrics.recalls.vector += retrieved.search.recalls.vector;
+      ctx.metrics.rerankProvider = rerank.provider;
+      ctx.metrics.rerankDegraded =
+        ctx.metrics.rerankDegraded || rerank.degraded;
+      const top = rerank.ranked.slice(0, args.limit ?? 5);
       if (top.length === 0) {
         return { ok: true, result: { results: [] } };
       }
       const pack = await buildEvidencePack(
         deps.search.os,
-        physicalIndexName(search.generationId),
+        physicalIndexName(retrieved.search.generationId),
         principal.tenant_id,
-        top,
-        top.map((c) => c.rrfScore),
+        top.map((item) => item.candidate),
+        top.map((item) => item.score),
       );
+      ctx.metrics.prunedCandidates += pack.pruned;
       const evidence: ToolExecutionResult["evidence"] = [];
       const results: {
         evidence_id: string;
@@ -549,15 +516,14 @@ function buildToolRegistry(
     },
   });
 
-  // ---- search_wiki：检索已发布 claim（导航信号；claim 级 ACL 由精确门保证；
-  // Wiki 不单独支撑事实引用——claim 文本不进证据账本）----
-  const wikiDeps = deps.wiki;
-  if (wikiDeps) {
+  // ---- search_wiki：Wiki 导航 + 回查原文证据（claim 级 ACL 由精确门保证；
+  // Wiki 文本只作导航，返回的 evidence_id 均来自回查后的原文 chunk）----
+  if (deps.wiki && ctx.includeWiki) {
     registry.register(
       {
         name: "search_wiki",
         description:
-          "检索 LLM Wiki 已发布 claim（经 claim 级权限投影）。仅作导航与线索，不能作为事实引用依据。",
+          "检索 LLM Wiki 已发布 claim（经 claim 级权限投影），并回查原文证据。Wiki 文本仅作导航，事实引用必须使用返回 results 中的 evidence_id。",
         inputSchema: strictObject({
           query: z.string().min(2).max(200),
           limit: z.number().int().min(1).max(5).optional(),
@@ -565,19 +531,14 @@ function buildToolRegistry(
         readOnly: true,
         authz: "internal-pdp", // claim 级 ACL 由 gateWikiClaims 精确门保证（execute 内）
         async execute(args): Promise<ToolExecutionResult> {
-          const hits = await searchWikiClaims(deps.search.os, {
+          const backfill = await retrieveWikiBackfill(deps, principal, {
             question: args.query,
-            principal: {
-              principal_id: principal.principal_id,
-              group_ids: principal.group_ids,
-              tenant_id: principal.tenant_id,
-            },
             asOf: ctx.asOf,
-            k: args.limit ?? 5,
+            domain: ctx.domain,
+            limit: args.limit ?? 5,
           });
-          if (hits.length === 0) return { ok: true, result: { claims: [] } };
-          const gated = await gateWikiClaims(wikiDeps, principal, hits);
-          const claims = gated.slice(0, args.limit ?? 5);
+          ctx.metrics.wikiRecalls += backfill.wikiRecalls;
+          const claims = backfill.wikiClaims.slice(0, args.limit ?? 5);
           for (const g of claims) {
             if (ctx.wikiSeen.has(g.claim_id)) continue;
             ctx.wikiSeen.add(g.claim_id);
@@ -593,18 +554,83 @@ function buildToolRegistry(
               })),
             });
           }
+          const claimResults = claims.map((g) => ({
+            claim_id: g.claim_id,
+            entity_name: g.entity_name,
+            page_title: g.page_title,
+            text: g.text,
+            sources: g.required.map((r) => r.doc_id),
+          }));
+          if (!backfill.generationId || backfill.candidates.length === 0) {
+            return {
+              ok: true,
+              result: {
+                claims: claimResults,
+                results: [],
+                note: "Wiki 仅作导航；当前没有可回查的原文证据。",
+              },
+            };
+          }
+          const rerank = await rerankGatedCandidates(
+            deps,
+            args.query,
+            backfill.candidates,
+          );
+          ctx.metrics.rerankProvider = rerank.provider;
+          ctx.metrics.rerankDegraded =
+            ctx.metrics.rerankDegraded || rerank.degraded;
+          const top = rerank.ranked.slice(0, args.limit ?? 5);
+          if (top.length === 0) {
+            return {
+              ok: true,
+              result: {
+                claims: claimResults,
+                results: [],
+                note: "Wiki 仅作导航；回查原文后没有可用证据。",
+              },
+            };
+          }
+          const pack = await buildEvidencePack(
+            deps.search.os,
+            physicalIndexName(backfill.generationId),
+            principal.tenant_id,
+            top.map((item) => item.candidate),
+            top.map((item) => item.score),
+            { maxItems: args.limit ?? 5 },
+          );
+          ctx.metrics.prunedCandidates += pack.pruned;
+          const evidence: ToolExecutionResult["evidence"] = [];
+          const results: {
+            evidence_id: string;
+            doc_title: string;
+            section_path: string;
+            page: number | null;
+            excerpt: string;
+          }[] = [];
+          for (const item of pack.items) {
+            evidenceStoreAdd(ctx.evidenceStore, item);
+            evidence.push({
+              evidence_id: item.evidence_id,
+              source: "search_wiki",
+              doc_id: item.doc_id,
+              version_id: item.version_id,
+            });
+            results.push({
+              evidence_id: item.evidence_id,
+              doc_title: item.doc_title,
+              section_path: item.section_path,
+              page: item.page,
+              excerpt: item.text.slice(0, EXCERPT_TOOL_CHARS),
+            });
+          }
           return {
             ok: true,
             result: {
-              claims: claims.map((g) => ({
-                claim_id: g.claim_id,
-                entity_name: g.entity_name,
-                page_title: g.page_title,
-                text: g.text,
-                sources: g.required.map((r) => r.doc_id),
-              })),
-              note: "Wiki claim 仅作导航线索；事实引用必须使用 search_raw 返回的 evidence_id。",
+              claims: claimResults,
+              results,
+              note: "Wiki 仅作导航；以下 results 已回查原文，可引用其 evidence_id。",
             },
+            evidence,
           };
         },
       },
@@ -862,20 +888,29 @@ async function persistAgentRun(
     await client.query(
       `INSERT INTO query_run (id, tenant_id, principal_id, route, mode, refusal_reason,
           generation_id, retrieval_version, rerank_provider, model, evidence_count,
-          claim_count, dropped_claims, recalls, answer_hash)
-       VALUES ($1,$2,$3,'agent',$4,$5,NULL,'agent-harness','none',$6,$7,$8,$9,$10::jsonb,$11)`,
+          claim_count, dropped_claims, recalls, answer_hash,
+          retrieval_strategy, include_wiki)
+       VALUES ($1,$2,$3,'agent',$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)`,
       [
         resp.query_id,
         principal.tenant_id,
         principal.principal_id,
         resp.mode,
         resp.refusal_reason,
+        resp.meta.retrieval_version,
+        resp.meta.rerank_provider,
         resp.meta.model,
         resp.evidence.length,
         resp.claims.length,
         resp.meta.dropped_claims,
-        JSON.stringify({ agent: resp.meta.agent }),
+        JSON.stringify({
+          ...resp.meta.recalls,
+          wiki_recalls: resp.meta.wiki_recalls,
+          agent: resp.meta.agent,
+        }),
         resp.answer_hash,
+        resp.meta.strategy,
+        resp.meta.wiki_enabled,
       ],
     );
     for (const e of resp.evidence) {

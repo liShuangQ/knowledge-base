@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>原型 V1 · 克制专业版（Stripe 原教旨）</title>
+<style>
+  :root {
+    --violet: #635bff;
+    --violet-deep: #5851ea;
+    --navy: #0a2540;
+    --haze: #f6f9fc;
+    --card: #ffffff;
+    --cyan: #00d4ff;
+    --grid: rgba(99,91,255,0.10);
+    --ink-soft: #4f5b76;
+    --line: rgba(10,37,64,0.10);
+    --ok: #0e7a5f;
+    --info: #1a6dd6;
+    --warn: #a05f00;
+    --danger: #c03434;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, 'Segoe UI', system-ui, sans-serif;
+    background: var(--haze);
+    color: var(--navy);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  a { color: inherit; text-decoration: none; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+  /* ===== 自检条 ===== */
+  .checkbar {
+    position: sticky; top: 0; z-index: 99;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: var(--navy); color: #fff; padding: 8px 16px; font-size: 12px;
+  }
+  .checkbar strong { font-weight: 600; }
+  .checkbar button {
+    border: 1px solid rgba(255,255,255,.3); background: transparent; color: #fff;
+    padding: 3px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .checkbar button.on { background: var(--violet); border-color: var(--violet); }
+  .checkbar .vw { margin-left: auto; font-weight: 600; }
+
+  /* ===== 应用壳 ===== */
+  .shell { display: flex; min-height: 100vh; }
+  .sidebar {
+    width: 232px; flex: none; background: var(--card);
+    border-right: 1px solid var(--line);
+    padding: 20px 14px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; padding: 4px 10px 16px; }
+  .brand-mark {
+    width: 32px; height: 32px; border-radius: 8px; flex: none;
+    background: linear-gradient(135deg, var(--violet), var(--cyan));
+    display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px;
+  }
+  .btn-upload {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    background: var(--violet); color: #fff; border: none; border-radius: 8px;
+    padding: 10px; font-size: 14px; font-weight: 500; cursor: pointer; margin-bottom: 14px;
+    box-shadow: 0 2px 5px rgba(99,91,255,.4), inset 0 1px 0 rgba(255,255,255,.2);
+    transition: transform .3s ease-out, background .3s ease-out;
+  }
+  .btn-upload:hover { background: var(--violet-deep); transform: translateY(-2px); }
+  .btn-upload:active { transform: scale(.98); box-shadow: inset 0 2px 4px rgba(0,0,0,.2); }
+  .nav-label {
+    font-size: 11px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase;
+    color: var(--ink-soft); padding: 10px 10px 4px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+    border-radius: 8px; color: var(--navy); font-size: 14px;
+  }
+  .nav-item:hover { background: rgba(99,91,255,.06); }
+  .nav-item.on { background: rgba(99,91,255,.1); color: var(--violet); font-weight: 600; }
+  .nav-item .ic { width: 16px; height: 16px; flex: none; display: inline-flex; }
+  .nav-item .badge {
+    margin-left: auto; background: var(--violet); color: #fff; font-size: 11px;
+    border-radius: 10px; padding: 1px 7px; font-weight: 600;
+  }
+  .sb-foot { margin-top: auto; padding: 12px 10px 4px; font-size: 12px; color: var(--ink-soft); line-height: 1.5; }
+
+  .app-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 32px; background: rgba(255,255,255,.85); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line); position: sticky; top: 41px; z-index: 9;
+  }
+  .crumb { font-size: 13px; color: var(--ink-soft); }
+  .crumb b { color: var(--navy); font-weight: 600; }
+  .topbar .sp { flex: 1; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 50%; background: rgba(99,91,255,.12);
+    color: var(--violet); display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; flex: none;
+  }
+  .user-chip { font-size: 13px; }
+
+  /* ===== 首屏网格底纹（只铺首屏） ===== */
+  .hero {
+    padding: 56px 32px 40px; position: relative; overflow: hidden;
+    background:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+  .hero-inner { max-width: 1120px; margin: 0 auto; }
+  .hello { font-size: 28px; font-weight: 700; line-height: 1.25; }
+  .hello-sub { color: var(--ink-soft); margin-top: 6px; }
+
+  .ask-card {
+    max-width: 720px; margin: 28px auto 0;
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+  }
+  .ask-row { display: flex; gap: 12px; }
+  .ask-input {
+    flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px;
+    padding: 11px 14px; font-size: 15px; color: var(--navy); outline: none;
+  }
+  .ask-input:focus { border-color: var(--violet); box-shadow: 0 0 0 3px rgba(99,91,255,.15); }
+  .btn {
+    background: var(--violet); color: #fff; border: none; border-radius: 8px;
+    padding: 10px 24px; font-size: 14px; font-weight: 500; cursor: pointer; flex: none;
+    box-shadow: 0 2px 5px rgba(99,91,255,.4), inset 0 1px 0 rgba(255,255,255,.2);
+    transition: transform .3s ease-out, background .3s ease-out;
+  }
+  .btn:hover { background: var(--violet-deep); transform: translateY(-2px); }
+  .btn:active { transform: scale(.98); box-shadow: inset 0 2px 4px rgba(0,0,0,.2); }
+  .ask-tips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .tip-chip {
+    font-size: 12px; color: var(--ink-soft); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 12px; cursor: pointer;
+  }
+  .tip-chip:hover { color: var(--violet); border-color: var(--violet); }
+
+  /* ===== 主内容 ===== */
+  .main { padding: 32px; }
+  .grid { max-width: 1120px; margin: 0 auto; display: grid; grid-template-columns: 1fr 340px; gap: 24px; }
+
+  .card {
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+  }
+  .card-title { font-size: 16px; font-weight: 600; display: flex; align-items: baseline; gap: 10px; }
+  .card-title .more { margin-left: auto; font-size: 13px; color: var(--violet); font-weight: 500; }
+  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+
+  .doc-item {
+    display: flex; align-items: center; gap: 14px; padding: 12px 0;
+    border-bottom: 1px solid rgba(10,37,64,.06);
+  }
+  .doc-item:last-of-type { border-bottom: none; }
+  .doc-ic {
+    width: 36px; height: 36px; flex: none; border-radius: 8px; background: rgba(99,91,255,.1);
+    color: var(--violet); display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700;
+  }
+  .doc-main { flex: 1; min-width: 0; }
+  .doc-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc-name a:hover { color: var(--violet); }
+  .doc-sub { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
+  .doc-meta { text-align: right; flex: none; }
+  .time { font-size: 12px; color: var(--ink-soft); margin-top: 4px; }
+
+  /* 状态徽章：用户语言 */
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+    border-radius: 999px; padding: 2px 10px;
+  }
+  .tag .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .tag.ok { background: rgba(14,122,95,.1); color: var(--ok); } .tag.ok .dot { background: var(--ok); }
+  .tag.info { background: rgba(26,109,214,.1); color: var(--info); } .tag.info .dot { background: var(--info); }
+  .tag.warn { background: rgba(160,95,0,.1); color: var(--warn); } .tag.warn .dot { background: var(--warn); }
+  .tag.muted { background: rgba(10,37,64,.06); color: var(--ink-soft); } .tag.muted .dot { background: var(--ink-soft); }
+
+  /* 处理中：步进条（4 步） */
+  .steps { display: flex; align-items: center; gap: 0; margin: 6px 0 2px; }
+  .step {
+    flex: 1; height: 4px; border-radius: 2px; background: rgba(10,37,64,.08); position: relative;
+  }
+  .step.done { background: var(--violet); }
+  .step.cur { background: var(--violet); position: relative; }
+  .step.cur::after {
+    content: ""; position: absolute; right: -3px; top: -3px; width: 10px; height: 10px;
+    border-radius: 50%; background: var(--violet); box-shadow: 0 0 0 4px rgba(99,91,255,.2);
+  }
+  .step + .step { margin-left: 6px; }
+  .step-labels { display: flex; font-size: 11px; color: var(--ink-soft); margin-top: 6px; }
+  .step-labels span { flex: 1; text-align: center; }
+  .step-labels .cur { color: var(--violet); font-weight: 600; }
+
+  /* 待办卡（治理中心预览） */
+  .todo-line { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid rgba(10,37,64,.06); }
+  .todo-line:last-of-type { border-bottom: none; }
+  .todo-line .n { margin-left: auto; font-weight: 700; }
+  .todo-line .n.zero { color: var(--ink-soft); font-weight: 500; }
+
+  /* 权限：折叠，不占第一屏 */
+  details.perm {
+    margin-top: 24px; background: var(--card); border-radius: 12px; padding: 0 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+  }
+  details.perm summary {
+    cursor: pointer; list-style: none; padding: 16px 0; font-size: 14px; font-weight: 600;
+    display: flex; align-items: center; gap: 10px;
+  }
+  details.perm summary::-webkit-details-marker { display: none; }
+  details.perm summary .chev { margin-left: auto; color: var(--ink-soft); transition: transform .2s; }
+  details.perm[open] summary .chev { transform: rotate(90deg); }
+  .perm-body { padding: 0 0 16px; font-size: 13px; color: var(--ink-soft); display: grid; gap: 8px; }
+  .perm-body .kv { display: flex; gap: 8px; }
+  .perm-body .k { flex: none; width: 88px; }
+  .perm-body a { color: var(--violet); }
+  .perm-note { border-top: 1px solid rgba(10,37,64,.06); padding-top: 12px; font-size: 12px; }
+
+  footer {
+    max-width: 1120px; margin: 0 auto; padding: 24px 32px 48px;
+    font-size: 12px; color: var(--ink-soft);
+  }
+
+  /* ===== 三档宽度 ===== */
+  @media (max-width: 1024px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 768px) {
+    .shell { display: block; }
+    .sidebar { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
+    .sb-foot { display: none; }
+    .topbar { top: 0; }
+    .checkbar { position: static; }
+    .hero, .main { padding-left: 20px; padding-right: 20px; }
+    .ask-row { flex-wrap: wrap; }
+    .btn { width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<div class="checkbar">
+  <strong>原型 V1 · 克制专业版</strong>
+  <span>宽度自检：</span>
+  <button onclick="setW('narrow')">窄 375</button>
+  <button onclick="setW('mid')">中 900</button>
+  <button onclick="setW('wide')" class="on">宽 1280</button>
+  <button onclick="setW('full')" class="on">全屏</button>
+  <span class="vw" id="vw"></span>
+</div>
+<div id="viewportWrap" style="margin:0 auto; transition: max-width .25s ease;">
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark">KB</span>
+      企业知识库
+    </div>
+    <button class="btn-upload">＋ 上传文档</button>
+    <div class="nav-label">工作区</div>
+    <a class="nav-item on" href="#"><span class="ic">🏠</span>工作台</a>
+    <a class="nav-item" href="#"><span class="ic">💬</span>知识问答</a>
+    <a class="nav-item" href="#"><span class="ic">📂</span>文档库</a>
+    <div class="nav-label">管理</div>
+    <a class="nav-item" href="#"><span class="ic">🛡️</span>治理中心<span class="badge">7</span></a>
+    <div class="sb-foot">
+      答案逐条挂证据 · 未授权内容不进入答案与日志
+    </div>
+  </aside>
+
+  <div class="app-col">
+    <header class="topbar">
+      <span class="crumb"><b>工作台</b></span>
+      <span class="sp"></span>
+      <span class="user-chip">李工 · 知识管理员</span>
+      <span class="avatar">李</span>
+    </header>
+
+    <section class="hero">
+      <div class="hero-inner">
+        <h1 class="hello">上午好，李工</h1>
+        <p class="hello-sub">在这里提问、查找文档；有 7 项治理任务等你处理。</p>
+        <div class="ask-card">
+          <div class="ask-row">
+            <input class="ask-input" type="text" placeholder="向知识库提问，例如：差旅住宿报销上限是多少？">
+            <button class="btn">提问</button>
+          </div>
+          <div class="ask-tips">
+            <span class="tip-chip">差旅报销</span>
+            <span class="tip-chip">年假政策</span>
+            <span class="tip-chip">报销流程</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <main class="main">
+      <div class="grid">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">最近文档</h2>
+            <a class="card-title more" href="#">查看全部 →</a>
+          </div>
+
+          <div class="doc-item">
+            <span class="doc-ic">PDF</span>
+            <div class="doc-main">
+              <div class="doc-name"><a href="#">2026年差旅费用报销制度.pdf</a></div>
+              <div class="doc-sub">财务制度 · 正式 · 更新于 2 小时前</div>
+              <div class="steps">
+                <span class="step done"></span><span class="step done"></span><span class="step done"></span><span class="step cur"></span>
+              </div>
+              <div class="step-labels">
+                <span>接收</span><span>安全检查</span><span>解析</span><span class="cur">发布中</span>
+              </div>
+            </div>
+            <div class="doc-meta">
+              <span class="tag info"><span class="dot"></span>处理中</span>
+              <div class="time">第 3 步 / 共 4 步</div>
+            </div>
+          </div>
+
+          <div class="doc-item">
+            <span class="doc-ic">DOC</span>
+            <div class="doc-main">
+              <div class="doc-name"><a href="#">新员工入职指引.docx</a></div>
+              <div class="doc-sub">人事制度 · 正式 · 更新于昨天</div>
+            </div>
+            <div class="doc-meta">
+              <span class="tag ok"><span class="dot"></span>已发布</span>
+              <div class="time">昨天 14:20</div>
+            </div>
+          </div>
+
+          <div class="doc-item">
+            <span class="doc-ic">XLS</span>
+            <div class="doc-main">
+              <div class="doc-name"><a href="#">各部门年度预算表.xlsx</a></div>
+              <div class="doc-sub">财务制度 · 正式 · 更新于 3 天前</div>
+            </div>
+            <div class="doc-meta">
+              <span class="tag warn"><span class="dot"></span>等待人工质检</span>
+              <div class="time">12-13 09:41</div>
+            </div>
+          </div>
+
+          <div class="doc-item">
+            <span class="doc-ic">PDF</span>
+            <div class="doc-main">
+              <div class="doc-name"><a href="#">信息安全培训材料.pdf</a></div>
+              <div class="doc-sub">安全规范 · 正式</div>
+            </div>
+            <div class="doc-meta">
+              <span class="tag muted"><span class="dot"></span>已被新版本取代</span>
+              <div class="time">12-10 17:02</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:24px;">
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">待你处理</h2>
+              <a class="card-title more" href="#">治理中心 →</a>
+            </div>
+            <div class="todo-line"><span>等待质检裁决的文档</span><span class="n">4</span></div>
+            <div class="todo-line"><span>用户反馈待审核</span><span class="n">2</span></div>
+            <div class="todo-line"><span>Wiki 内容待复核</span><span class="n">1</span></div>
+            <div class="todo-line"><span>回收站即将到期</span><span class="n zero">0</span></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">知识库动态</h2>
+            </div>
+            <div class="doc-item">
+              <div class="doc-main">
+                <div class="doc-sub" style="font-size:13px; color:var(--navy);">
+                  「报销制度」新增第 3 版，旧版答案已自动失效
+                </div>
+                <div class="doc-sub">2 小时前</div>
+              </div>
+            </div>
+            <div class="doc-item">
+              <div class="doc-main">
+                <div class="doc-sub" style="font-size:13px; color:var(--navy);">
+                  王敏上传了「供应商管理规范」
+                </div>
+                <div class="doc-sub">昨天 16:40</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <details class="perm" style="max-width:1120px; margin:0 auto;">
+        <summary>
+          我能看什么？<span style="font-weight:400; font-size:12px; color:var(--ink-soft);">（点开查看权限范围）</span>
+          <span class="chev">›</span>
+        </summary>
+        <div class="perm-body">
+          <div class="kv"><span class="k">所在空间</span><span>默认知识库 · 财务制度库</span></div>
+          <div class="kv"><span class="k">可见范围</span><span>财务、人事、安全规范 3 个业务域</span></div>
+          <div class="kv"><span class="k">角色</span><span>知识管理员（可上传、可参与质检）</span></div>
+          <div class="perm-note">
+            找不到某份文档？可能是未授权或已过期。
+            <a href="#">检查某份文档的可见性 →</a>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <footer>
+      原型 V1 · 克制专业版 —— Stripe 原教旨方向：紫只出现在行动与链接；正文深海军蓝；两段阴影卡片；
+      网格底纹只铺首屏。治理入口收拢为「治理中心」单一项；权限调试信息折叠进次级层。
+    </footer>
+  </div>
+</div>
+</div>
+
+<script>
+  function setW(mode) {
+    const wrap = document.getElementById('viewportWrap');
+    const vw = document.getElementById('vw');
+    const btns = document.querySelectorAll('.checkbar button');
+    btns.forEach(b => b.classList.remove('on'));
+    const map = { narrow: ['375px', '窄'], mid: ['900px', '中'], wide: ['1280px', '宽'], full: ['100%', '全屏'] };
+    wrap.style.maxWidth = map[mode][0];
+    vw.textContent = map[mode][1] + ' · ' + (window.innerWidth) + 'px 视口';
+    event.target.classList.add('on');
+  }
+  window.addEventListener('resize', () => {
+    document.getElementById('vw').textContent = '视口 ' + window.innerWidth + 'px';
+  });
+  document.getElementById('vw').textContent = '视口 ' + window.innerWidth + 'px';
+</script>
+</body>
+</html>

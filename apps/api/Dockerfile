@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 # 多阶段构建：构建期安装全部依赖并编译；运行期仅带生产依赖与 dist
 
-FROM node:20-alpine@sha256:d63c387675b0ec5d7ef0c15b03691ac9f82803a8b30c87de3ce8a16960831cbc AS build
-RUN corepack enable
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
+RUN npm install -g pnpm@9.15.0
 WORKDIR /repo
 
 # 先复制清单文件以利用层缓存
@@ -27,7 +27,7 @@ COPY apps/api apps/api
 RUN pnpm --filter @kb/api exec tsc -p tsconfig.json
 RUN pnpm --filter @kb/api --prod deploy /out
 
-FROM node:20-alpine@sha256:d63c387675b0ec5d7ef0c15b03691ac9f82803a8b30c87de3ce8a16960831cbc
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 WORKDIR /app
 ENV NODE_ENV=production
 ENV API_PORT=8080

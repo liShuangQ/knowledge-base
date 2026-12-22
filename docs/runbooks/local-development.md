@@ -8,8 +8,8 @@
 | 依赖 | 版本要求 | 说明 |
 |---|---|---|
 | Docker | 任何近期版本，需给 OpenSearch 分配 ≥2GB 内存 | Docker Desktop 默认资源通常足够 |
-| Node.js | ≥ 20（本机验证过 26.x） | `node -v` |
-| pnpm | 9.15.0（由 `packageManager` 字段锁定） | `corepack enable` 自动提供 |
+| Node.js | ≥ 26 | `node -v` |
+| pnpm | 9.15.0（由 `packageManager` 字段锁定） | 显式安装（Docker/CI 用 `npm install -g pnpm@9.15.0`；Node 26 不再自带 Corepack） |
 | Python | ≥ 3.9（仅 `scripts/next_step.py` 等工具脚本） | Step 4 起解析 Worker 另有要求 |
 
 ## 快速开始

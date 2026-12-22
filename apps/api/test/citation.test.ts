@@ -332,6 +332,71 @@ d("make test-citation：证据包与引用", () => {
     });
     expect(bogus.statusCode).toBe(404);
   });
+
+  it("检索策略可选：keyword 只走 BM25，semantic 只走向量，并落 query_run", async () => {
+    const keywordRes = await app.inject({
+      method: "POST",
+      url: "/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: {
+        question: "KB-2026-CITE6 报销单什么时候提交",
+        strategy: "keyword",
+        include_wiki: false,
+      },
+    });
+    expect(keywordRes.statusCode).toBe(200);
+    const keyword = keywordRes.json() as QueryResp;
+    expect(keyword.meta["strategy"]).toBe("keyword");
+    expect(keyword.meta["wiki_enabled"]).toBe(false);
+    expect((keyword.meta["recalls"] as { vector: number }).vector).toBe(0);
+    expect(keyword.evidence.some((e) => e.doc_id === DOC)).toBe(true);
+    const run = await pool.query<{
+      retrieval_strategy: string;
+      include_wiki: boolean;
+    }>(`SELECT retrieval_strategy, include_wiki FROM query_run WHERE id = $1`, [
+      keyword.query_id,
+    ]);
+    expect(run.rows[0]).toEqual({
+      retrieval_strategy: "keyword",
+      include_wiki: false,
+    });
+
+    const semanticRes = await app.inject({
+      method: "POST",
+      url: "/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: {
+        question: "出差住酒店一个晚上最多能报多少钱",
+        strategy: "semantic",
+      },
+    });
+    expect(semanticRes.statusCode).toBe(200);
+    const semantic = semanticRes.json() as QueryResp;
+    expect(semantic.meta["strategy"]).toBe("semantic");
+    expect(semantic.meta["wiki_enabled"]).toBe(true);
+    expect((semantic.meta["recalls"] as { bm25: number }).bm25).toBe(0);
+    expect(
+      (semantic.meta["recalls"] as { vector: number }).vector,
+    ).toBeGreaterThan(0);
+    expect(semantic.evidence.some((e) => e.doc_id === DOC)).toBe(true);
+  });
+
+  it("非法 strategy / include_wiki 类型返回 400", async () => {
+    const badStrategy = await app.inject({
+      method: "POST",
+      url: "/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: { question: "差旅住宿", strategy: "bogus" },
+    });
+    expect(badStrategy.statusCode).toBe(400);
+    const badWiki = await app.inject({
+      method: "POST",
+      url: "/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: { question: "差旅住宿", include_wiki: "yes" },
+    });
+    expect(badWiki.statusCode).toBe(400);
+  });
 });
 
 /** 防御性取「本测试文档」的证据（共享租户可能有其他测试的已发布文档混入候选） */

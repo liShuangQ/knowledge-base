@@ -10,7 +10,11 @@
  */
 import { createHash } from "node:crypto";
 import type { PrincipalContext } from "@kb/policy";
-import { normalizeQuery, RETRIEVAL_PIPELINE_VERSION } from "@kb/retrieval";
+import {
+  normalizeQuery,
+  RETRIEVAL_PIPELINE_VERSION,
+  type RetrievalStrategy,
+} from "@kb/retrieval";
 import { GENERATION_PIPELINE_VERSION } from "../services/generationVersion.js";
 
 export interface SecureQueryCacheOptions {
@@ -45,6 +49,10 @@ export interface QueryCacheKeyInput {
   model: string;
   /** 重排器标识（未配置为 "none"） */
   rerankProvider: string;
+  /** 检索策略（auto/keyword/semantic） */
+  strategy?: RetrievalStrategy;
+  /** 是否启用 Wiki 辅助 */
+  includeWiki?: boolean;
 }
 
 /** 组装并哈希缓存键（规范问题原文绝不进键明文/日志） */
@@ -62,6 +70,8 @@ export function buildQueryCacheKey(input: QueryCacheKeyInput): string {
     as_of: input.asOf ?? null,
     model: input.model,
     rerank: input.rerankProvider,
+    strategy: input.strategy ?? "auto",
+    include_wiki: input.includeWiki ?? true,
     versions: {
       generation: GENERATION_PIPELINE_VERSION,
       retrieval: RETRIEVAL_PIPELINE_VERSION,

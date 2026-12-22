@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>原型 V3 · 问答优先版（搜索即首页）</title>
+<style>
+  :root {
+    --violet: #635bff;
+    --violet-deep: #5851ea;
+    --navy: #0a2540;
+    --haze: #f6f9fc;
+    --card: #ffffff;
+    --cyan: #00d4ff;
+    --grid: rgba(99,91,255,0.10);
+    --ink-soft: #4f5b76;
+    --line: rgba(10,37,64,0.10);
+    --ok: #0e7a5f;
+    --info: #1a6dd6;
+    --warn: #a05f00;
+    --danger: #c03434;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, 'Segoe UI', system-ui, sans-serif;
+    background: var(--haze); color: var(--navy); font-size: 14px; line-height: 1.6;
+  }
+  a { color: inherit; text-decoration: none; }
+
+  .checkbar {
+    position: sticky; top: 0; z-index: 99;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: var(--navy); color: #fff; padding: 8px 16px; font-size: 12px;
+  }
+  .checkbar strong { font-weight: 600; }
+  .checkbar button {
+    border: 1px solid rgba(255,255,255,.3); background: transparent; color: #fff;
+    padding: 3px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .checkbar button.on { background: var(--violet); border-color: var(--violet); }
+  .checkbar .vw { margin-left: auto; font-weight: 600; }
+
+  /* ===== 顶部导航（轻量，非侧边栏） ===== */
+  .topnav {
+    display: flex; align-items: center; gap: 20px;
+    max-width: 1120px; margin: 0 auto; padding: 18px 24px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 8px; flex: none;
+    background: linear-gradient(130deg, var(--violet) 60%, var(--cyan));
+    display: flex; align-items: center; justify-content: center; color: #fff; font-size: 12px;
+  }
+  .topnav .nav { display: flex; gap: 4px; margin-left: 8px; }
+  .topnav .nav a {
+    padding: 6px 12px; border-radius: 8px; font-size: 14px; color: var(--navy);
+  }
+  .topnav .nav a:hover { background: rgba(99,91,255,.06); }
+  .topnav .nav a.on { background: rgba(99,91,255,.1); color: var(--violet); font-weight: 600; }
+  .topnav .nav a .badge {
+    margin-left: 6px; background: var(--violet); color: #fff; font-size: 11px;
+    border-radius: 10px; padding: 1px 7px; font-weight: 600;
+  }
+  .topnav .sp { flex: 1; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 50%; background: rgba(99,91,255,.12);
+    color: var(--violet); display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; flex: none;
+  }
+
+  /* ===== 首屏 hero：大搜索 + 网格底纹 ===== */
+  .hero {
+    padding: 72px 24px 56px; position: relative; overflow: hidden;
+    background:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+  .hero-inner { max-width: 720px; margin: 0 auto; text-align: center; }
+  .hero h1 {
+    font-size: 44px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em;
+  }
+  .hero .sub { color: var(--ink-soft); font-size: 16px; margin-top: 12px; }
+  .hero .trust {
+    display: inline-flex; align-items: center; gap: 8px; margin-top: 16px;
+    font-size: 13px; color: var(--ink-soft);
+    background: rgba(255,255,255,.7); border: 1px solid var(--line); border-radius: 999px;
+    padding: 6px 14px;
+  }
+  .hero .trust .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+
+  .search-card {
+    max-width: 640px; margin: 32px auto 0;
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+    text-align: left;
+  }
+  .search-row { display: flex; gap: 12px; }
+  .search-input {
+    flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 14px; font-size: 15px; color: var(--navy); outline: none;
+  }
+  .search-input:focus { border-color: var(--violet); box-shadow: 0 0 0 3px rgba(99,91,255,.15); }
+  .btn {
+    background: var(--violet); color: #fff; border: none; border-radius: 8px;
+    padding: 10px 24px; font-size: 14px; font-weight: 500; cursor: pointer; flex: none;
+    box-shadow: 0 2px 5px rgba(99,91,255,.4), inset 0 1px 0 rgba(255,255,255,.2);
+    transition: transform .3s ease-out, background .3s ease-out;
+  }
+  .btn:hover { background: var(--violet-deep); transform: translateY(-2px); }
+  .btn:active { transform: scale(.98); box-shadow: inset 0 2px 4px rgba(0,0,0,.2); }
+  .tips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .tip-chip {
+    font-size: 12px; color: var(--ink-soft); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 12px; cursor: pointer;
+  }
+  .tip-chip:hover { color: var(--violet); border-color: var(--violet); }
+
+  /* ===== 下方：答案样式示例卡 ===== */
+  .main { padding: 8px 24px 48px; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .sec-head {
+    display: flex; align-items: baseline; gap: 12px; margin: 32px 0 16px;
+  }
+  .sec-title { font-size: 20px; font-weight: 600; }
+  .sec-sub { color: var(--ink-soft); font-size: 13px; }
+  .answer-card {
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+    max-width: 720px;
+  }
+  .q-chip {
+    display: inline-block; font-size: 12px; color: var(--ink-soft);
+    background: rgba(10,37,64,.04); border-radius: 999px; padding: 3px 12px; margin-bottom: 12px;
+  }
+  .answer-body { font-size: 15px; }
+  .answer-body p + p { margin-top: 10px; }
+  .cite {
+    font-size: 12px; color: var(--violet); border-bottom: 1px dashed rgba(99,91,255,.4);
+    cursor: pointer; margin: 0 2px; white-space: nowrap;
+  }
+  .answer-meta {
+    margin-top: 16px; padding-top: 12px; border-top: 1px solid rgba(10,37,64,.06);
+    display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ink-soft);
+    align-items: center;
+  }
+  .answer-meta .fb { margin-left: auto; display: flex; gap: 8px; }
+  .fb-btn {
+    border: 1px solid var(--line); background: transparent; border-radius: 8px;
+    padding: 4px 10px; font-size: 12px; cursor: pointer; color: var(--navy);
+  }
+  .fb-btn:hover { border-color: var(--violet); color: var(--violet); }
+  .fb-btn.on { background: rgba(99,91,255,.1); border-color: var(--violet); color: var(--violet); }
+
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+    border-radius: 999px; padding: 2px 10px; flex: none;
+  }
+  .tag .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .tag.ok { background: rgba(14,122,95,.1); color: var(--ok); } .tag.ok .dot { background: var(--ok); }
+  .tag.info { background: rgba(26,109,214,.1); color: var(--info); } .tag.info .dot { background: var(--info); }
+
+  .hint-card {
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+  }
+  .hint-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; max-width: 1120px; margin: 0 auto; }
+  .hint-card h3 { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .hint-card .ic {
+    width: 40px; height: 40px; border-radius: 10px; background: rgba(99,91,255,.1);
+    color: var(--violet); display: flex; align-items: center; justify-content: center;
+    font-size: 16px; margin-bottom: 12px;
+  }
+  .hint-card p { font-size: 13px; color: var(--ink-soft); }
+  .hint-card a { color: var(--violet); font-size: 13px; font-weight: 500; display: inline-block; margin-top: 8px; }
+
+  footer { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; font-size: 12px; color: var(--ink-soft); }
+
+  @media (max-width: 1024px) { .hint-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 768px) {
+    .hero { padding: 48px 20px 40px; }
+    .hero h1 { font-size: 30px; }
+    .search-row { flex-wrap: wrap; }
+    .btn { width: 100%; }
+    .search-card { padding: 18px; }
+    .topnav .nav a .badge { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="checkbar">
+  <strong>原型 V3 · 问答优先版</strong>
+  <span>宽度自检：</span>
+  <button onclick="setW('narrow')">窄 375</button>
+  <button onclick="setW('mid')">中 900</button>
+  <button onclick="setW('wide')" class="on">宽 1280</button>
+  <button onclick="setW('full')" class="on">全屏</button>
+  <span class="vw" id="vw"></span>
+</div>
+<div id="viewportWrap" style="margin:0 auto; transition: max-width .25s ease;">
+
+  <nav class="topnav">
+    <div class="brand"><span class="brand-mark">KB</span>企业知识库</div>
+    <div class="nav">
+      <a class="on" href="#">问答</a>
+      <a href="#">文档库</a>
+      <a href="#">治理中心<span class="badge">7</span></a>
+    </div>
+    <span class="sp"></span>
+    <span class="user-chip" style="font-size:13px;">李工 · 知识管理员</span>
+    <span class="avatar">李</span>
+  </nav>
+
+  <section class="hero">
+    <div class="hero-inner">
+      <h1>问你的知识库。<br>每个答案都有出处。</h1>
+      <p class="sub">答案只引用你权限内、且通过校验的文档证据。</p>
+      <div class="trust"><span class="dot"></span>证据可验证 · 权限内可见 · 答案随来源更新自动失效</div>
+      <div class="search-card">
+        <div class="search-row">
+          <input class="search-input" type="text" placeholder="例如：差旅住宿报销上限是多少？">
+          <button class="btn">提问</button>
+        </div>
+        <div class="tips">
+          <span class="tip-chip">差旅报销</span>
+          <span class="tip-chip">年假政策</span>
+          <span class="tip-chip">供应商准入条件</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="main">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2 class="sec-title">回答长这样</h2>
+        <span class="sec-sub">每条结论都能点开证据原文（版本 / 页码 / 块）</span>
+      </div>
+      <div class="answer-card">
+        <span class="q-chip">Q · 差旅住宿报销上限是多少？</span>
+        <div class="answer-body">
+          <p>
+            国内一线城市住宿报销上限为 500 元/晚<span class="cite">[2]</span>，
+            其他城市 400 元/晚<span class="cite">[1]</span>；
+            连续住宿超过 5 晚需部门负责人审批<span class="cite">[3]</span>。
+          </p>
+        </div>
+        <div class="answer-meta">
+          <span class="tag ok"><span class="dot"></span>证据已验证</span>
+          <span>3 条引用 · 生成于 12-16 09:40</span>
+          <div class="fb">
+            <button class="fb-btn on">👍 有帮助</button>
+            <button class="fb-btn">👎 没帮助</button>
+            <button class="fb-btn">⏰ 答案过时</button>
+            <button class="fb-btn">⚠️</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-head" style="margin-top:48px;">
+        <h2 class="sec-title">了解更多</h2>
+      </div>
+      <div class="hint-grid">
+        <div class="hint-card">
+          <div class="ic">📂</div>
+          <h3>上传文档</h3>
+          <p>上传后自动完成安全检查、解析与质检，发布即可被检索。</p>
+          <a href="#">去上传 →</a>
+        </div>
+        <div class="hint-card">
+          <div class="ic">🛡️</div>
+          <h3>治理与审计</h3>
+          <p>质检裁决、反馈处理、回收站与审计日志，管理员可用。</p>
+          <a href="#">治理中心 →</a>
+        </div>
+        <div class="hint-card">
+          <div class="ic">❓</div>
+          <h3>搜不到答案？</h3>
+          <p>可能因为权限不足或文档未收录；你可以提交反馈帮助改进。</p>
+          <a href="#">了解提问规则 →</a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    原型 V3 · 问答优先版 —— 搜索即首页：大搜索 + 「每个答案都有出处」的可信叙事前置；
+    顶部轻导航（问答/文档库/治理中心）；答案卡展示逐条引用 + 反馈按钮。
+    适合以问答为主要消费方式的普通用户；P1-9 问答体验补全可与此方向合流。
+  </footer>
+</div>
+
+<script>
+  function setW(mode) {
+    const wrap = document.getElementById('viewportWrap');
+    const vw = document.getElementById('vw');
+    const btns = document.querySelectorAll('.checkbar button');
+    btns.forEach(b => b.classList.remove('on'));
+    const map = { narrow: ['375px', '窄'], mid: ['900px', '中'], wide: ['1280px', '宽'], full: ['100%', '全屏'] };
+    wrap.style.maxWidth = map[mode][0];
+    vw.textContent = map[mode][1] + ' · 视口 ' + window.innerWidth + 'px';
+    event.target.classList.add('on');
+  }
+  window.addEventListener('resize', () => {
+    document.getElementById('vw').textContent = '视口 ' + window.innerWidth + 'px';
+  });
+  document.getElementById('vw').textContent = '视口 ' + window.innerWidth + 'px';
+</script>
+</body>
+</html>

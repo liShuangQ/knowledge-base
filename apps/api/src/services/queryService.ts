@@ -15,24 +15,20 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import type { PgPolicyStore, PrincipalContext } from "@kb/policy";
-import { decide, type PdpDecision } from "@kb/policy";
+import type { PrincipalContext } from "@kb/policy";
+import { decide } from "@kb/policy";
 import {
   buildEvidencePack,
   getManifest,
   getActiveGeneration,
-  hybridSearch,
   physicalIndexName,
-  rerankCandidates,
-  verifyClaimSupport,
   CrossEncoderReranker,
   RETRIEVAL_PIPELINE_VERSION,
   type EvidenceItem,
   type GenerationRow,
-  type HybridSearchDeps,
-  type OpenSearchClient,
   type RecallCandidate,
   type RerankProvider,
+  type RetrievalStrategy,
 } from "@kb/retrieval";
 import {
   DeterministicMockGenerator,
@@ -41,31 +37,37 @@ import {
   type GenerationDraft,
 } from "./generationService.js";
 import { GENERATION_PIPELINE_VERSION } from "./generationVersion.js";
-import { gateWikiClaims, type WikiServiceDeps } from "./wikiService.js";
 import {
   DEFAULT_SPACE_ID,
   spacesOfDocuments,
   type DocumentSpace,
 } from "./spaceService.js";
 import {
+  gateCandidates,
+  rerankGatedCandidates,
+  retrieveCandidatesWithWiki,
+  toWikiContextItems,
+  verifyDraftClaims,
+  verifyDraftConflicts,
+  type RagCoreDeps,
+  type VerifiedClaim,
+  type WikiContextItem,
+} from "./ragService.js";
+import {
   buildQueryCacheKey,
   type SecureQueryCache,
 } from "../lib/secureCache.js";
-import { scanInjection, hasInjection } from "../lib/injectionGuard.js";
+import { hasInjection } from "../lib/injectionGuard.js";
 import type { ActiveSpan, Tracer } from "@kb/telemetry";
 import { metrics as tm } from "@kb/telemetry";
-import { searchWikiClaims, RRF_K } from "@kb/retrieval";
 
-export interface QueryServiceDeps {
-  pool: Pool;
-  search: HybridSearchDeps;
-  store: PgPolicyStore;
+export type { VerifiedClaim, WikiContextItem } from "./ragService.js";
+export { gateByDomain, gateByManifest, gateByPdp } from "./ragService.js";
+
+export interface QueryServiceDeps extends RagCoreDeps {
   generator: GenerationProvider;
-  reranker?: RerankProvider;
   /** Step 8 安全查询缓存（缺省不缓存；由 app.ts 按环境构造注入） */
   cache?: SecureQueryCache;
-  /** Step 9 Wiki 依赖（claim 召回 + 查询期精确门 + 回查 raw）；缺省禁用 */
-  wiki?: WikiServiceDeps;
   /** Step 12 可观测：span 树（retrieval→gates→rerank→evidence→generation→verify） */
   tracer?: Tracer;
   /**
@@ -77,17 +79,6 @@ export interface QueryServiceDeps {
     principal: PrincipalContext,
     question: string,
   ) => Promise<RecallCandidate[]>;
-}
-
-/** 响应中的 Wiki 导航上下文（§7.4：可附加，但不得单独支撑事实引用） */
-export interface WikiContextItem {
-  claim_id: string;
-  page_id: string;
-  entity_name: string;
-  /** 交集投影：可见页面全部 claim 才给标题（敏感实体名防泄露） */
-  page_title: string | null;
-  text: string;
-  sources: { doc_id: string; version_id: string }[];
 }
 
 /** 查询阶段（SSE 安全进度事件只允许这些枚举值，不含任何内容） */
@@ -105,11 +96,10 @@ export interface QueryRequestInput {
   asOf?: string;
   /** 业务域过滤（Step 7 复核反馈）：只在该业务域文档内检索作答；缺省不限 */
   domain?: string;
-}
-
-export interface VerifiedClaim {
-  text: string;
-  evidence_ids: string[];
+  /** 检索策略：auto=BM25+kNN 混合；keyword=仅 BM25；semantic=仅 kNN */
+  strategy?: RetrievalStrategy;
+  /** 是否启用 Wiki 辅助（默认 true；Wiki 仍只作导航/回查，不单独支撑事实引用） */
+  includeWiki?: boolean;
 }
 
 export interface QueryResponse {
@@ -134,6 +124,8 @@ export interface QueryResponse {
   wiki: WikiContextItem[];
   meta: {
     route: "exact" | "semantic";
+    strategy: RetrievalStrategy;
+    wiki_enabled: boolean;
     principal_id: string;
     tenant_id: string;
     authz_generation: number;
@@ -199,6 +191,8 @@ export async function runQuery(
   if (Number.isNaN(asOf.getTime())) {
     throw new QueryInputError("as_of 必须是 YYYY-MM-DD");
   }
+  const strategy = input.strategy ?? "auto";
+  const includeWiki = input.includeWiki !== false;
 
   // ---- 安全缓存（Step 8，§6.5）：先取索引代际（键成分），命中即同权限面重放 ----
   // 撤权/删除/ACL 变更 → bumpTenantAuthzGeneration → principal.authz_generation
@@ -214,6 +208,8 @@ export async function runQuery(
         indexGeneration: generation?.generation_id ?? null,
         model: deps.generator.model,
         rerankProvider: deps.reranker?.provider ?? "none",
+        strategy,
+        includeWiki,
       })
     : undefined;
   if (cache && cacheKey) {
@@ -228,6 +224,8 @@ export async function runQuery(
   const resp = await executeQuery(deps, principal, input, {
     asOf,
     generation,
+    strategy,
+    includeWiki,
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
@@ -271,6 +269,8 @@ async function executeQuery(
   ctx: {
     asOf: Date;
     generation: GenerationRow | null;
+    strategy: RetrievalStrategy;
+    includeWiki: boolean;
     onProgress?: (stage: QueryStage) => void;
     signal?: AbortSignal;
   },
@@ -293,105 +293,47 @@ async function executeQuery(
   // ---- 检索（第 2 道在 hybridSearch 内）----
   checkAborted(ctx.signal);
   progress("retrieving");
-  const search = await span("query.retrieval", {}, async (a) => {
-    const r = await hybridSearch(deps.search, {
-      question: input.question,
-      principal: {
-        principal_id: principal.principal_id,
-        group_ids: principal.group_ids,
-        tenant_id: principal.tenant_id,
-      },
-      asOf: ctx.asOf,
-    });
-    a.setAttribute("bm25_recalls", r.recalls.bm25);
-    a.setAttribute("vector_recalls", r.recalls.vector);
-    a.setAttribute("candidates", r.candidates.length);
-    return r;
-  });
-
-  // ---- Step 9：Wiki claim 召回（§7.2 W 路）----
-  // claim 命中 → 查询期精确门（全部必需来源 PDP + manifest 版本终审）→
-  // 沿 source_refs 回查 raw chunk 并入候选池（Wiki 是导航与召回信号，
-  // 最终事实引用永远来自原文证据，§7.4）
-  let wikiContext: WikiContextItem[] = [];
-  let wikiRecalls = 0;
-  let mergedCandidates = search.candidates;
-  if (deps.wiki && ctx.generation) {
-    const wikiHits = await searchWikiClaims(deps.search.os, {
-      question: input.question,
-      principal: {
-        principal_id: principal.principal_id,
-        group_ids: principal.group_ids,
-        tenant_id: principal.tenant_id,
-      },
-      asOf: ctx.asOf,
-    });
-    wikiRecalls = wikiHits.length;
-    if (wikiHits.length > 0) {
-      const gated = await gateWikiClaims(deps.wiki, principal, wikiHits);
-      wikiContext = gated.slice(0, 5).map((g) => ({
-        claim_id: g.claim_id,
-        page_id: g.page_id,
-        entity_name: g.entity_name,
-        page_title: g.page_title,
-        text: g.text,
-        sources: g.required.map((r) => ({
-          doc_id: r.doc_id,
-          version_id: r.version_id,
-        })),
-      }));
-      mergedCandidates = await backfillWikiSourceChunks(
-        deps.search.os,
-        physicalIndexName(ctx.generation.generation_id),
-        search.candidates,
-        gated,
-      );
-    }
-  }
-
-  // ---- Step 13（实验）：图候选增强（默认不装配；注入候选仍过后续全部门）----
-  if (deps.augmentCandidates) {
-    const extra = await deps.augmentCandidates(principal, input.question);
-    if (extra.length > 0) {
-      const seen = new Set(mergedCandidates.map((c) => c.chunkId));
-      mergedCandidates = [
-        ...mergedCandidates,
-        ...extra.filter((c) => !seen.has(c.chunkId)),
-      ];
-    }
-  }
-
-  // ---- 第 3 道：manifest 版本终审（current/fallback；blocked/无 manifest 一律拒）----
-  const versionGated = await gateByManifest(
-    deps.pool,
-    principal.tenant_id,
-    mergedCandidates,
-  );
-
-  // ---- 第 3 道：PDP 批量复核（deny 优先；未明确允许即拒绝）----
-  const pdpAllowed = await span(
-    "query.pdp_gate",
-    { in_candidates: versionGated.length },
+  const retrieved = await span(
+    "query.retrieval",
+    {
+      strategy: ctx.strategy,
+      include_wiki: ctx.includeWiki,
+    },
     async (a) => {
-      const allowed = await gateByPdp(deps, principal, versionGated);
-      const denied = versionGated.length - allowed.length;
-      a.setAttribute("denied", denied);
-      if (denied > 0) tm.aclDenied.inc({}, denied);
+      const result = await retrieveCandidatesWithWiki(deps, principal, {
+        question: input.question,
+        asOf: ctx.asOf,
+        strategy: ctx.strategy,
+        includeWiki: ctx.includeWiki,
+        augmentCandidates: deps.augmentCandidates,
+      });
+      a.setAttribute("bm25_recalls", result.search.recalls.bm25);
+      a.setAttribute("vector_recalls", result.search.recalls.vector);
+      a.setAttribute("candidates", result.candidates.length);
+      a.setAttribute("wiki_recalls", result.wikiRecalls);
+      return result;
+    },
+  );
+  const search = retrieved.search;
+  const wikiContext = toWikiContextItems(retrieved.wikiClaims);
+  const wikiRecalls = retrieved.wikiRecalls;
+
+  // ---- 第 3 道：manifest 版本终审 + PDP 批量复核 + 业务域过滤 ----
+  progress("gating");
+  const gated = await span(
+    "query.pdp_gate",
+    { in_candidates: retrieved.candidates.length },
+    async (a) => {
+      const allowed = await gateCandidates(
+        deps,
+        principal,
+        retrieved.candidates,
+        input.domain,
+      );
+      a.setAttribute("out_candidates", allowed.length);
       return allowed;
     },
   );
-  progress("gating");
-
-  // ---- 业务域过滤（Step 7 复核反馈）：授权门之后、重排之前按 PG 业务域收敛候选。
-  // 只删候选不引入新候选（不改变授权面）；业务域未下推 OS 索引，走 PG 批量事实 ----
-  const domainFiltered = input.domain
-    ? await gateByDomain(
-        deps.pool,
-        principal.tenant_id,
-        pdpAllowed,
-        input.domain,
-      )
-    : pdpAllowed;
 
   // ---- 重排（只改变已授权候选顺序，不引入新候选）----
   checkAborted(ctx.signal); // 重排前：断连则不进入重排/生成等昂贵阶段
@@ -399,16 +341,7 @@ async function executeQuery(
   const rerank = await span(
     "query.rerank",
     { provider: deps.reranker?.provider ?? "deterministic" },
-    () =>
-      rerankCandidates(
-        {
-          question: search.normalized.normalized,
-          terms: search.normalized.terms,
-          codes: search.normalized.codes,
-          candidates: domainFiltered,
-        },
-        deps.reranker ? { provider: deps.reranker } : {},
-      ),
+    () => rerankGatedCandidates(deps, search.normalized.normalized, gated),
   );
 
   // ---- 证据包（父块扩展/去重/多样性/预算/冲突标记）----
@@ -438,6 +371,8 @@ async function executeQuery(
 
   const baseMeta: QueryResponse["meta"] = {
     route: search.route,
+    strategy: retrieved.strategy,
+    wiki_enabled: retrieved.wikiEnabled,
     principal_id: principal.principal_id,
     tenant_id: principal.tenant_id,
     authz_generation: principal.authz_generation,
@@ -522,47 +457,13 @@ async function executeQuery(
   checkAborted(ctx.signal); // 校验前：断连则不再跑确定性校验与落库
   progress("verifying");
   const verifyT0 = Date.now();
-  const byId = new Map(evidence.map((e) => [e.evidence_id, e]));
-  const claims: VerifiedClaim[] = [];
   // 模型自报缺口先过注入防线（free text 进用户可见 gaps 的唯一来源）
-  const gaps: string[] = draft.missing_evidence.filter((m) => !hasInjection(m));
-  let dropped = 0;
-  for (const claim of draft.claims) {
-    // evidence_id 必须存在且属于本次证据包（未知/越权 id 一律不进答案）
-    const cited = claim.evidence_ids
-      .map((id) => byId.get(id))
-      .filter((e): e is EvidenceItem => Boolean(e));
-    if (cited.length === 0) {
-      dropped += 1;
-      gaps.push(`claim 引用的证据不在本次证据包内，已删除。`);
-      continue;
-    }
-    // Step 8 注入防线（§12.1）：claim 命中注入模式 → 确定性删除（不劝阻、不过滤改写）
-    const injected = scanInjection(claim.text);
-    if (injected.length > 0) {
-      dropped += 1;
-      gaps.push(
-        `claim 命中疑似提示注入模式（${injected.map((m) => m.pattern_id).join("、")}），已删除。`,
-      );
-      continue;
-    }
-    // 数值/编号支持度校验（verify.ts：代码执行，不交给模型）
-    const violations = verifyClaimSupport(
-      claim.text,
-      cited.map((e) => `${e.context_prefix}\n${e.text}`),
-    );
-    if (violations.length > 0) {
-      dropped += 1;
-      gaps.push(
-        `claim 含证据未覆盖的${violations[0]!.kind === "number" ? "数值" : "编号"}（${violations.map((v) => v.token).join("、")}），已删除。`,
-      );
-      continue;
-    }
-    claims.push({
-      text: claim.text,
-      evidence_ids: cited.map((e) => e.evidence_id),
-    });
-  }
+  const initialGaps = draft.missing_evidence.filter((m) => !hasInjection(m));
+  const { claims, gaps, dropped } = verifyDraftClaims(
+    draft.claims,
+    evidence,
+    initialGaps,
+  );
 
   // 冲突：证据包内的版本过渡冲突 + 模型上报（id 校验通过才保留）
   const conflicts: QueryResponse["conflicts"] = [];
@@ -577,15 +478,7 @@ async function executeQuery(
         .map((e) => e.evidence_id),
     });
   }
-  for (const c of draft.conflicts) {
-    if (hasInjection(c.description)) continue; // 注入防线：描述命中即整条丢弃
-    if (
-      c.evidence_ids.length > 0 &&
-      c.evidence_ids.every((id) => byId.has(id))
-    ) {
-      conflicts.push(c);
-    }
-  }
+  conflicts.push(...verifyDraftConflicts(draft.conflicts, evidence));
 
   // 降级优先于 partial/answer 判定：只要有降级标记就走 degraded 模式，
   // 让 UI/评测/反馈口径都能单列（P1-8 防污染质量基线）；拒答语义不受影响
@@ -674,134 +567,6 @@ async function withEvidenceSpace(
 }
 
 // ---------------------------------------------------------------------------
-// Step 9：Wiki 命中回查 raw（沿 source_refs 把来源 chunk 并入候选池）
-// ---------------------------------------------------------------------------
-
-/** Wiki 回查补位分：低于任何 RRF 命中（1/(k+1)≈0.0164），高于 0；
- *  只补召回缺口，不与 raw 直接命中抢排名（重排阶段统一再排） */
-const WIKI_BACKFILL_SCORE = 1 / (RRF_K + 200);
-
-/**
- * 回查 raw：按 claim 必需来源的 chunk_ids 从当前代际物理索引 mget，
- * 仅接受 state=active 的 chunk；与 raw 候选按 chunkId 去重（保留原候选）。
- * 这些 chunk 与 raw 候选走完全相同的 manifest/PDP/重排/证据包路径（纵深防御）。
- */
-async function backfillWikiSourceChunks(
-  os: OpenSearchClient,
-  physicalIndex: string,
-  rawCandidates: RecallCandidate[],
-  wikiClaims: Awaited<ReturnType<typeof gateWikiClaims>>,
-): Promise<RecallCandidate[]> {
-  const chunkIds = [
-    ...new Set(
-      wikiClaims.flatMap((g) => g.required.flatMap((r) => r.chunk_ids)),
-    ),
-  ].slice(0, 100);
-  if (chunkIds.length === 0) return rawCandidates;
-  const sources = await os.mget(physicalIndex, chunkIds);
-  const existing = new Set(rawCandidates.map((c) => c.chunkId));
-  const merged = [...rawCandidates];
-  for (const src of sources) {
-    if (!src || src["state"] !== "active") continue;
-    const chunkId = String(src["chunk_id"] ?? "");
-    if (!chunkId || existing.has(chunkId)) continue;
-    existing.add(chunkId);
-    merged.push({
-      docId: String(src["doc_id"] ?? ""),
-      versionId: String(src["version_id"] ?? ""),
-      chunkId,
-      parentChunkId: (src["parent_chunk_id"] as string | null) ?? null,
-      bm25Score: null,
-      vectorScore: null,
-      rrfScore: WIKI_BACKFILL_SCORE,
-      source: src,
-    });
-  }
-  return merged;
-}
-
-// ---------------------------------------------------------------------------
-// 第 3 道实现：manifest 版本终审 + PDP 批量复核
-// ---------------------------------------------------------------------------
-
-/** manifest 终审：版本 ∈ {current, fallback} 且未阻断；无 manifest fail closed */
-export async function gateByManifest(
-  pool: Pool,
-  tenantId: string,
-  candidates: RecallCandidate[],
-): Promise<RecallCandidate[]> {
-  const docIds = [...new Set(candidates.map((c) => c.docId))];
-  const manifests = new Map<
-    string,
-    { allowed: Set<string>; blocked: boolean }
-  >();
-  for (const docId of docIds) {
-    const m = await getManifest(pool, tenantId, docId);
-    manifests.set(
-      docId,
-      m
-        ? {
-            allowed: new Set(
-              [m.current_version_id, m.fallback_version_id].filter(
-                (v): v is string => Boolean(v),
-              ),
-            ),
-            blocked: m.blocked,
-          }
-        : { allowed: new Set(), blocked: true }, // 无 manifest 视为不可见
-    );
-  }
-  return candidates.filter((c) => {
-    const m = manifests.get(c.docId);
-    return m && !m.blocked && m.allowed.has(c.versionId);
-  });
-}
-
-/** PDP 批量复核：decideBatch + resourceFactsBatch；deny 优先、未明确允许即拒绝 */
-export async function gateByPdp(
-  deps: QueryServiceDeps,
-  principal: PrincipalContext,
-  candidates: RecallCandidate[],
-): Promise<RecallCandidate[]> {
-  const docIds = [...new Set(candidates.map((c) => c.docId))];
-  if (docIds.length === 0) return [];
-  const facts = await deps.store.resourceFactsBatch(
-    principal.tenant_id,
-    docIds,
-  );
-  const decisions = new Map<string, PdpDecision>();
-  for (const docId of docIds) {
-    decisions.set(
-      docId,
-      decide(
-        principal,
-        { tenant_id: principal.tenant_id, doc_id: docId, action: "read" },
-        facts.get(docId)!,
-      ),
-    );
-  }
-  return candidates.filter((c) => decisions.get(c.docId)?.decision === "allow");
-}
-
-/** 业务域收敛：只保留 source_document.domain === domain 的候选（域为空即不匹配） */
-export async function gateByDomain(
-  pool: Pool,
-  tenantId: string,
-  candidates: RecallCandidate[],
-  domain: string,
-): Promise<RecallCandidate[]> {
-  const docIds = [...new Set(candidates.map((c) => c.docId))];
-  if (docIds.length === 0) return [];
-  const { rows } = await pool.query<{ doc_id: string }>(
-    `SELECT doc_id FROM source_document
-      WHERE tenant_id = $1 AND doc_id = ANY($2) AND domain = $3`,
-    [tenantId, docIds, domain],
-  );
-  const allowed = new Set(rows.map((r) => r.doc_id));
-  return candidates.filter((c) => allowed.has(c.docId));
-}
-
-// ---------------------------------------------------------------------------
 // 持久化（query_run 骨架 + 证据账本；不含问题/答案原文）
 // ---------------------------------------------------------------------------
 
@@ -816,8 +581,9 @@ async function persistRun(
     await client.query(
       `INSERT INTO query_run (id, tenant_id, principal_id, route, mode, refusal_reason,
           generation_id, retrieval_version, rerank_provider, model, evidence_count,
-          claim_count, dropped_claims, recalls, answer_hash)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`,
+          claim_count, dropped_claims, recalls, answer_hash,
+          retrieval_strategy, include_wiki)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17)`,
       [
         resp.query_id,
         principal.tenant_id,
@@ -834,6 +600,8 @@ async function persistRun(
         resp.meta.dropped_claims,
         JSON.stringify(resp.meta.recalls),
         resp.answer_hash,
+        resp.meta.strategy,
+        resp.meta.wiki_enabled,
       ],
     );
     for (const e of resp.evidence) {

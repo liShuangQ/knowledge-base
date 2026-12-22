@@ -149,9 +149,10 @@
 └─ telemetry/runSummary.ts    <span class="note">运行摘要（id/计数，无内容）</span>
 apps/api/src/
 ├─ services/
-│  ├─ <span class="hl">agentService.ts</span>         <span class="note">编排：四工具构建→循环→终局验证→审计；baseURL 补 /v1（:803-807）</span>
+│  ├─ <span class="hl">agentService.ts</span>         <span class="note">编排：四工具构建→循环→终局验证→审计；baseURL 补 /v1</span>
 │  ├─ agentProvider.ts        <span class="note">确定性 mock 网关（缺省基线）</span>
-│  └─ queryService.ts         <span class="note">复用第 3/4/5 道门（gateByManifest/PDP/verify）</span>
+│  ├─ ragService.ts           <span class="note">共享候选召回/门控/重排/校验（普通查询与 Agent 共用）</span>
+│  └─ queryService.ts         <span class="note">直接查询编排；证据打开复用</span>
 └─ routes/agent.ts            <span class="note">POST /agent/query · /agent/query/stream（SSE）</span>
 infra/migrations/
 └─ 017_agent.sql              <span class="note">query_run.route CHECK 增加 'agent'（唯一 DB 变更）</span></div>
@@ -192,13 +193,14 @@ infra/migrations/
         AgentLoop 全程只见协议中立结构，切换协议（<span class="mono">AGENT_API=responses</span>）只是换一个适配器实例。
       </p>
       <div class="callout decision">
-        <div class="callout-title">踩坑记录：openai 4.x 的 Fetch 类型绑定了 node-fetch@2</div>
+        <div class="callout-title">踩坑记录：openai 4.x 的 Fetch 类型绑定了 node-fetch@2（历史；2026-12-20 已升级 openai 7.80）</div>
         <p>
           构建期 TS 报"全局 <span class="mono">Response</span> 不能赋给 <span class="mono">Fetch</span>"。
           根因：openai 4.x 的 <span class="mono">ClientOptions.fetch</span> 类型解析到传递依赖
-          <span class="mono">@types/node-fetch@2</span> 的 Response（为 Node&lt;18 兼容保留），与 Node 20 全局 undici Response
+          <span class="mono">@types/node-fetch@2</span> 的 Response（为 Node&lt;18 兼容保留），与 Node 26 全局 undici Response
           <b>结构不兼容</b>（缺 buffer/size/textConverted 字段）。运行时毫无问题——官方客户端在 Node≥18 直接用全局 fetch——
           纯类型层错位。解法：测试侧 <span class="mono">toTransport()</span> 一层类型转换，业务代码照常传全局 fetch。
+          2026-12-20 已升级 <span class="mono">openai</span> 7.80 与 Zod 4，该 4.x 类型错位不再触发；测试 helper 保留用于 mock transport 注入。
           这也是"注入 fetch 假 transport"方案的副产物：契约测试不依赖任何网络。
         </p>
       </div>
@@ -366,28 +368,28 @@ infra/migrations/
         <table>
           <thead><tr><th>工具</th><th>做什么</th><th>安全实现</th></tr></thead>
           <tbody>
-            <tr><td><span class="mono">search_raw</span></td><td>BM25（信息检索的经典词频打分算法）+向量混合检索原文，返回 evidence_id+摘录（≤400 字符）</td><td>复用五道门：hybridSearch 内置 ACL 预过滤（第 2 道）→ gateByManifest 版本终审 + gateByPdp（第 3 道）→ 业务域过滤 → buildEvidencePack；全文留在服务端证据仓，模型只见摘录</td></tr>
-            <tr><td><span class="mono">search_wiki</span></td><td>检索已发布 Wiki claim（导航线索）</td><td>searchWikiClaims + gateWikiClaims（claim 级精确门，Step 9）；<b>claim 文本不进证据账本</b>——Wiki 不能单独支撑事实引用（§7.4），终局校验只认 search_raw 返回的 evidence_id</td></tr>
+            <tr><td><span class="mono">search_raw</span></td><td>按请求的 <span class="mono">strategy</span>（auto=BM25+向量，keyword=仅 BM25，semantic=仅向量）检索原文，重排后返回 evidence_id+摘录（≤400 字符）</td><td>复用五道门：hybridSearch 内置 ACL 预过滤（第 2 道）→ manifest 版本终审 + PDP 复核（第 3 道）→ 业务域过滤 → 重排 → buildEvidencePack；全文留在服务端证据仓，模型只见摘录</td></tr>
+            <tr><td><span class="mono">search_wiki</span></td><td>检索已发布 Wiki claim（导航），并回查原文证据</td><td>searchWikiClaims + gateWikiClaims（claim 级精确门，Step 9）→ 回查必需来源 raw chunk → 同一套 manifest/PDP/domain 门与重排；<b>Wiki 文本不进证据账本</b>，返回的 evidence_id 均来自回查原文。include_wiki=false 时不注册</td></tr>
             <tr><td><span class="mono">fetch_evidence</span></td><td>取回本 run 已检索证据的完整摘录（≤2000 字符）</td><td><b>每次访问重新授权</b>（§9.5）：PDP decide + manifest 版本终审——撤权/删除/撤版发生在此刻，立即拒绝；证据必须来自本 run 证据仓（伪造 id 无效）</td></tr>
-            <tr><td><span class="mono">query_business_api</span></td><td>查询实时业务事实（GET JSON）</td><td><b>白名单制 fail closed</b>：<span class="mono">AGENT_BUSINESS_API</span> JSON 未配置即不注册（对模型等价不存在）；端点枚举、参数只允许字符串键值（≤64/200 字符）、超时取 min(端点, 剩余 deadline)、响应截 64KB；evidence_id=<span class="mono">ev:api:&lt;endpoint&gt;:&lt;sha256(url)[:12]&gt;</span>，结果进账本可被引用</td></tr>
+            <tr><td><span class="mono">query_business_api</span></td><td>查询实时业务事实（GET JSON）</td><td><b>白名单制 fail closed</b>：<span class="mono">AGENT_BUSINESS_API</span> JSON 未配置即不注册（对模型等价不存在）；端点枚举、参数只允许字符串键值（≤64/200 字符）、超时取 min(端点, 剩余 deadline)、响应截 64KB；<b>结果仅作线索，不产出 evidence_id</b>，事实引用必须使用 search_raw / search_wiki 回查的原文证据</td></tr>
           </tbody>
         </table>
       </div>
 
       <h2 data-kicker="Walkthrough">运转流程：一次 /agent/query 逐步发生了什么</h2>
       <div class="timeline">
-        <div class="timeline-item"><b>① 认证与装配</b><span>触发：POST /agent/query（body 与 /query 同 schema）。做：authenticate 解析 principal；按 env 装配网关（mock 或 openai 适配器，baseURL 补 /v1）与四工具注册表。状态：AGENT_HARNESS_VERSION="0.1.0" 的运行就绪。失败：openai 模式缺 BASE_URL/API_KEY/MODEL 任一 → 启动时已 fail closed，根本到不了这里。</span></div>
+        <div class="timeline-item"><b>① 认证与装配</b><span>触发：POST /agent/query（body 与 /query 同 schema，含 strategy/include_wiki）。做：authenticate 解析 principal；按 env 装配网关（mock 或 openai 适配器，baseURL 补 /v1）与工具注册表；include_wiki=false 时不注册 search_wiki。状态：AGENT_HARNESS_VERSION="0.1.0" 的运行就绪。失败：openai 模式缺 BASE_URL/API_KEY/MODEL 任一 → 启动时已 fail closed，根本到不了这里。</span></div>
         <div class="timeline-item"><b>② 预算开局</b><span>做：Budget 按默认/覆盖值构造，<b>先扣终局预留 1 次</b>；deadline（90s）与 AbortSignal（取消信号）挂上。状态：循环可用 7 次模型调用。失败：非法预算（maxModelCalls≤预留）→ 构造期抛错。</span></div>
         <div class="timeline-item"><b>③ 循环：提议 → 授权 → 执行</b><span>做：每轮 reserve → complete（temperature 0）→ settle；工具提议逐个过六段管道，结果回写 transcript、证据入账本；SSE（服务器向浏览器持续推送消息的 HTTP 长连接技术）发 planning/executing/assessing 枚举帧。失败：任一预算维度到顶 / loop_detected / no_new_evidence → 直接收尾。</span></div>
         <div class="timeline-item"><b>④ 终局（正常或降级）</b><span>做：模型不再提议工具 → 终局 JSON；或 finalizeOrDegrade 消费预留 + tools:[] + 降级指令；模型不可用/非法 JSON → finalContent=null 走确定性抽取式兜底。状态：outcome=final 或 degraded。</span></div>
-        <div class="timeline-item"><b>⑤ 第 5 道校验（同构）</b><span>做：verifyClaims——evidence_id 必须在本次账本（伪造/跨 run 一律删除）→ hasInjection 删（agentService.ts:251/381）→ verifyClaimSupport 数值/编号覆盖。失败：claim 删除 + gaps 说明，降级不豁免校验。</span></div>
-        <div class="timeline-item ok"><b>⑥ 落账与审计</b><span>做：证据写 query_evidence、query_run 落 <span class="mono">route='agent'</span>（retrieval_version='agent-harness'）；账本里每次工具执行/拒绝写 security_audit_log（agent.tool.executed|denied，无入参内容）。状态：引用面板/反馈/证据打开全部复用 /query 链路。</span></div>
+        <div class="timeline-item"><b>⑤ 第 5 道校验（共享实现）</b><span>做：verifyDraftClaims——evidence_id 必须在本次账本（伪造/跨 run 一律删除）→ 注入模式删除 → verifyClaimSupport 数值/编号覆盖。失败：claim 删除 + gaps 说明，降级不豁免校验。</span></div>
+        <div class="timeline-item ok"><b>⑥ 落账与审计</b><span>做：证据写 query_evidence、query_run 落 <span class="mono">route='agent'</span>（retrieval_version='agent-harness'，并记录 retrieval_strategy/include_wiki）；账本里每次工具执行/拒绝写 security_audit_log（agent.tool.executed|denied，无入参内容）。状态：引用面板/反馈/证据打开全部复用 /query 链路。</span></div>
       </div>
 
       <h2 data-kicker="Agent API">应用层：/agent/query 与 SSE，一切落账</h2>
       <h3>请求与响应：meta.agent 字段表</h3>
       <p>
-        <span class="mono">POST /agent/query</span>（body：<span class="mono">{question, as_of?, domain?}</span>）
+        <span class="mono">POST /agent/query</span>（body：<span class="mono">{question, as_of?, domain?, strategy?, include_wiki?}</span>）
         返回结构兼容 QueryResponse 并扩展 <span class="mono">meta.agent</span>：
       </p>
       <div class="table-wrap">
@@ -403,6 +405,7 @@ infra/migrations/
             <tr><td class="mono">cost_estimate_usd</td><td>费用估算（rates 计算）</td></tr>
             <tr><td class="mono">tools</td><td>本次注册的工具名列表</td></tr>
             <tr><td class="mono">harness_version / provider</td><td>harness 版本（"0.1.0"）与 provider 标识</td></tr>
+            <tr><td class="mono">strategy / wiki_enabled</td><td>本次检索策略与 Wiki 辅助是否启用（顶层 meta 同步返回）</td></tr>
           </tbody>
         </table>
       </div>
@@ -416,11 +419,13 @@ infra/migrations/
         <span class="mono">progress</span> 事件只含阶段枚举（planning/executing/assessing/synthesizing/verifying/degraded 六阶段），
         答案正文只在终局 <span class="mono">result</span> 事件出现，且与 POST 走同一个 <span class="mono">runAgentQuery</span>——
         不存在绕过终局验证的流式通道。用户断连即 AbortSignal 取消，预算立即停止。
-        Web UI 目前只调 POST /query，/agent 是 API 面（Web 端 Agent 视图按需求排期）。
+        Web 问答页通过 SSE 调用 <span class="mono">/query/stream</span>；勾选“深度回答”后改为
+        <span class="mono">/agent/query/stream</span>，并可同时选择检索方式与 Wiki 辅助。
       </p>
       <h3>系统 prompt 的三条硬规则</h3>
       <p>
         系统 prompt（发给大模型的输入指令文本）只约定协议不承诺权限：<b>禁虚构 evidence_id</b>（引用必须在账本内，校验兜底）；
+        若工具列表提供 <span class="mono">search_wiki</span>，可用于获取 Wiki 导航并回查原文证据；
         <b>同参不重复调用</b>（循环检测兜底）；<b>终局输出严格 JSON</b> claims/coverage/conflicts/missing_evidence
         （非法 JSON 走确定性抽取兜底）。每条规则在代码层都有对应的确定性执行——prompt 是给模型的说明书，不是安全边界。
       </p>
@@ -548,7 +553,9 @@ infra/migrations/
       <div class="footer">
         <p><b>对应提交：</b><span class="mono">a88f9b4 step(10): 自研 Harness 与有界 Agentic RAG——官方 openai 包适配/预算预占/循环降级/工具授权/transcript 账本分离/Agent API 与 SSE</span>；哈希回填同批。</p>
         <p><b>关键文件：</b><span class="mono">packages/agent-harness/</span>（model/runtime/tools/providers/telemetry 五模块 + 39 项单元测试）、<span class="mono">apps/api/src/services/agentService.ts</span>（编排+四工具+终局验证+审计）、<span class="mono">apps/api/src/services/agentProvider.ts</span>（确定性 mock 网关）、<span class="mono">apps/api/src/routes/agent.ts</span>（POST+SSE）、<span class="mono">infra/migrations/017_agent.sql</span>、<span class="mono">apps/api/Dockerfile</span>（构建链补 harness）、<span class="mono">apps/api/test/agent-{security,budget,e2e}.test.ts</span>。</p>
-        <p>本页事实来源：真实代码勘误（2026-11）。</p>
+        <p>本页事实来源：真实代码勘误（2026-11）。
+        2026-12-20 勘误：<span class="mono">openai</span> 4.x → 7.80、Zod 3 → 4；Node 20 → 26；旧 4.x Fetch 类型踩坑保留为历史说明。
+        2026-12-22 勘误：Agent 支持 <span class="mono">strategy/include_wiki</span>；search_raw 走重排；search_wiki 回查原文证据；Web 问答页已接入 SSE 深度查询。</p>
       </div>
     </div>
   </main>

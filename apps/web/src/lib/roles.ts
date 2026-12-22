@@ -70,6 +70,7 @@ export const GOV_SECTIONS: NavItem[] = [
   { href: "/admin/access", label: "授权矩阵", icon: "lock" },
   { href: "/admin/tenants", label: "租户管理", icon: "ops" },
   { href: "/admin/ops", label: "运维", icon: "ops" },
+  { href: "/admin/metrics", label: "运营指标", icon: "chart" },
   { href: "/admin/eval", label: "评测中心", icon: "chart" },
 ];
 

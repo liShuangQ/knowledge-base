@@ -16,10 +16,10 @@ jobs:
 
       - uses: actions/setup-node@0a44ba7841725637a19e28fa30b79a866c81b0a6 # v4.0.4
         with:
-          node-version: 20
+          node-version: 26
 
-      - name: 启用 corepack（pnpm 版本由 packageManager 字段锁定）
-        run: corepack enable
+      - name: 安装 pnpm（Node 26 不再自带 Corepack，版本固定）
+        run: npm install -g pnpm@9.15.0 && pnpm --version
 
       - name: 安装依赖（锁定版本）
         run: pnpm install --frozen-lockfile

@@ -42,7 +42,7 @@ export class ToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
 
   /** 泛型入口：execute 的 args 按 inputSchema 精确推断（z.infer<S>） */
-  register<S extends z.ZodTypeAny>(
+  register<S extends z.ZodType>(
     def: ToolDefinition<S>,
     opts: RegisterToolOptions = {},
   ): void {
@@ -111,7 +111,7 @@ export class ToolRegistry {
         function: {
           name,
           description: entry.def.description,
-          parameters: zodToJsonSchema(entry.def.inputSchema as z.ZodTypeAny),
+          parameters: zodToJsonSchema(entry.def.inputSchema as z.ZodType),
         },
       });
     }

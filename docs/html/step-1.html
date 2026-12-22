@@ -127,8 +127,8 @@
             <tr><td><b>keycloak</b></td><td class="mono">quay.io/keycloak/keycloak:26.0.7</td><td class="mono">8081→8080</td><td>bash <span class="mono">/dev/tcp</span> 原生 GET 发现端点 + <span class="mono">grep "200 OK"</span>，5s/3s/60/30s</td><td>命名卷 <span class="mono">keycloak_data</span>（realm 数据）+ <span class="mono">keycloak_import</span>（渲染后的 realm 文件）</td><td class="mono">keycloak-realm-render: service_completed_successfully</td></tr>
             <tr><td><b>clamav</b></td><td class="mono">clamav/clamav:1.4.3</td><td class="mono">3310→3310</td><td><span class="mono">clamdscan --ping 1</span>，15s/5s/40/60s</td><td class="mono">clamav_sig</td><td>无</td></tr>
             <tr><td><b>ingestion-worker</b></td><td>本地构建（<span class="mono">python:3.12-slim</span>）</td><td>无</td><td>无 HTTP 端点；<span class="mono">psycopg.connect(DATABASE_URL)</span>，15s/5s/20/10s</td><td>无</td><td>postgres healthy、rustfs healthy、clamav <b>service_started</b></td></tr>
-            <tr><td><b>api</b></td><td>本地构建（<span class="mono">node:20-alpine</span>）</td><td class="mono">8080→8080</td><td><span class="mono">wget -qO- :8080/healthz</span>，5s/3s/24/10s</td><td>无</td><td>postgres/opensearch/rustfs/keycloak 均 healthy；clamav 仅 <b>service_started</b></td></tr>
-            <tr><td><b>web</b></td><td>本地构建（<span class="mono">node:20-alpine</span>，Next standalone）</td><td class="mono">3300→3000</td><td><span class="mono">wget -qO- :3000/healthz</span>，5s/3s/24/10s</td><td>无</td><td class="mono">api: service_healthy</td></tr>
+            <tr><td><b>api</b></td><td>本地构建（<span class="mono">node:26-alpine</span>）</td><td class="mono">8080→8080</td><td><span class="mono">wget -qO- :8080/healthz</span>，5s/3s/24/10s</td><td>无</td><td>postgres/opensearch/rustfs/keycloak 均 healthy；clamav 仅 <b>service_started</b></td></tr>
+            <tr><td><b>web</b></td><td>本地构建（<span class="mono">node:26-alpine</span>，Next standalone）</td><td class="mono">3300→3000</td><td><span class="mono">wget -qO- :3000/healthz</span>，5s/3s/24/10s</td><td>无</td><td class="mono">api: service_healthy</td></tr>
           </tbody>
         </table>
       </div>
@@ -307,7 +307,7 @@ Realm 'kb-local' already exists. Import skipped</code></pre>
 
       <h4>api 与 web —— 顶层的两个消费者</h4>
       <p>
-        api 本地构建（多阶段 <span class="mono">node:20-alpine</span>，
+        api 本地构建（多阶段 <span class="mono">node:26-alpine</span>，
         <span class="mono">pnpm --prod deploy /out</span>，以 <span class="mono">node</span> 用户跑
         <span class="mono">dist/server.js</span>）；web 是 Next.js（基于 React 的前端框架）standalone（独立部署产物，自带精简 server）模式，
         注意 <span class="mono">HOSTNAME=0.0.0.0</span> 必须显式设置——
@@ -951,7 +951,7 @@ apps/api/src/
 packages/contracts/
 ├── schemas/*.json                  <span class="note"># 运行时契约副本（document-ir / health / api-error）</span>
 └── index.js · index.d.ts           <span class="note"># 跨语言常量：状态枚举/服务名/依赖名/版本号</span>
-apps/api/Dockerfile · apps/ingestion-worker/Dockerfile · apps/web/Dockerfile   <span class="note"># 三个本地构建镜像（node:20-alpine / python:3.12-slim）</span>
+apps/api/Dockerfile · apps/ingestion-worker/Dockerfile · apps/web/Dockerfile   <span class="note"># 三个本地构建镜像（node:26-alpine / python:3.12-slim）</span>
 Makefile · .env.example             <span class="note"># 治理入口与全量参数表</span></div>
 
       <h2 data-kicker="Verification">验收：真实跑过什么</h2>
@@ -1051,6 +1051,7 @@ $ make typecheck        <span class="c"># exit 0</span></code></pre>
         <p><b>对应提交：</b><span class="mono">017e2c6 step(1): 基础设施、数据库迁移与 API 骨架</span>。</p>
         <p><b>关键文件：</b><span class="mono">infra/compose/docker-compose.yml</span>、<span class="mono">infra/migrations/001–024</span>、<span class="mono">apps/api/src/app.ts</span>、<span class="mono">apps/api/src/lib/checks.ts</span>、<span class="mono">apps/api/src/scripts/migrate-lib.ts</span>、<span class="mono">docs/adr/0002-object-storage-rustfs.md</span>。</p>
         <p>本页改版：v2 深化版（2026-11-18）。本页事实来源：真实代码勘误（2026-11）。
+        2026-12-20 勘误：API/Web 基础镜像由 <span class="mono">node:20-alpine</span> 升级为 <span class="mono">node:26-alpine</span>；Node 26 不再内置 Corepack（Node 自带的包管理器版本切换器），pnpm 9.15.0 改为构建期显式安装。
         2026-11-24 勘误：Keycloak realm 改为首启导入 + 命名卷持久化，新增一次性渲染容器 keycloak-realm-render（ADR-0006 §6，见 <a href="#sec-realm-persist">realm 持久化</a>）；迁移表补 018–020；服务数、迁移数与 <span class="mono">docker-compose.yml</span> / <span class="mono">app.ts</span> 的行号锚点按当前代码校正。
         2026-11-25 勘误：迁移表补 021（空间模型，产品化 P0-2，ADR-0007）；迁移数 20 → 21。
         2026-11-26 勘误：迁移表补 022（文档列表排序索引）与 023（文档标签与自定义元数据），产品化 P0-3；迁移数 21 → 23。

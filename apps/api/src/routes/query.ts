@@ -10,6 +10,7 @@
  *   （runQuery 同一实现），不存在绕过第 5 道的通道。
  */
 import type { FastifyInstance } from "fastify";
+import { RETRIEVAL_STRATEGIES, type RetrievalStrategy } from "@kb/retrieval";
 import { AuthError } from "../plugins/auth.js";
 import { tracer } from "../lib/telemetry.js";
 import {
@@ -25,6 +26,13 @@ export interface QueryRouteOptions {
   deps: QueryServiceDeps;
 }
 
+function parseStrategy(value: unknown): RetrievalStrategy | undefined {
+  return typeof value === "string" &&
+    (RETRIEVAL_STRATEGIES as readonly string[]).includes(value)
+    ? (value as RetrievalStrategy)
+    : undefined;
+}
+
 export async function queryRoutes(
   app: FastifyInstance,
   opts: QueryRouteOptions,
@@ -32,7 +40,13 @@ export async function queryRoutes(
   const { deps } = opts;
 
   app.post<{
-    Body: { question?: unknown; as_of?: unknown; domain?: unknown };
+    Body: {
+      question?: unknown;
+      as_of?: unknown;
+      domain?: unknown;
+      strategy?: unknown;
+      include_wiki?: unknown;
+    };
   }>(
     "/query",
     {
@@ -45,6 +59,8 @@ export async function queryRoutes(
             question: { type: "string", minLength: 2, maxLength: 500 },
             as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             domain: { type: "string", minLength: 1, maxLength: 255 },
+            strategy: { type: "string", enum: [...RETRIEVAL_STRATEGIES] },
+            include_wiki: { type: "boolean" },
           },
           additionalProperties: false,
         },
@@ -59,6 +75,8 @@ export async function queryRoutes(
         typeof req.body.domain === "string" && req.body.domain.trim()
           ? req.body.domain.trim()
           : undefined;
+      const strategy = parseStrategy(req.body.strategy);
+      const includeWiki = req.body.include_wiki !== false;
       try {
         const resp = await tracer.withSpan(
           "http.query",
@@ -72,6 +90,8 @@ export async function queryRoutes(
               question,
               asOf,
               domain,
+              strategy,
+              includeWiki,
             }),
         );
         // 日志不落问题/答案/证据内容（硬规则 8）；只记模式与计数
@@ -80,6 +100,8 @@ export async function queryRoutes(
             query_id: resp.query_id,
             mode: resp.mode,
             route: resp.meta.route,
+            strategy: resp.meta.strategy,
+            wiki_enabled: resp.meta.wiki_enabled,
             evidence: resp.evidence.length,
             claims: resp.claims.length,
             cache_hit: resp.meta.cache_hit === true,
@@ -99,7 +121,13 @@ export async function queryRoutes(
   // Step 8：SSE 流式查询。问题走 POST body（不进 URL/访问日志）；
   // 终局验证前只有 progress 阶段事件（枚举值）；result 与 POST /query 同源同校验。
   app.post<{
-    Body: { question?: unknown; as_of?: unknown; domain?: unknown };
+    Body: {
+      question?: unknown;
+      as_of?: unknown;
+      domain?: unknown;
+      strategy?: unknown;
+      include_wiki?: unknown;
+    };
   }>(
     "/query/stream",
     {
@@ -114,6 +142,8 @@ export async function queryRoutes(
             question: { type: "string", minLength: 2, maxLength: 500 },
             as_of: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             domain: { type: "string", minLength: 1, maxLength: 255 },
+            strategy: { type: "string", enum: [...RETRIEVAL_STRATEGIES] },
+            include_wiki: { type: "boolean" },
           },
           additionalProperties: false,
         },
@@ -128,6 +158,8 @@ export async function queryRoutes(
         typeof req.body.domain === "string" && req.body.domain.trim()
           ? req.body.domain.trim()
           : undefined;
+      const strategy = parseStrategy(req.body.strategy);
+      const includeWiki = req.body.include_wiki !== false;
       reply.hijack();
       reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -151,7 +183,7 @@ export async function queryRoutes(
         const resp = await runQuery(
           deps,
           principal,
-          { question, asOf, domain },
+          { question, asOf, domain, strategy, includeWiki },
           // SSE 安全进度：只发阶段枚举（QueryStage），内容一律不进中间事件
           {
             onProgress: (stage) => send("progress", { stage }),
@@ -164,6 +196,8 @@ export async function queryRoutes(
             query_id: resp.query_id,
             mode: resp.mode,
             route: resp.meta.route,
+            strategy: resp.meta.strategy,
+            wiki_enabled: resp.meta.wiki_enabled,
             evidence: resp.evidence.length,
             claims: resp.claims.length,
             cache_hit: resp.meta.cache_hit === true,

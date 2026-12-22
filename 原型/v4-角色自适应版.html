@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>原型 V4 · 角色自适应版（方案A演示：同一应用，两种落地）</title>
+<style>
+  :root {
+    --violet: #635bff;
+    --violet-deep: #5851ea;
+    --navy: #0a2540;
+    --haze: #f6f9fc;
+    --card: #ffffff;
+    --cyan: #00d4ff;
+    --grid: rgba(99,91,255,0.10);
+    --ink-soft: #4f5b76;
+    --line: rgba(10,37,64,0.10);
+    --ok: #0e7a5f;
+    --info: #1a6dd6;
+    --warn: #a05f00;
+    --danger: #c03434;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, 'Segoe UI', system-ui, sans-serif;
+    background: var(--haze); color: var(--navy); font-size: 14px; line-height: 1.6;
+  }
+  a { color: inherit; text-decoration: none; }
+
+  /* ===== 演示控制条（原型专属，非产品 UI） ===== */
+  .checkbar {
+    position: sticky; top: 0; z-index: 99;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: var(--navy); color: #fff; padding: 8px 16px; font-size: 12px;
+  }
+  .checkbar strong { font-weight: 600; }
+  .checkbar .seg { display: inline-flex; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; overflow: hidden; }
+  .checkbar .seg button {
+    border: none; background: transparent; color: #fff; padding: 3px 12px;
+    cursor: pointer; font-size: 12px;
+  }
+  .checkbar .seg button.on { background: var(--violet); }
+  .checkbar .vw { margin-left: auto; font-weight: 600; }
+  .checkbar .hint { color: rgba(255,255,255,.6); }
+
+  .shell { display: flex; min-height: 100vh; }
+  .sidebar {
+    width: 232px; flex: none; background: var(--card);
+    border-right: 1px solid var(--line); padding: 20px 14px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; padding: 4px 10px 16px; }
+  .brand-mark {
+    width: 32px; height: 32px; border-radius: 8px; flex: none;
+    background: linear-gradient(130deg, var(--violet) 60%, var(--cyan));
+    display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px;
+  }
+  .btn-upload {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    background: var(--violet); color: #fff; border: none; border-radius: 8px;
+    padding: 10px; font-size: 14px; font-weight: 500; cursor: pointer; margin-bottom: 14px;
+    box-shadow: 0 2px 5px rgba(99,91,255,.4), inset 0 1px 0 rgba(255,255,255,.2);
+    transition: transform .3s ease-out, background .3s ease-out;
+  }
+  .btn-upload:hover { background: var(--violet-deep); transform: translateY(-2px); }
+  .btn-upload:active { transform: scale(.98); box-shadow: inset 0 2px 4px rgba(0,0,0,.2); }
+  .nav-label {
+    font-size: 11px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase;
+    color: var(--ink-soft); padding: 10px 10px 4px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+    border-radius: 8px; color: var(--navy); font-size: 14px;
+  }
+  .nav-item:hover { background: rgba(99,91,255,.06); }
+  .nav-item.on { background: rgba(99,91,255,.1); color: var(--violet); font-weight: 600; }
+  .nav-item .ic { width: 16px; height: 16px; flex: none; display: inline-flex; }
+  .nav-item .badge {
+    margin-left: auto; background: var(--violet); color: #fff; font-size: 11px;
+    border-radius: 10px; padding: 1px 7px; font-weight: 600;
+  }
+  .nav-item.user-only, .nav-label.user-only { display: none; }
+  body[data-role="user"] .nav-item.user-only, body[data-role="user"] .nav-label.user-only { display: flex; }
+  body[data-role="user"] .nav-label.user-only { display: block; }
+  .sb-foot { margin-top: auto; padding: 12px 10px 4px; font-size: 12px; color: var(--ink-soft); line-height: 1.5; }
+
+  .app-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    display: flex; align-items: center; gap: 12px; padding: 14px 32px;
+    background: rgba(255,255,255,.85); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line); position: sticky; top: 41px; z-index: 9;
+  }
+  .crumb { font-size: 13px; color: var(--ink-soft); }
+  .crumb b { color: var(--navy); font-weight: 600; }
+  .topbar .sp { flex: 1; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 50%; background: rgba(99,91,255,.12);
+    color: var(--violet); display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; flex: none;
+  }
+  .user-chip { font-size: 13px; }
+
+  /* ===== 视图区：两种落地页 ===== */
+  .view { display: none; }
+  body[data-role="user"] .view-user { display: block; }
+  body[data-role="admin"] .view-admin { display: block; }
+
+  /* --- 用户落地（V3 风格：搜索即首页） --- */
+  .hero {
+    padding: 64px 32px 48px; position: relative; overflow: hidden;
+    background:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+  .hero-inner { max-width: 720px; margin: 0 auto; text-align: center; }
+  .hero h1 { font-size: 36px; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
+  .hero .sub { color: var(--ink-soft); font-size: 15px; margin-top: 10px; }
+  .search-card {
+    max-width: 640px; margin: 28px auto 0;
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+    text-align: left;
+  }
+  .search-row { display: flex; gap: 12px; }
+  .search-input {
+    flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px;
+    padding: 11px 14px; font-size: 15px; color: var(--navy); outline: none;
+  }
+  .search-input:focus { border-color: var(--violet); box-shadow: 0 0 0 3px rgba(99,91,255,.15); }
+  .btn {
+    background: var(--violet); color: #fff; border: none; border-radius: 8px;
+    padding: 10px 24px; font-size: 14px; font-weight: 500; cursor: pointer; flex: none;
+    box-shadow: 0 2px 5px rgba(99,91,255,.4), inset 0 1px 0 rgba(255,255,255,.2);
+    transition: transform .3s ease-out, background .3s ease-out;
+  }
+  .btn:hover { background: var(--violet-deep); transform: translateY(-2px); }
+  .btn:active { transform: scale(.98); box-shadow: inset 0 2px 4px rgba(0,0,0,.2); }
+  .tips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .tip-chip {
+    font-size: 12px; color: var(--ink-soft); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 12px; cursor: pointer;
+  }
+  .tip-chip:hover { color: var(--violet); border-color: var(--violet); }
+  .my-docs { max-width: 640px; margin: 24px auto 0; }
+  .my-docs .card { padding: 18px 24px; }
+  .card {
+    background: var(--card); border-radius: 12px; padding: 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+  }
+  .card-title { font-size: 16px; font-weight: 600; display: flex; align-items: baseline; gap: 10px; }
+  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .card-head .more { margin-left: auto; font-size: 13px; color: var(--violet); font-weight: 500; }
+  .doc-item {
+    display: flex; align-items: center; gap: 14px; padding: 10px 0;
+    border-bottom: 1px solid rgba(10,37,64,.06);
+  }
+  .doc-item:last-of-type { border-bottom: none; }
+  .doc-ic {
+    width: 34px; height: 34px; flex: none; border-radius: 8px; background: rgba(99,91,255,.1);
+    color: var(--violet); display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700;
+  }
+  .doc-main { flex: 1; min-width: 0; }
+  .doc-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc-name a:hover { color: var(--violet); }
+  .doc-sub { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+    border-radius: 999px; padding: 2px 10px; flex: none;
+  }
+  .tag .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .tag.ok { background: rgba(14,122,95,.1); color: var(--ok); } .tag.ok .dot { background: var(--ok); }
+  .tag.info { background: rgba(26,109,214,.1); color: var(--info); } .tag.info .dot { background: var(--info); }
+  .tag.warn { background: rgba(160,95,0,.1); color: var(--warn); } .tag.warn .dot { background: var(--warn); }
+  .tag.muted { background: rgba(10,37,64,.06); color: var(--ink-soft); } .tag.muted .dot { background: var(--ink-soft); }
+
+  /* --- 管理员落地（V2 风格：今日任务） --- */
+  .main { padding: 32px; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .today-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 20px; }
+  .today-title { font-size: 28px; font-weight: 700; }
+  .today-sub { color: var(--ink-soft); }
+  .ask-bar {
+    display: flex; gap: 12px; max-width: 720px; margin: 0 auto 24px;
+    background: var(--card); border-radius: 12px; padding: 14px 24px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06), 0 4px 20px rgba(0,0,0,.04);
+  }
+  .ask-bar .search-input { font-size: 14px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px; }
+  .task-row {
+    display: flex; align-items: center; gap: 12px; padding: 12px 0;
+    border-bottom: 1px solid rgba(10,37,64,.06);
+  }
+  .task-row:last-of-type { border-bottom: none; }
+  .task-ic {
+    width: 34px; height: 34px; border-radius: 8px; flex: none;
+    display: flex; align-items: center; justify-content: center; font-size: 15px;
+  }
+  .task-ic.ok { background: rgba(14,122,95,.1); }
+  .task-ic.warn { background: rgba(160,95,0,.1); }
+  .task-ic.info { background: rgba(26,109,214,.1); }
+  .task-ic.violet { background: rgba(99,91,255,.1); }
+  .task-main { flex: 1; min-width: 0; }
+  .task-title { font-weight: 500; }
+  .task-title a:hover { color: var(--violet); }
+  .task-sub { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
+  .task-sub a { color: var(--violet); }
+  .done-list { font-size: 13px; color: var(--ink-soft); }
+  .done-list .task-row { padding: 8px 0; }
+  .done-list .task-title { color: var(--var(--navy)); color: var(--navy); font-weight: 400; }
+  .upload-steps { display: flex; align-items: center; margin: 10px 0 4px; }
+  .u-step { flex: 1; height: 4px; border-radius: 2px; background: rgba(10,37,64,.08); position: relative; }
+  .u-step.done, .u-step.cur { background: var(--violet); }
+  .u-step.cur::after {
+    content: ""; position: absolute; right: 0; top: -3px; width: 10px; height: 10px;
+    border-radius: 50%; background: var(--violet); box-shadow: 0 0 0 4px rgba(99,91,255,.2);
+  }
+  .u-step + .u-step { margin-left: 6px; }
+  .u-labels { display: flex; font-size: 11px; color: var(--ink-soft); }
+  .u-labels span { flex: 1; text-align: center; }
+  .u-labels .cur { color: var(--violet); font-weight: 600; }
+
+  footer { max-width: 1120px; margin: 0 auto; padding: 24px 32px 48px; font-size: 12px; color: var(--ink-soft); }
+
+  @media (max-width: 1024px) { .grid2 { grid-template-columns: 1fr; } }
+  @media (max-width: 768px) {
+    .shell { display: block; }
+    .sidebar { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
+    .sb-foot { display: none; }
+    .topbar { top: 0; }
+    .checkbar { position: static; }
+    .hero, .main { padding-left: 20px; padding-right: 20px; }
+    .search-row, .ask-bar { flex-wrap: wrap; }
+    .btn { width: 100%; }
+    .hero h1 { font-size: 26px; }
+  }
+</style>
+</head>
+<body data-role="user">
+
+<div class="checkbar">
+  <strong>原型 V4 · 角色自适应（方案A演示）</strong>
+  <span class="hint">用顶部按钮模拟两个真实账号登录：</span>
+  <div class="seg">
+    <button onclick="setRole('user')" class="on" id="btn-user">👤 普通用户（张敏）</button>
+    <button onclick="setRole('admin')" id="btn-admin">🛡️ 管理员（李工）</button>
+  </div>
+  <span class="hint">宽度：</span>
+  <div class="seg">
+    <button onclick="setW('narrow')">窄 375</button>
+    <button onclick="setW('mid')">中 900</button>
+    <button onclick="setW('wide')" class="on">宽 1280</button>
+  </div>
+  <span class="vw" id="vw"></span>
+</div>
+<div id="viewportWrap" style="margin:0 auto; transition: max-width .25s ease;">
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">KB</span>企业知识库</div>
+    <button class="btn-upload">＋ 上传文档</button>
+
+    <!-- 用户视图导航 -->
+    <div class="nav-label user-only">工作区</div>
+    <a class="nav-item on user-only" href="#"><span class="ic">💬</span>知识问答</a>
+    <a class="nav-item user-only" href="#"><span class="ic">📂</span>文档库</a>
+
+    <!-- 管理视图导航（data-role=admin 时显示） -->
+    <div class="nav-label admin-only" style="display:none;">工作区</div>
+    <a class="nav-item admin-only" style="display:none;" href="#"><span class="ic">💬</span>知识问答</a>
+    <a class="nav-item admin-only" style="display:none;" href="#"><span class="ic">🏠</span>今日任务</a>
+    <a class="nav-item admin-only" style="display:none;" href="#"><span class="ic">📂</span>文档库</a>
+    <div class="nav-label admin-only" style="display:none;">管理</div>
+    <a class="nav-item admin-only" style="display:none;" href="#"><span class="ic">🛡️</span>治理中心<span class="badge">7</span></a>
+
+    <div class="sb-foot">答案逐条挂证据 · 未授权内容不进入答案与日志</div>
+  </aside>
+
+  <div class="app-col">
+    <header class="topbar">
+      <span class="crumb"><b id="crumb-title">知识问答</b></span>
+      <span class="sp"></span>
+      <span class="user-chip" id="user-chip">张敏 · 市场部</span>
+      <span class="avatar" id="avatar">张</span>
+    </header>
+
+    <!-- ===== 用户落地视图 ===== -->
+    <section class="view view-user">
+      <div class="hero">
+        <div class="hero-inner">
+          <h1>问你的知识库。<br>每个答案都有出处。</h1>
+          <p class="sub">答案只引用你权限内、且通过校验的文档证据。</p>
+          <div class="search-card">
+            <div class="search-row">
+              <input class="search-input" type="text" placeholder="例如：差旅住宿报销上限是多少？">
+              <button class="btn">提问</button>
+            </div>
+            <div class="tips">
+              <span class="tip-chip">差旅报销</span>
+              <span class="tip-chip">年假政策</span>
+              <span class="tip-chip">供应商准入条件</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="main">
+        <div class="my-docs">
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">我关注的文档</h2>
+              <a class="more" href="#">文档库 →</a>
+            </div>
+            <div class="doc-item">
+              <span class="doc-ic">PDF</span>
+              <div class="doc-main">
+                <div class="doc-name"><a href="#">新员工入职指引.pdf</a></div>
+                <div class="doc-sub">人事制度 · 更新于昨天</div>
+              </div>
+              <span class="tag ok"><span class="dot"></span>已发布</span>
+            </div>
+            <div class="doc-item">
+              <span class="doc-ic">DOC</span>
+              <div class="doc-main">
+                <div class="doc-name"><a href="#">市场部季度复盘模板.docx</a></div>
+                <div class="doc-sub">你上传的 · 12-12</div>
+              </div>
+              <span class="tag info"><span class="dot"></span>处理中</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 管理员落地视图 ===== -->
+    <section class="view view-admin">
+      <div class="main">
+        <div class="wrap">
+          <div class="today-head">
+            <h1 class="today-title">上午好，李工</h1>
+            <span class="today-sub">你有 3 件事待办、2 份文档在流转</span>
+          </div>
+
+          <div class="ask-bar">
+            <input class="search-input" type="text" placeholder="随时提问：差旅住宿报销上限是多少？">
+            <button class="btn">提问</button>
+          </div>
+
+          <div class="grid2">
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">等你的事 <span style="font-weight:400; font-size:12px; color:var(--ink-soft);">按优先级</span></h2>
+                <a class="more" href="#">治理中心 →</a>
+              </div>
+              <div class="task-row">
+                <span class="task-ic warn">📋</span>
+                <div class="task-main">
+                  <div class="task-title"><a href="#">《各部门年度预算表》等待质检裁决</a></div>
+                  <div class="task-sub">已解析完成 4 小时 · <a href="#">查看质检详情</a></div>
+                </div>
+                <span class="tag warn"><span class="dot"></span>今天截止</span>
+              </div>
+              <div class="task-row">
+                <span class="task-ic violet">🔁</span>
+                <div class="task-main">
+                  <div class="task-title"><a href="#">《差旅费用报销制度》收到 2 条「答案过时」反馈</a></div>
+                  <div class="task-sub">用户报告答案不再准确 · <a href="#">去核实</a></div>
+                </div>
+                <span class="tag info"><span class="dot"></span>新增</span>
+              </div>
+              <div class="task-row">
+                <span class="task-ic info">📚</span>
+                <div class="task-main">
+                  <div class="task-title"><a href="#">Wiki 页面「报销流程」有 1 条内容待复核</a></div>
+                  <div class="task-sub">来源文档已更新，页面内容可能过期</div>
+                </div>
+                <span class="tag muted"><span class="dot"></span>不急</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">文档在流转 <span style="font-weight:400; font-size:12px; color:var(--ink-soft);">上传后的安全与发布流程</span></h2>
+                <a class="more" href="#">文档库 →</a>
+              </div>
+              <div class="task-row">
+                <span class="task-ic violet">📄</span>
+                <div class="task-main">
+                  <div class="task-title"><a href="#">2026年差旅费用报销制度.pdf</a></div>
+                  <div class="upload-steps">
+                    <span class="u-step done"></span><span class="u-step done"></span><span class="u-step done"></span><span class="u-step cur"></span>
+                  </div>
+                  <div class="u-labels">
+                    <span>已接收</span><span>安全检查</span><span>解析</span><span class="cur">发布中</span>
+                  </div>
+                </div>
+                <span class="tag info"><span class="dot"></span>处理中</span>
+              </div>
+              <div class="task-row">
+                <span class="task-ic warn">📊</span>
+                <div class="task-main">
+                  <div class="task-title"><a href="#">各部门年度预算表.xlsx</a></div>
+                  <div class="task-sub">安全检查通过，等人工质检（卡在这里 4 小时）</div>
+                </div>
+                <span class="tag warn"><span class="dot"></span>等你质检</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card done-list">
+            <div class="card-head">
+              <h2 class="card-title">最近完成 <span style="font-weight:400; font-size:12px; color:var(--ink-soft);">操作留痕可审计</span></h2>
+            </div>
+            <div class="task-row">
+              <span class="task-ic ok">✓</span>
+              <div class="task-main">
+                <div class="task-title">《新员工入职指引》发布成功</div>
+                <div class="task-sub">昨天 14:20 · 已进入问答索引</div>
+              </div>
+            </div>
+            <div class="task-row">
+              <span class="task-ic ok">✓</span>
+              <div class="task-main">
+                <div class="task-title">质检《供应商管理规范》：通过</div>
+                <div class="task-sub">昨天 11:03 · 王敏上传</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      原型 V4 · 角色自适应（方案A）—— 同一应用壳：普通用户落地 = 问答优先（搜索即首页）；
+      kb-admin 落地 = 今日任务。管理员落地页仍保留提问框（角色是倾向不是牢笼）；
+      治理徽标常驻（提醒不断线）。角色切换演示仅为原型功能，产品中由登录身份驱动、服务端渲染。
+    </footer>
+  </div>
+</div>
+</div>
+
+<script>
+  function setRole(role) {
+    document.body.setAttribute('data-role', role);
+    document.getElementById('btn-user').classList.toggle('on', role === 'user');
+    document.getElementById('btn-admin').classList.toggle('on', role === 'admin');
+    const adminOnly = document.querySelectorAll('.admin-only');
+    adminOnly.forEach(el => el.style.display = role === 'admin' ? (el.classList.contains('nav-label') ? 'block' : 'flex') : 'none');
+    const userOnly = document.querySelectorAll('.user-only');
+    userOnly.forEach(el => {
+      if (el.classList.contains('nav-label')) {
+        el.style.display = role === 'user' ? 'block' : 'none';
+      } else {
+        el.style.removeProperty('display');
+      }
+    });
+    document.getElementById('crumb-title').textContent = role === 'admin' ? '今日任务' : '知识问答';
+    document.getElementById('user-chip').textContent = role === 'admin' ? '李工 · 知识管理员' : '张敏 · 市场部';
+    document.getElementById('avatar').textContent = role === 'admin' ? '李' : '张';
+  }
+  function setW(mode) {
+    const wrap = document.getElementById('viewportWrap');
+    const vw = document.getElementById('vw');
+    const map = { narrow: ['375px', '窄'], mid: ['900px', '中'], wide: ['1280px', '宽'] };
+    wrap.style.maxWidth = map[mode][0];
+    vw.textContent = map[mode][1] + ' · 视口 ' + window.innerWidth + 'px';
+    document.querySelectorAll('.checkbar .seg')[1].querySelectorAll('button').forEach(b => b.classList.remove('on'));
+    event.target.classList.add('on');
+  }
+  window.addEventListener('resize', () => {
+    document.getElementById('vw').textContent = '视口 ' + window.innerWidth + 'px';
+  });
+  document.getElementById('vw').textContent = '视口 ' + window.innerWidth + 'px';
+</script>
+</body>
+</html>

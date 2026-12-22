@@ -46,6 +46,15 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (
   opts,
 ) => {
   const checkers = opts.checkers ?? defaultCheckers();
+  const readyzResponseSchema = {
+    type: "object",
+    required: ["status", "request_id", "dependencies"],
+    properties: {
+      status: { type: "string", enum: ["ok", "degraded"] },
+      request_id: { type: "string" },
+      dependencies: { type: "array" },
+    },
+  } as const;
 
   app.get(
     "/healthz",
@@ -81,15 +90,8 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (
         description:
           "依赖就绪探针：postgres / opensearch / rustfs / keycloak 任一不健康返回 503",
         response: {
-          200: {
-            type: "object",
-            required: ["status", "request_id", "dependencies"],
-            properties: {
-              status: { type: "string", enum: ["ok", "degraded"] },
-              request_id: { type: "string" },
-              dependencies: { type: "array" },
-            },
-          },
+          200: readyzResponseSchema,
+          503: readyzResponseSchema,
         },
       },
     },

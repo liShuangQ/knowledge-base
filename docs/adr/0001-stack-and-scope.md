@@ -1,6 +1,6 @@
 # ADR-0001：技术选型与本期范围冻结
 
-- **状态**：已接受（2026-11-16，Step 0）；对象存储一项已被 [ADR-0002](0002-object-storage-rustfs.md) 修订（MinIO → RustFS）
+- **状态**：已接受（2026-11-16，Step 0）；对象存储一项已被 [ADR-0002](0002-object-storage-rustfs.md) 修订（MinIO → RustFS）；运行时与依赖主版本已被 [ADR-0011](0011-p0-runtime-dependency-upgrade.md) 更新（不换栈）
 - **决策依据**：架构设计 v2.0（技术评审稿冻结）与实施计划 §3「技术基线」
 - **影响范围**：全部后续 Step；业务代码开始依赖后不得换栈
 

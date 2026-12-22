@@ -53,12 +53,12 @@ Web(Next.js BFF) ─► API(Fastify) ─► 五道授权的查询链路 ─► �
 
 ## 技术基线（ADR-0001 冻结）
 
-pnpm workspace monorepo；Node.js 20 + TypeScript + Fastify + Zod（API/检索/Agent）、
+pnpm workspace monorepo；Node.js 26 + TypeScript + Fastify 5 + Zod 4（API/检索/Agent）、
 Python 3.12 解析 Worker、Next.js Web；PostgreSQL（元数据/outbox 队列）、OpenSearch 2.17 +
 smartcn 中文分析器（BM25+kNN 混合检索、索引代际）、RustFS（S3 兼容对象存储，ADR-0002）、
 本地 Keycloak（测试 IdP；生产替换企业 OIDC）、ClamAV 隔离扫描、OpenAI 兼容模型网关
 （生成/嵌入/Wiki 编译/Agent 四路独立配置，缺配置 fail closed 不降级冒充）、
-k6 压测 + trivy/pnpm-audit 安全检查。镜像：node:20-alpine 多阶段构建、non-root（USER node）。
+k6 压测 + trivy/pnpm-audit 安全检查。镜像：node:26-alpine 多阶段构建、non-root（USER node）；pnpm 9.15.0 显式安装（Node 26 不再自带 Corepack）。
 
 ## 部署说明（试点拓扑）
 

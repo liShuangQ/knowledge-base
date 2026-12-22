@@ -143,6 +143,8 @@ export interface EvidenceItemView {
   space_name?: string | null;
 }
 
+export type RetrievalStrategyKey = "auto" | "keyword" | "semantic";
+
 export interface QueryResult {
   query_id: string;
   /** P1-8：degraded = 生成服务不可用时回退确定性证据摘录（UI 必须明示降级） */
@@ -159,12 +161,15 @@ export interface QueryResult {
   wiki?: WikiContextItemView[];
   meta: {
     route: string;
+    strategy?: RetrievalStrategyKey;
+    wiki_enabled?: boolean;
     index_generation: string | null;
     retrieval_version: string;
     rerank_provider: string;
     rerank_degraded: boolean;
     model: string;
     recalls: { bm25: number; vector: number };
+    wiki_recalls?: number;
     pruned_candidates: number;
     dropped_claims: number;
   };

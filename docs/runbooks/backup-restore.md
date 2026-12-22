@@ -65,7 +65,7 @@ cd apps/api && DATABASE_URL=<恢复库> pnpm exec tsx src/scripts/restoreReplay.
 
 # 3) RustFS（停容器 → 换卷内容 → 起容器）
 docker compose --env-file .env -f infra/compose/docker-compose.yml stop rustfs
-docker run --rm -v kb_rustfs_data:/data -v "$PWD/backups/<ts>":/backup node:20-alpine \
+docker run --rm -v kb_rustfs_data:/data -v "$PWD/backups/<ts>":/backup node:26-alpine \
   sh -c "rm -rf /data/* && tar xzf /backup/rustfs.tgz -C /data"
 docker compose --env-file .env -f infra/compose/docker-compose.yml start rustfs
 

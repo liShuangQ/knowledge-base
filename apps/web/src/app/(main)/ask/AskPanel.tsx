@@ -5,7 +5,11 @@ import Link from "next/link";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { StageBar } from "@/components/StageBar";
 import { apiCall, jsonBody } from "@/lib/client";
-import { FEEDBACK_TYPE_LABELS, REFUSAL_LABELS } from "@/lib/constants";
+import {
+  FEEDBACK_TYPE_LABELS,
+  REFUSAL_LABELS,
+  RETRIEVAL_STRATEGY_LABELS,
+} from "@/lib/constants";
 import { shortId } from "@/lib/format";
 import { AGENT_STAGES, QUERY_STAGES, type StageKind } from "@/lib/stages";
 import { streamQuery } from "@/lib/sse";
@@ -15,6 +19,7 @@ import type {
   EvidenceDetail,
   EvidenceItemView,
   QueryResult,
+  RetrievalStrategyKey,
 } from "@/lib/types";
 
 type FeedbackType = "helpful" | "not_helpful" | "outdated";
@@ -51,6 +56,8 @@ export function AskPanel({
   const [asOf, setAsOf] = useState("");
   const [domain, setDomain] = useState("");
   const [deep, setDeep] = useState(false);
+  const [strategy, setStrategy] = useState<RetrievalStrategyKey>("auto");
+  const [includeWiki, setIncludeWiki] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<QueryResult | null>(null);
@@ -91,6 +98,8 @@ export function AskPanel({
     let maxIdx = 0;
     const body = {
       question: question.trim(),
+      strategy,
+      include_wiki: includeWiki,
       ...(asOf ? { as_of: asOf } : {}),
       ...(domain.trim() ? { domain: domain.trim() } : {}),
     };
@@ -206,7 +215,7 @@ export function AskPanel({
           <div className="field" style={{ flex: "0 0 220px" }}>
             <label htmlFor="ask-asof">
               业务有效时间（可选）
-              <span className="hint">查看历史版本的答案</span>
+              <span className="hint">按文档生效时间过滤</span>
             </label>
             <input
               id="ask-asof"
@@ -227,6 +236,44 @@ export function AskPanel({
               onChange={(e) => setDomain(e.target.value)}
               placeholder="如 finance；留空不限"
             />
+          </div>
+          <div className="field" style={{ flex: "0 0 190px" }}>
+            <label htmlFor="ask-strategy">
+              检索方式
+              <span className="hint">影响原文召回通道</span>
+            </label>
+            <select
+              id="ask-strategy"
+              value={strategy}
+              onChange={(e) =>
+                setStrategy(e.target.value as RetrievalStrategyKey)
+              }
+              disabled={busy}
+            >
+              {(
+                Object.keys(RETRIEVAL_STRATEGY_LABELS) as RetrievalStrategyKey[]
+              ).map((key) => (
+                <option key={key} value={key}>
+                  {RETRIEVAL_STRATEGY_LABELS[key]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field" style={{ flex: "0 0 auto", alignSelf: "end" }}>
+            <label
+              className="deep-toggle"
+              htmlFor="ask-wiki"
+              title="Wiki 辅助：把 Wiki claim 作为导航并回查原文证据；事实引用仍来自原文。"
+            >
+              <input
+                id="ask-wiki"
+                type="checkbox"
+                checked={includeWiki}
+                onChange={(e) => setIncludeWiki(e.target.checked)}
+                disabled={busy}
+              />
+              Wiki 辅助
+            </label>
           </div>
           <div className="field" style={{ flex: "0 0 auto", alignSelf: "end" }}>
             <label
@@ -436,6 +483,12 @@ export function AskPanel({
                       ) : null}
                       查询 {shortId(result.query_id, 14, 8)} · 路由{" "}
                       {result.meta.route} · 模型 {result.meta.model}
+                      {result.meta.strategy
+                        ? ` · 检索 ${RETRIEVAL_STRATEGY_LABELS[result.meta.strategy] ?? result.meta.strategy}`
+                        : ""}
+                      {result.meta.wiki_enabled !== undefined
+                        ? ` · Wiki 辅助${result.meta.wiki_enabled ? "开启" : "关闭"}`
+                        : ""}
                       {result.meta.rerank_degraded
                         ? " · 重排降级（cross-encoder 不可用，已退回确定性排序）"
                         : ""}

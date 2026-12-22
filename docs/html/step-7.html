@@ -296,11 +296,12 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
             <tr><td><b>文档治理</b></td><td class="mono">/admin</td><td>文档列表（搜索 / 状态 / 空间筛选、分页）+ 选中文档的治理操作：业务属性、所属空间（移动）、标签与自定义元数据、ACL 编辑（文档自己的规则可改，继承自空间的规则只读列出）、版本操作</td><td class="mono">GET /documents、GET /documents/:id、POST admin/acl/lookup、GET /spaces、PATCH documents/:id/space、PATCH documents/:id/metadata、PUT documents/:id/acl 等</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>回收站</b></td><td class="mono">/admin/recycle</td><td>被删除（软删除）文档的登记列表与恢复：恢复取回原文件落一个新版本重新走发布管线；旧引用与已失效反馈不复活。到期自动清除第一版未实现，过期条目仍可恢复</td><td class="mono">GET /admin/recycle、POST /admin/recycle/:docId/restore</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>空间管理</b></td><td class="mono">/admin/spaces</td><td>新建空间、改名称与描述、删除空空间；在空间上配置空间级授权（整体替换）；文档数可点到按空间筛选的文档列表</td><td class="mono">GET/POST/PATCH/DELETE /spaces、GET/PUT /spaces/:id/acl、GET admin/identity/groups|users（添加主体时搜索）</td><td class="mono">kb-admin</td></tr>
-            <tr><td><b>身份与权限</b></td><td class="mono">/admin/identity</td><td>用户与用户组管理（产品化 P0-1）</td><td class="mono">/admin/identity/*</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>身份与权限</b></td><td class="mono">/admin/identity</td><td>用户与用户组管理（产品化 P0-1）。用户页提供 4 项概览卡、搜索筛选列表和用户详情抽屉；新建/编辑、禁用/启用、重置密码与撤权即时生效提示保持一致</td><td class="mono">/admin/identity/*</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>授权矩阵</b></td><td class="mono">/admin/access</td><td>文档 × 用户的规则一览与批量编辑；格子里是文档自己的规则，格子下方标出从所属空间继承的允许/拒绝（只读）；可按空间筛选</td><td class="mono">POST admin/acl/lookup（own / inherited 分层）、PUT documents/:id/acl、POST admin/acl/batch、GET /spaces</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>复核队列</b></td><td class="mono">/admin/review</td><td>quality_review 条目；approve/reject</td><td class="mono">GET 复核队列 + POST /admin/quality-review/:id/decision</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>反馈队列</b></td><td class="mono">/admin/feedback</td><td>反馈类型、query 模式、证据有效性、脱敏摘要</td><td class="mono">GET /admin/feedback（服务端逐条懒复核有效性）</td><td class="mono">kb-admin</td></tr>
             <tr><td><b>运维操作</b></td><td class="mono">/admin/ops</td><td>ACL 代际提升、蓝绿重建、配额调整、任务/死信查看</td><td class="mono">GET /admin/jobs?limit=100、GET /admin/quotas/:tenant、POST admin/authz/bump、POST admin/index/rebuild、PUT admin/quotas/:tenant</td><td class="mono">kb-admin</td></tr>
+            <tr><td><b>运营指标</b></td><td class="mono">/admin/metrics</td><td>查询、反馈、文档、空间与任务健康聚合；支持近 24 小时 / 7 天 / 30 天 / 90 天；平台角色可按租户切换；只展示计数与趋势，不展示问题/答案内容</td><td class="mono">GET /admin/metrics/overview?range=7d（服务端）、GET /admin/platform/tenants（仅 kb-platform 租户选择）</td><td class="mono">kb-admin（kb-platform 可跨租户切换）</td></tr>
             <tr><td><b>Wiki 管理</b></td><td class="mono">/admin/wiki(+/review/lineage/invalidated)</td><td>Step 9 的 claim/Wiki 治理视图</td><td class="mono">/admin/wiki 系列 API</td><td class="mono">kb-admin</td></tr>
           </tbody>
         </table>
@@ -603,9 +604,9 @@ cookie = httpOnly; sameSite=lax; path=/; maxAge=8h
       </p>
 
       <div class="stack">
-        <div class="stack-row"><b>build 阶段</b><span><span class="mono">node:20-alpine</span> + corepack + pnpm install + next build。</span><span class="tag badge">编译</span></div>
+        <div class="stack-row"><b>build 阶段</b><span><span class="mono">node:26-alpine</span> + 显式安装 pnpm 9.15.0 + pnpm install + next build。</span><span class="tag badge">编译</span></div>
         <div class="stack-row"><b>standalone 产物</b><span>server.js、必要依赖、静态资源清单。</span><span class="tag badge">自包含</span></div>
-        <div class="stack-row"><b>运行阶段</b><span>同样是 <span class="mono">node:20-alpine</span>，只复制 standalone 与 static，<span class="mono">USER node</span>。</span><span class="tag badge">小镜像</span></div>
+        <div class="stack-row"><b>运行阶段</b><span>同样是 <span class="mono">node:26-alpine</span>，只复制 standalone 与 static，<span class="mono">USER node</span>。</span><span class="tag badge">小镜像</span></div>
       </div>
 
       <p>
@@ -779,6 +780,8 @@ lint / typecheck exit 0</code></pre>
         <p><b>对应提交：</b><span class="mono">7199399 step(7): 完整可用 Web UI 与管理页、反馈 API 与 Playwright E2E</span>；复核修复 <span class="mono">c1271e1</span>。</p>
         <p><b>关键文件：</b><span class="mono">apps/web/src/lib/{session,auth,keycloak,api,client,env}.ts</span>、<span class="mono">apps/web/src/app/api/{auth,proxy}</span>、<span class="mono">apps/web/src/app/(main)/*</span>、<span class="mono">apps/api/src/services/feedbackService.ts</span>、<span class="mono">tests/e2e/main-flow.spec.ts</span>。</p>
         <p>本页事实来源：真实代码勘误（2026-11）。
+        2026-12-20 勘误：Next.js 依赖升级至 15.5.31、PostCSS 通过 override 固定至 8.5.35；Node 基础镜像由 <span class="mono">node:20-alpine</span> 升级为 <span class="mono">node:26-alpine</span>；Node 26 不再内置 Corepack（Node 自带的包管理器版本切换器），pnpm 9.15.0 改为显式安装。
+        2026-12-20 产品化勘误：新增运营指标页（查询/反馈/文档/系统健康聚合，租户边界由 API 强制，聚合结果不含问题与答案全文）；身份与权限用户页改为概览卡 + 筛选列表 + 详情抽屉，既有即时撤权语义不变；真实浏览器回归 3/3，并通过 <span class="mono">make ci</span>。
         2026-11-24 勘误：登录态改以 API 是否仍接受 token 为准，续期与清登录态移到 Route Handler（<span class="mono">/api/auth/renew</span>），页面渲染只读——见 <a href="#sec-session">页面请求的会话校验与续期</a>；新增 middleware 传当前路径；e2e 计数 11 → 14。
         2026-11-25 勘误（产品化 P0-2）：新增空间管理页；授权矩阵标出从空间继承的规则并可按空间筛选；文档治理面板把文档自己的规则与继承的规则分开、新增移动空间；上传表单可选目标空间；文档库与问答证据带出所属空间；e2e 计数 14 → 18。</p>
       </div>

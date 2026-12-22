@@ -466,4 +466,73 @@ d("Step 9：LLM Wiki 编译与审核管线", () => {
     });
     expect(res2.statusCode).toBe(403);
   });
+
+  it("深度查询可按需启用 Wiki：search_wiki 回查原文并进入证据账本", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/agent/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: {
+        question: `差旅报销制度 ${E_LOW} 住宿报销上限`,
+        strategy: "keyword",
+        include_wiki: true,
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      evidence: { doc_id: string; evidence_id: string }[];
+      wiki: { entity_name: string }[];
+      meta: {
+        strategy: string;
+        wiki_enabled: boolean;
+        agent: { tools: string[] };
+      };
+    };
+    expect(body.meta.strategy).toBe("keyword");
+    expect(body.meta.wiki_enabled).toBe(true);
+    expect(body.meta.agent.tools).toContain("search_wiki");
+    expect(body.wiki.some((item) => item.entity_name === E_LOW)).toBe(true);
+    expect(body.evidence.some((item) => item.doc_id === DOC_LOW)).toBe(true);
+  });
+
+  it("深度查询关闭 Wiki 辅助后不注册 search_wiki", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/agent/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: {
+        question: `差旅报销制度 ${E_LOW} 住宿报销上限`,
+        strategy: "auto",
+        include_wiki: false,
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      wiki: unknown[];
+      meta: { wiki_enabled: boolean; agent: { tools: string[] } };
+    };
+    expect(body.meta.wiki_enabled).toBe(false);
+    expect(body.meta.agent.tools).not.toContain("search_wiki");
+    expect(body.wiki).toHaveLength(0);
+  });
+
+  it("普通查询关闭 Wiki 辅助后跳过 claim 召回与回查", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/query",
+      headers: { authorization: `Bearer ${aliceToken}` },
+      payload: {
+        question: `差旅报销制度 ${E_LOW} 住宿报销上限`,
+        include_wiki: false,
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      wiki: unknown[];
+      meta: { wiki_enabled: boolean; wiki_recalls: number };
+    };
+    expect(body.meta.wiki_enabled).toBe(false);
+    expect(body.meta.wiki_recalls).toBe(0);
+    expect(body.wiki).toHaveLength(0);
+  });
 });
