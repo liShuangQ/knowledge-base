@@ -48,7 +48,7 @@ async function loadTodoCounts(token: string): Promise<TodoCounts> {
       })
       .catch(() => undefined),
     apiJson<{ items: FeedbackReviewItem[] }>(
-      `/admin/feedback?limit=${QUEUE_LIMIT}`,
+      `/admin/feedback?status=open&limit=${QUEUE_LIMIT}`,
       {
         token,
       },
@@ -106,7 +106,7 @@ function PermContext({ me }: { me: MeInfo }) {
   return (
     <details className="card home-perm">
       <summary>
-        我能看什么？
+        <span>我能看什么？</span>
         <span className="hint">点开查看权限范围 · 由服务端 PDP 统一裁决</span>
       </summary>
       <div className="kv">

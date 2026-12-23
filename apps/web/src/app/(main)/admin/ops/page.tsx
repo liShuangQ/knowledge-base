@@ -48,7 +48,7 @@ export default async function OpsPage() {
           <OpsActions tenantId={tenantId} isPlatform={isPlatform} />
         </div>
 
-        <div className="card" style={{ overflowX: "auto" }}>
+        <div className="card">
           <h2 className="card-title">
             Outbox 事件（最近 30）
             <span className="hint">租户内事件投递记录（未处理=待分发）</span>
@@ -56,85 +56,89 @@ export default async function OpsPage() {
           {outbox.items.length === 0 ? (
             <p className="muted">暂无 outbox 事件</p>
           ) : (
+            <div className="table-scroll table-scroll-y">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>事件类型</th>
+                    <th>状态</th>
+                    <th>创建时间</th>
+                    <th>处理时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {outbox.items.map((e) => (
+                    <tr key={e.id}>
+                      <td>{e.id}</td>
+                      <td className="mono">{e.event_type}</td>
+                      <td>
+                        <span
+                          className={`badge ${e.processed_at ? "ok" : "muted"}`}
+                        >
+                          {e.processed_at ? "已分发" : "待分发"}
+                        </span>
+                      </td>
+                      <td className="muted">{formatTime(e.created_at)}</td>
+                      <td className="muted">{formatTime(e.processed_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <h2 className="card-title">任务队列（最近 100）</h2>
+          <div className="table-scroll table-scroll-y">
             <table className="table">
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>事件类型</th>
+                  <th>类型</th>
                   <th>状态</th>
-                  <th>创建时间</th>
-                  <th>处理时间</th>
+                  <th>尝试</th>
+                  <th>下次执行</th>
+                  <th>最近错误</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
-                {outbox.items.map((e) => (
-                  <tr key={e.id}>
-                    <td>{e.id}</td>
-                    <td className="mono">{e.event_type}</td>
+                {jobs.items.map((j) => (
+                  <tr key={j.id}>
+                    <td>{j.id}</td>
+                    <td className="mono">{j.job_type}</td>
                     <td>
                       <span
-                        className={`badge ${e.processed_at ? "ok" : "muted"}`}
+                        className={`badge ${
+                          j.status === "succeeded"
+                            ? "ok"
+                            : j.status === "failed" || j.status === "dead"
+                              ? "danger"
+                              : j.status === "running"
+                                ? "info"
+                                : "muted"
+                        }`}
                       >
-                        {e.processed_at ? "已分发" : "待分发"}
+                        {j.status}
                       </span>
                     </td>
-                    <td className="muted">{formatTime(e.created_at)}</td>
-                    <td className="muted">{formatTime(e.processed_at)}</td>
+                    <td>
+                      {j.attempts}/{j.max_attempts}
+                    </td>
+                    <td className="muted">{formatTime(j.next_attempt_at)}</td>
+                    <td className="muted" style={{ maxWidth: 280 }}>
+                      {j.last_error ?? "—"}
+                    </td>
+                    <td>
+                      <RetryButton id={j.id} dead={j.status === "dead"} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          )}
-        </div>
-
-        <div className="card" style={{ overflowX: "auto" }}>
-          <h2 className="card-title">任务队列（最近 100）</h2>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>类型</th>
-                <th>状态</th>
-                <th>尝试</th>
-                <th>下次执行</th>
-                <th>最近错误</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.items.map((j) => (
-                <tr key={j.id}>
-                  <td>{j.id}</td>
-                  <td className="mono">{j.job_type}</td>
-                  <td>
-                    <span
-                      className={`badge ${
-                        j.status === "succeeded"
-                          ? "ok"
-                          : j.status === "failed" || j.status === "dead"
-                            ? "danger"
-                            : j.status === "running"
-                              ? "info"
-                              : "muted"
-                      }`}
-                    >
-                      {j.status}
-                    </span>
-                  </td>
-                  <td>
-                    {j.attempts}/{j.max_attempts}
-                  </td>
-                  <td className="muted">{formatTime(j.next_attempt_at)}</td>
-                  <td className="muted" style={{ maxWidth: 280 }}>
-                    {j.last_error ?? "—"}
-                  </td>
-                  <td>
-                    <RetryButton id={j.id} dead={j.status === "dead"} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          </div>
         </div>
 
         <div className="card">

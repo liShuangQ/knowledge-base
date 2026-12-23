@@ -138,8 +138,10 @@ export default async function QualityPage({
           <div className="kv">
             <span>
               <span className="k">租户：</span>
-              {data.tenant.name}{" "}
-              <span className="mono muted">{data.tenant.tenant_id}</span>
+              <span>
+                {data.tenant.name}{" "}
+                <span className="mono muted">{data.tenant.tenant_id}</span>
+              </span>
             </span>
             <span>
               <span className="k">统计窗口：</span>
@@ -147,9 +149,11 @@ export default async function QualityPage({
             </span>
             <span>
               <span className="k">快捷入口：</span>
-              <Link href="/admin/eval">评测中心</Link> ·{" "}
-              <Link href="/admin/feedback">反馈队列</Link> ·{" "}
-              <Link href="/admin/metrics">运营指标</Link>
+              <span>
+                <Link href="/admin/eval">评测中心</Link> ·{" "}
+                <Link href="/admin/feedback">反馈队列</Link> ·{" "}
+                <Link href="/admin/metrics">运营指标</Link>
+              </span>
             </span>
           </div>
         </div>
@@ -281,7 +285,7 @@ export default async function QualityPage({
           />
         </div>
 
-        <div className="card" style={{ overflowX: "auto" }}>
+        <div className="card">
           <h2 className="card-title">
             用例集最近结果
             <span className="hint">同用例集最近两次运行对比</span>
@@ -292,118 +296,124 @@ export default async function QualityPage({
               hint="到评测中心触发一次运行后，这里会出现基线。"
             />
           ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>用例集</th>
-                  <th>最近状态</th>
-                  <th>Recall@5</th>
-                  <th>答案正确率</th>
-                  <th>拒答正确率</th>
-                  <th>引用可打开</th>
-                  <th>P95</th>
-                  <th>较上次</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {data.eval.by_case_set.map((s) => (
-                  <tr key={s.case_set_id}>
-                    <td>
-                      {s.name}
-                      <span className="hint"> · {s.latest.provider}</span>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          s.latest.status === "passed"
-                            ? "ok"
-                            : s.latest.status === "failed" ||
-                                s.latest.status === "error"
-                              ? "danger"
-                              : "muted"
-                        }`}
-                      >
-                        {s.latest.status}
-                      </span>
-                    </td>
-                    <td className="mono">{pct(s.latest.totals?.recallAt5)}</td>
-                    <td className="mono">
-                      {pct(s.latest.totals?.answerCorrect)}
-                    </td>
-                    <td className="mono">
-                      {pct(s.latest.totals?.refusalCorrect)}
-                    </td>
-                    <td className="mono">
-                      {pct(s.latest.totals?.citationOpenRate)}
-                    </td>
-                    <td className="mono">
-                      {s.latest.totals
-                        ? `${Math.round(s.latest.totals.p95Ms)}ms`
-                        : "—"}
-                    </td>
-                    <td className="mono">
-                      <span
-                        className={`badge ${deltaTone(s.delta?.recallAt5)}`}
-                      >
-                        R@5 {delta(s.delta?.recallAt5)}
-                      </span>{" "}
-                      <span
-                        className={`badge ${deltaTone(s.delta?.answerCorrect)}`}
-                      >
-                        Ans {delta(s.delta?.answerCorrect)}
-                      </span>{" "}
-                      <span
-                        className={`badge ${deltaTone(s.delta?.p95Ms, true)}`}
-                      >
-                        P95 {delta(s.delta?.p95Ms, true)}
-                      </span>
-                    </td>
-                    <td>
-                      <Link
-                        className="btn ghost"
-                        href={`/admin/eval/runs/${encodeURIComponent(s.latest.run_id)}`}
-                      >
-                        详情
-                      </Link>
-                    </td>
+            <div className="table-scroll">
+              <table className="table table-wide">
+                <thead>
+                  <tr>
+                    <th>用例集</th>
+                    <th>最近状态</th>
+                    <th>Recall@5</th>
+                    <th>答案正确率</th>
+                    <th>拒答正确率</th>
+                    <th>引用可打开</th>
+                    <th>P95</th>
+                    <th>较上次</th>
+                    <th />
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.eval.by_case_set.map((s) => (
+                    <tr key={s.case_set_id}>
+                      <td>
+                        {s.name}
+                        <span className="hint"> · {s.latest.provider}</span>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            s.latest.status === "passed"
+                              ? "ok"
+                              : s.latest.status === "failed" ||
+                                  s.latest.status === "error"
+                                ? "danger"
+                                : "muted"
+                          }`}
+                        >
+                          {s.latest.status}
+                        </span>
+                      </td>
+                      <td className="mono">
+                        {pct(s.latest.totals?.recallAt5)}
+                      </td>
+                      <td className="mono">
+                        {pct(s.latest.totals?.answerCorrect)}
+                      </td>
+                      <td className="mono">
+                        {pct(s.latest.totals?.refusalCorrect)}
+                      </td>
+                      <td className="mono">
+                        {pct(s.latest.totals?.citationOpenRate)}
+                      </td>
+                      <td className="mono">
+                        {s.latest.totals
+                          ? `${Math.round(s.latest.totals.p95Ms)}ms`
+                          : "—"}
+                      </td>
+                      <td className="mono">
+                        <span
+                          className={`badge ${deltaTone(s.delta?.recallAt5)}`}
+                        >
+                          R@5 {delta(s.delta?.recallAt5)}
+                        </span>{" "}
+                        <span
+                          className={`badge ${deltaTone(s.delta?.answerCorrect)}`}
+                        >
+                          Ans {delta(s.delta?.answerCorrect)}
+                        </span>{" "}
+                        <span
+                          className={`badge ${deltaTone(s.delta?.p95Ms, true)}`}
+                        >
+                          P95 {delta(s.delta?.p95Ms, true)}
+                        </span>
+                      </td>
+                      <td>
+                        <Link
+                          className="btn ghost"
+                          href={`/admin/eval/runs/${encodeURIComponent(s.latest.run_id)}`}
+                        >
+                          详情
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
 
         {latest?.slices && latest.slices.length > 0 ? (
-          <div className="card" style={{ overflowX: "auto" }}>
+          <div className="card">
             <h2 className="card-title">
               最近一次评测分切片
               <span className="hint">{latest.case_set_name}</span>
             </h2>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>切片</th>
-                  <th>n</th>
-                  <th>Recall@5</th>
-                  <th>答案正确率</th>
-                  <th>拒答正确率</th>
-                  <th>P95</th>
-                </tr>
-              </thead>
-              <tbody>
-                {latest.slices.map((s) => (
-                  <tr key={s.slice}>
-                    <td>{s.slice}</td>
-                    <td>{s.n}</td>
-                    <td className="mono">{pct(s.recallAt5)}</td>
-                    <td className="mono">{pct(s.answerCorrect)}</td>
-                    <td className="mono">{pct(s.refusalCorrect)}</td>
-                    <td className="mono">{Math.round(s.p95Ms)}ms</td>
+            <div className="table-scroll table-scroll-y">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>切片</th>
+                    <th>n</th>
+                    <th>Recall@5</th>
+                    <th>答案正确率</th>
+                    <th>拒答正确率</th>
+                    <th>P95</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {latest.slices.map((s) => (
+                    <tr key={s.slice}>
+                      <td>{s.slice}</td>
+                      <td>{s.n}</td>
+                      <td className="mono">{pct(s.recallAt5)}</td>
+                      <td className="mono">{pct(s.answerCorrect)}</td>
+                      <td className="mono">{pct(s.refusalCorrect)}</td>
+                      <td className="mono">{Math.round(s.p95Ms)}ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         ) : null}
 

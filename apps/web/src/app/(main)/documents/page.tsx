@@ -215,7 +215,7 @@ export default async function DocumentsPage({
                 ))}
               </select>
             </div>
-            <div className="field">
+            <div className="field" style={{ flex: "1.4 1 280px" }}>
               <label htmlFor="filter-updated-from">
                 更新日期
                 <span className="hint">含两端</span>
@@ -290,7 +290,7 @@ export default async function DocumentsPage({
           />
         ) : (
           <div className="card" style={{ overflowX: "auto" }}>
-            <table className="table">
+            <table className="table table-wide">
               <thead>
                 <tr>
                   {isAdmin && !searching ? (

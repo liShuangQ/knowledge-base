@@ -1,8 +1,7 @@
 /** 应用壳（角色自适应信息架构，方案 A）：左侧边栏导航 + 顶栏（面包屑/用户菜单）。
  *  治理待办徽标：管理员会话时服务端并行取三队列计数（前 100 条内真实条数，口径与
  *  工作台待办一致），失败静默降级为不显示——徽标是提醒增强，不阻塞导航渲染。 */
-import { Sidebar } from "@/components/Sidebar";
-import { Topbar } from "@/components/Topbar";
+import { AppShell } from "@/components/AppShell";
 import { requireSession } from "@/lib/auth";
 import { apiJson } from "@/lib/api";
 import { isAdminRole } from "@/lib/roles";
@@ -21,9 +20,12 @@ async function loadGovTodoCount(token: string): Promise<number | undefined> {
     )
       .then((d) => d.items.length)
       .catch(() => undefined),
-    apiJson<{ items: FeedbackReviewItem[] }>("/admin/feedback?limit=100", {
-      token,
-    })
+    apiJson<{ items: FeedbackReviewItem[] }>(
+      "/admin/feedback?status=open&limit=100",
+      {
+        token,
+      },
+    )
       .then((d) => d.items.length)
       .catch(() => undefined),
     apiJson<{ pages: { claim_counts?: { draft?: number } }[] }>(
@@ -52,12 +54,8 @@ export default async function MainLayout({
     ? await loadGovTodoCount(session.access_token)
     : undefined;
   return (
-    <div className="shell">
-      <Sidebar me={session.me} govTodoCount={govTodoCount} />
-      <div className="app-col">
-        <Topbar me={session.me} />
-        <main className="app-main">{children}</main>
-      </div>
-    </div>
+    <AppShell me={session.me} govTodoCount={govTodoCount}>
+      {children}
+    </AppShell>
   );
 }

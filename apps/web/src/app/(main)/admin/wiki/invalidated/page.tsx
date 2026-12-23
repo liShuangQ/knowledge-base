@@ -10,7 +10,7 @@ import {
   wikiInvalidReasonLabel,
 } from "@/lib/constants";
 import { formatTime, shortId } from "@/lib/format";
-import { ApiErrorState, EmptyState } from "@/components/ui";
+import { ApiErrorState, EmptyState, Pager } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -30,22 +30,40 @@ const STATE_TONES: Record<string, string> = {
 };
 
 const STATES = ["stale", "conflict", "deprecated"];
+const PAGE_SIZE = 10;
+const FETCH_LIMIT = 100;
 
 export default async function AdminWikiInvalidatedPage({
   searchParams,
 }: {
-  searchParams: Promise<{ state?: string }>;
+  searchParams: Promise<{ state?: string; offset?: string }>;
 }) {
   const session = await requireSession();
   const sp = await searchParams;
   const state = sp.state ?? "";
+  const offset = Math.max(0, Number.parseInt(sp.offset ?? "0", 10) || 0);
   try {
     const data = await apiJson<{ claims: InvalidatedItem[] }>(
-      `/wiki/invalidated?limit=100${state ? `&state=${state}` : ""}`,
+      `/wiki/invalidated?limit=${FETCH_LIMIT}${state ? `&state=${state}` : ""}`,
       { token: session.access_token },
     );
+    const claims = data.claims ?? [];
+    const total = claims.length;
+    const maxOffset = Math.max(
+      0,
+      Math.floor(Math.max(0, total - 1) / PAGE_SIZE) * PAGE_SIZE,
+    );
+    const pageOffset = Math.min(offset, maxOffset);
+    const pageItems = claims.slice(pageOffset, pageOffset + PAGE_SIZE);
     return (
       <div>
+        <div className="page-head">
+          <h1 className="page-title">Wiki 失效视图</h1>
+          <p className="page-sub">
+            来源更新/删除/撤版/撤权后 claim
+            立即失效；重编或审核裁决可恢复部分状态。
+          </p>
+        </div>
         <nav className="tabs" aria-label="Wiki 子页">
           <a href="/admin/wiki">页面总览</a>
           <Link href="/admin/wiki/review">审核队列</Link>
@@ -53,9 +71,8 @@ export default async function AdminWikiInvalidatedPage({
             失效视图
           </Link>
         </nav>
-        <p className="page-sub">
-          来源更新/删除/撤版/撤权后 claim
-          立即失效；重编或审核裁决可恢复部分状态。
+        <p className="muted" style={{ fontSize: 12 }}>
+          当前筛选共 {total} 条（最多加载最近 {FETCH_LIMIT} 条）
         </p>
         <div className="form-row" style={{ margin: "12px 0" }}>
           <Link
@@ -74,13 +91,13 @@ export default async function AdminWikiInvalidatedPage({
             </Link>
           ))}
         </div>
-        {data.claims.length === 0 ? (
+        {total === 0 ? (
           <EmptyState
             title="暂无失效 claim"
             hint="来源变化后失效项会出现在这里。"
           />
         ) : (
-          data.claims.map((c) => (
+          pageItems.map((c) => (
             <div className="card" key={c.claim_id}>
               <div className="version-head">
                 <span className={`badge ${STATE_TONES[c.state] ?? "muted"}`}>
@@ -101,6 +118,15 @@ export default async function AdminWikiInvalidatedPage({
             </div>
           ))
         )}
+        {total > PAGE_SIZE ? (
+          <Pager
+            offset={pageOffset}
+            limit={PAGE_SIZE}
+            total={total}
+            baseParams={{ state: state || undefined }}
+            basePath="/admin/wiki/invalidated"
+          />
+        ) : null}
       </div>
     );
   } catch (err) {

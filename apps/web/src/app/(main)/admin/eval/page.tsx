@@ -36,7 +36,7 @@ export default async function EvalAdminPage() {
             评测用例集管理、运行触发与质量记录（内置集播种独立评测租户，跑完清理）
           </p>
         </div>
-        <div className="card" style={{ overflowX: "auto" }}>
+        <div className="card">
           <h2 className="card-title">
             评测用例集
             <span className="hint">
@@ -44,115 +44,119 @@ export default async function EvalAdminPage() {
               gold 引用本租户文档，以触发运行的管理员主体评分
             </span>
           </h2>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>来源</th>
-                <th>用例数</th>
-                <th>指纹</th>
-                <th>更新时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sets.items.map((s) => (
-                <tr key={s.id}>
-                  <td>
-                    {s.name}
-                    {s.description ? (
-                      <span className="hint"> — {s.description}</span>
-                    ) : null}
-                  </td>
-                  <td>
-                    <span
-                      className={`badge ${s.source === "builtin" ? "info" : "muted"}`}
-                    >
-                      {s.source}
-                    </span>
-                  </td>
-                  <td>{s.case_count}</td>
-                  <td className="mono" title={s.cases_sha256}>
-                    {s.cases_sha256.slice(0, 12)}…
-                  </td>
-                  <td className="muted">{formatTime(s.updated_at)}</td>
-                  <td>
-                    <RunCaseSetButton
-                      caseSetId={s.id}
-                      caseSetSource={s.source}
-                      realAvailable={realAvailable}
-                    />{" "}
-                    <DeleteCaseSetButton
-                      caseSetId={s.id}
-                      disabled={s.source === "builtin"}
-                    />
-                  </td>
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>来源</th>
+                  <th>用例数</th>
+                  <th>指纹</th>
+                  <th>更新时间</th>
+                  <th>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {sets.items.map((s) => (
+                  <tr key={s.id}>
+                    <td>
+                      {s.name}
+                      {s.description ? (
+                        <span className="hint"> — {s.description}</span>
+                      ) : null}
+                    </td>
+                    <td className="nowrap">
+                      <span
+                        className={`badge ${s.source === "builtin" ? "info" : "muted"}`}
+                      >
+                        {s.source}
+                      </span>
+                    </td>
+                    <td>{s.case_count}</td>
+                    <td className="mono nowrap" title={s.cases_sha256}>
+                      {s.cases_sha256.slice(0, 12)}…
+                    </td>
+                    <td className="muted nowrap">{formatTime(s.updated_at)}</td>
+                    <td>
+                      <RunCaseSetButton
+                        caseSetId={s.id}
+                        caseSetSource={s.source}
+                        realAvailable={realAvailable}
+                      />{" "}
+                      <DeleteCaseSetButton
+                        caseSetId={s.id}
+                        disabled={s.source === "builtin"}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <NewCaseSetForm />
 
-        <div className="card" style={{ overflowX: "auto" }}>
+        <div className="card">
           <h2 className="card-title">运行记录（最近 50）</h2>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>运行</th>
-                <th>范围</th>
-                <th>provider</th>
-                <th>状态</th>
-                <th>触发人</th>
-                <th>开始 / 结束</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {runs.items.map((r) => (
-                <tr key={r.id}>
-                  <td className="mono" title={r.id}>
-                    {r.id.slice(0, 16)}…
-                  </td>
-                  <td>{r.run_scope}</td>
-                  <td className="mono">
-                    {r.config.provider}
-                    {r.config.useRerank ? "+rerank" : ""}
-                    {r.config.limit > 0 ? ` limit=${r.config.limit}` : ""}
-                  </td>
-                  <td>
-                    <span
-                      className={`badge ${
-                        r.status === "passed"
-                          ? "ok"
-                          : r.status === "failed" || r.status === "error"
-                            ? "danger"
-                            : r.status === "running"
-                              ? "info"
-                              : "muted"
-                      }`}
-                    >
-                      {r.status}
-                    </span>
-                  </td>
-                  <td className="mono muted">{r.created_by}</td>
-                  <td className="muted">
-                    {formatTime(r.started_at ?? r.created_at)} →{" "}
-                    {r.finished_at ? formatTime(r.finished_at) : "—"}
-                  </td>
-                  <td>
-                    <a
-                      className="btn ghost"
-                      href={`/admin/eval/runs/${encodeURIComponent(r.id)}`}
-                    >
-                      详情
-                    </a>
-                  </td>
+          <div className="table-scroll">
+            <table className="table table-wide">
+              <thead>
+                <tr>
+                  <th>运行</th>
+                  <th>范围</th>
+                  <th>provider</th>
+                  <th>状态</th>
+                  <th>触发人</th>
+                  <th>开始 / 结束</th>
+                  <th />
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {runs.items.map((r) => (
+                  <tr key={r.id}>
+                    <td className="mono nowrap" title={r.id}>
+                      {r.id.slice(0, 16)}…
+                    </td>
+                    <td className="nowrap">{r.run_scope}</td>
+                    <td className="mono nowrap">
+                      {r.config.provider}
+                      {r.config.useRerank ? "+rerank" : ""}
+                      {r.config.limit > 0 ? ` limit=${r.config.limit}` : ""}
+                    </td>
+                    <td>
+                      <span
+                        className={`badge ${
+                          r.status === "passed"
+                            ? "ok"
+                            : r.status === "failed" || r.status === "error"
+                              ? "danger"
+                              : r.status === "running"
+                                ? "info"
+                                : "muted"
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="mono muted nowrap">{r.created_by}</td>
+                    <td className="muted nowrap">
+                      {formatTime(r.started_at ?? r.created_at)} →{" "}
+                      {r.finished_at ? formatTime(r.finished_at) : "—"}
+                    </td>
+                    <td>
+                      <a
+                        className="btn ghost"
+                        href={`/admin/eval/runs/${encodeURIComponent(r.id)}`}
+                      >
+                        详情
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     );

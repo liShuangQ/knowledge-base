@@ -9,7 +9,7 @@ import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
 import { WIKI_PAGE_STATUS_LABELS } from "@/lib/constants";
 import { formatTime, shortId } from "@/lib/format";
-import { ApiErrorState, EmptyState } from "@/components/ui";
+import { ApiErrorState, EmptyState, Pager } from "@/components/ui";
 import { triggerRecompile } from "../actions";
 
 export const dynamic = "force-dynamic";
@@ -41,23 +41,41 @@ const STATUS_TONES: Record<string, string> = {
 };
 
 const FILTERS = ["", "published", "draft", "stale", "conflict", "deprecated"];
+const PAGE_SIZE = 10;
+const FETCH_LIMIT = 100;
 
 export default async function WikiOverview({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string; q?: string }>;
+  searchParams: Promise<{ status?: string; q?: string; offset?: string }>;
 }) {
   const session = await requireSession();
   const sp = await searchParams;
   const status = sp.status ?? "";
   const q = sp.q ?? "";
+  const offset = Math.max(0, Number.parseInt(sp.offset ?? "0", 10) || 0);
   try {
     const data = await apiJson<{ pages: WikiPageItem[] }>(
-      `/wiki/admin/pages?limit=100${status ? `&status=${status}` : ""}${
+      `/wiki/admin/pages?limit=${FETCH_LIMIT}${status ? `&status=${status}` : ""}${
         q ? `&q=${encodeURIComponent(q)}` : ""
       }`,
       { token: session.access_token },
     );
+    const allPages = data.pages ?? [];
+    const total = allPages.length;
+    const maxOffset = Math.max(
+      0,
+      Math.floor(Math.max(0, total - 1) / PAGE_SIZE) * PAGE_SIZE,
+    );
+    const pageOffset = Math.min(offset, maxOffset);
+    const pageItems = allPages.slice(pageOffset, pageOffset + PAGE_SIZE);
+    const hrefFor = (nextStatus: string) => {
+      const h = new URLSearchParams();
+      if (nextStatus) h.set("status", nextStatus);
+      if (q) h.set("q", q);
+      const s = h.toString();
+      return s ? `/admin/wiki?${s}` : "/admin/wiki";
+    };
     return (
       <div>
         <div className="page-head">
@@ -77,21 +95,49 @@ export default async function WikiOverview({
         </nav>
         <div className="form-row" style={{ margin: "12px 0" }}>
           <Link
-            href="/admin/wiki"
+            href={hrefFor("")}
             className={`badge ${status ? "muted" : "ok"}`}
           >
             全部
           </Link>
           {FILTERS.filter((f) => f).map((f) => (
-            <a
+            <Link
               key={f}
-              href={`/admin/wiki?status=${f}`}
+              href={hrefFor(f)}
               className={`badge ${status === f ? "ok" : "muted"}`}
             >
               {WIKI_PAGE_STATUS_LABELS[f] ?? f}
-            </a>
+            </Link>
           ))}
         </div>
+        <form
+          method="get"
+          action="/admin/wiki"
+          className="idm-toolbar"
+          style={{ marginBottom: 12 }}
+        >
+          {status ? <input type="hidden" name="status" value={status} /> : null}
+          <div className="idm-search">
+            <input
+              type="search"
+              name="q"
+              defaultValue={q}
+              placeholder="按实体名搜索"
+              aria-label="搜索 Wiki 页面"
+            />
+            <button className="btn small" type="submit">
+              搜索
+            </button>
+            {q ? (
+              <Link className="btn small ghost" href={hrefFor(status)}>
+                清除
+              </Link>
+            ) : null}
+          </div>
+          <span className="muted">
+            共 {total} 个页面（最多加载最近 {FETCH_LIMIT} 条）
+          </span>
+        </form>
         <form
           action={triggerRecompile}
           className="card"
@@ -110,13 +156,17 @@ export default async function WikiOverview({
             </button>
           </div>
         </form>
-        {data.pages.length === 0 ? (
+        {total === 0 ? (
           <EmptyState
-            title="暂无 Wiki 页面"
-            hint="文档发布后由 Wiki 编译器异步生成；若长期为空请检查 wiki 编译任务。"
+            title={q || status ? "没有匹配的 Wiki 页面" : "暂无 Wiki 页面"}
+            hint={
+              q || status
+                ? "换个关键词或筛选条件再试。"
+                : "文档发布后由 Wiki 编译器异步生成；若长期为空请检查 wiki 编译任务。"
+            }
           />
         ) : (
-          data.pages.map((p) => (
+          pageItems.map((p) => (
             <div className="card" key={p.page_id}>
               <div className="version-head">
                 <span className={`badge ${STATUS_TONES[p.status] ?? "muted"}`}>
@@ -145,6 +195,18 @@ export default async function WikiOverview({
             </div>
           ))
         )}
+        {total > PAGE_SIZE ? (
+          <Pager
+            offset={pageOffset}
+            limit={PAGE_SIZE}
+            total={total}
+            baseParams={{
+              status: status || undefined,
+              q: q || undefined,
+            }}
+            basePath="/admin/wiki"
+          />
+        ) : null}
       </div>
     );
   } catch (err) {

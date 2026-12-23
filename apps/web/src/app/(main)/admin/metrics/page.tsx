@@ -113,6 +113,13 @@ export default async function MetricsPage({
       if (id) h.set("tenant_id", id);
       return `/admin/metrics?${h.toString()}`;
     };
+    const activeSpaces = data.documents.spaces
+      .filter((s) => s.documents > 0 || s.storage_bytes > 0)
+      .sort(
+        (a, b) =>
+          b.documents - a.documents || b.storage_bytes - a.storage_bytes,
+      );
+    const emptySpaceCount = data.documents.spaces.length - activeSpaces.length;
 
     return (
       <div>
@@ -321,38 +328,48 @@ export default async function MetricsPage({
           <div className="card">
             <h2 className="card-title">
               空间分布
-              <span className="hint">文档数与存储用量</span>
+              <span className="hint">
+                有文档的空间 · 共 {data.documents.spaces.length} 个空间
+              </span>
             </h2>
-            {data.documents.spaces.length === 0 ? (
+            {activeSpaces.length === 0 ? (
               <EmptyState
                 title="暂无空间数据"
                 hint="创建空间并上传文档后显示。"
               />
             ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>空间</th>
-                    <th>文档</th>
-                    <th>存储</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.documents.spaces.map((s) => (
-                    <tr key={s.space_id}>
-                      <td>
-                        {s.name}
-                        {s.is_default ? (
-                          <span className="tag">默认</span>
-                        ) : null}
-                      </td>
-                      <td>{s.documents.toLocaleString()}</td>
-                      <td>{formatBytes(s.storage_bytes)}</td>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>空间</th>
+                      <th>文档</th>
+                      <th>存储</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {activeSpaces.map((s) => (
+                      <tr key={s.space_id}>
+                        <td>
+                          {s.name}
+                          {s.is_default ? (
+                            <span className="tag">默认</span>
+                          ) : null}
+                        </td>
+                        <td>{s.documents.toLocaleString()}</td>
+                        <td>{formatBytes(s.storage_bytes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
+            {emptySpaceCount > 0 ? (
+              <p className="muted metrics-space-note">
+                已隐藏 {emptySpaceCount} 个暂无文档的空间 ·{" "}
+                <Link href="/admin/spaces">前往空间管理</Link>
+              </p>
+            ) : null}
           </div>
         </div>
 

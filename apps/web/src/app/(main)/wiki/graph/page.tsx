@@ -15,7 +15,7 @@ export default async function WikiGraphPage() {
   const session = await requireSession();
   try {
     const data = await apiJson<WikiGraphView>(
-      "/wiki/graph?maxDocs=24&maxPages=24",
+      "/wiki/graph?maxDocs=40&maxPages=40",
       {
         token: session.access_token,
       },

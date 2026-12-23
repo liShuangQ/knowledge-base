@@ -5,7 +5,10 @@
 import Link from "next/link";
 import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
-import { WIKI_CLAIM_STATE_LABELS } from "@/lib/constants";
+import {
+  WIKI_CLAIM_STATE_LABELS,
+  WIKI_PAGE_STATUS_LABELS,
+} from "@/lib/constants";
 import { shortId } from "@/lib/format";
 import { ApiErrorState, EmptyState } from "@/components/ui";
 
@@ -51,6 +54,13 @@ const STATE_TONES: Record<string, string> = {
   deprecated: "muted",
 };
 
+const REVIEW_STATUS_LABELS: Record<string, string> = {
+  auto_published: "自动发布",
+  pending: "待审核",
+  approved: "已通过",
+  rejected: "已驳回",
+};
+
 export default async function AdminWikiLineagePage({
   searchParams,
 }: {
@@ -74,6 +84,10 @@ export default async function AdminWikiLineagePage({
     );
     return (
       <div>
+        <div className="page-head">
+          <h1 className="page-title">Wiki 血缘</h1>
+          <p className="page-sub">claim 到来源版本、块与 chunk 的溯源关系</p>
+        </div>
         <nav className="tabs" aria-label="Wiki 子页">
           <a href="/admin/wiki">页面总览</a>
           <Link href="/admin/wiki/review">审核队列</Link>
@@ -84,7 +98,7 @@ export default async function AdminWikiLineagePage({
             <span
               className={`badge ${STATE_TONES[data.page.status] ?? "muted"}`}
             >
-              {data.page.status}
+              {WIKI_PAGE_STATUS_LABELS[data.page.status] ?? data.page.status}
             </span>
             <strong>{data.page.entity_name}</strong>
             <span className="muted">安全域 {data.page.security_domain}</span>
@@ -108,7 +122,9 @@ export default async function AdminWikiLineagePage({
                 <span className="badge muted">
                   {c.risk === "high" ? "高风险" : "低风险"}
                 </span>
-                <span className="badge muted">{c.review_status}</span>
+                <span className="badge muted">
+                  {REVIEW_STATUS_LABELS[c.review_status] ?? c.review_status}
+                </span>
                 <span className="muted mono">{shortId(c.claim_id, 12, 4)}</span>
               </div>
               <p style={{ margin: "8px 0" }}>{c.text}</p>

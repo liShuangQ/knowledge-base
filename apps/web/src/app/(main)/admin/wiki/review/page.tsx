@@ -8,10 +8,13 @@ import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
 import { WIKI_CLAIM_STATE_LABELS } from "@/lib/constants";
 import { formatTime, shortId } from "@/lib/format";
-import { ApiErrorState, EmptyState } from "@/components/ui";
+import { ApiErrorState, EmptyState, Pager } from "@/components/ui";
 import { WikiReviewDecision } from "./WikiReviewDecision";
 
 export const dynamic = "force-dynamic";
+
+const PAGE_SIZE = 10;
+const FETCH_LIMIT = 100;
 
 interface ReviewItem {
   claim_id: string;
@@ -24,15 +27,37 @@ interface ReviewItem {
   sources: { doc_id: string; version_id: string; role: string }[];
 }
 
-export default async function AdminWikiReviewPage() {
+export default async function AdminWikiReviewPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ offset?: string }>;
+}) {
   const session = await requireSession();
+  const params = await searchParams;
+  const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
   try {
     const data = await apiJson<{ queue: ReviewItem[] }>(
-      "/wiki/review?limit=100",
+      `/wiki/review?limit=${FETCH_LIMIT}`,
       { token: session.access_token },
     );
+    const queue = data.queue ?? [];
+    const total = queue.length;
+    const maxOffset = Math.max(
+      0,
+      Math.floor(Math.max(0, total - 1) / PAGE_SIZE) * PAGE_SIZE,
+    );
+    const pageOffset = Math.min(offset, maxOffset);
+    const pageItems = queue.slice(pageOffset, pageOffset + PAGE_SIZE);
     return (
       <div>
+        <div className="page-head">
+          <h1 className="page-title">Wiki 审核队列</h1>
+          <p className="page-sub">
+            高权威来源（policy/regulatory）或敏感主题的 claim
+            必须人工审核后才参与 事实回答；低风险 claim
+            自动发布。冲突项（数值不一致）也在此裁决。
+          </p>
+        </div>
         <nav className="tabs" aria-label="Wiki 子页">
           <a href="/admin/wiki">页面总览</a>
           <Link href="/admin/wiki/review" aria-current="page">
@@ -40,17 +65,16 @@ export default async function AdminWikiReviewPage() {
           </Link>
           <Link href="/admin/wiki/invalidated">失效视图</Link>
         </nav>
-        <p className="page-sub">
-          高权威来源（policy/regulatory）或敏感主题的 claim 必须人工审核后才参与
-          事实回答；低风险 claim 自动发布。冲突项（数值不一致）也在此裁决。
+        <p className="muted" style={{ fontSize: 12 }}>
+          当前筛选共 {total} 条（最多加载最近 {FETCH_LIMIT} 条）
         </p>
-        {data.queue.length === 0 ? (
+        {total === 0 ? (
           <EmptyState
             title="审核队列为空"
             hint="高风险或冲突 claim 编译后会出现在这里。"
           />
         ) : (
-          data.queue.map((item) => (
+          pageItems.map((item) => (
             <div className="card" key={item.claim_id}>
               <div className="version-head">
                 <span
@@ -85,6 +109,15 @@ export default async function AdminWikiReviewPage() {
             </div>
           ))
         )}
+        {total > PAGE_SIZE ? (
+          <Pager
+            offset={pageOffset}
+            limit={PAGE_SIZE}
+            total={total}
+            baseParams={{}}
+            basePath="/admin/wiki/review"
+          />
+        ) : null}
       </div>
     );
   } catch (err) {

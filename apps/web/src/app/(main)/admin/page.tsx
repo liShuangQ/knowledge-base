@@ -101,7 +101,7 @@ export default async function AdminPage({
             </Link>
           ))}
         </nav>
-        <div className="grid-2">
+        <div className={`grid-2${detail ? " has-detail" : ""}`}>
           <div className="card">
             <form method="get" action="/admin" className="form-row">
               <div className="field" style={{ flex: "1.4 1 0" }}>
@@ -185,7 +185,7 @@ export default async function AdminPage({
                           ) : null}
                         </td>
                         <td className="sp-col">{d.space_name}</td>
-                        <td>{d.domain ?? "—"}</td>
+                        <td className="nowrap">{d.domain ?? "—"}</td>
                         <td>
                           {AUTHORITY_LABELS[d.authority_level] ??
                             d.authority_level}
@@ -209,7 +209,9 @@ export default async function AdminPage({
             />
           </div>
           {detail ? (
-            <AdminDocOps doc={detail} />
+            <div className="admin-doc-detail">
+              <AdminDocOps doc={detail} />
+            </div>
           ) : (
             <div className="card">
               <p className="muted">在左侧选择一个文档进行治理操作。</p>

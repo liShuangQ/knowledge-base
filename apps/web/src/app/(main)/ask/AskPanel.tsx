@@ -216,8 +216,8 @@ export function AskPanel({
             maxLength={500}
           />
         </div>
-        <div className="form-row">
-          <div className="field" style={{ flex: "0 0 220px" }}>
+        <div className="form-row ask-fields">
+          <div className="field ask-field-date">
             <label htmlFor="ask-asof">
               业务有效时间（可选）
               <span className="hint">按文档生效时间过滤</span>
@@ -229,7 +229,7 @@ export function AskPanel({
               onChange={(e) => setAsOf(e.target.value)}
             />
           </div>
-          <div className="field" style={{ flex: "0 0 240px" }}>
+          <div className="field">
             <label htmlFor="ask-domain">
               业务域（可选）
               <span className="hint">只在该业务域的文档内作答</span>
@@ -243,7 +243,7 @@ export function AskPanel({
             />
           </div>
           {spaces.length > 0 ? (
-            <div className="field" style={{ flex: "0 0 190px" }}>
+            <div className="field">
               <label htmlFor="ask-space">
                 空间（可选）
                 <span className="hint">只在所选空间内作答</span>
@@ -263,7 +263,7 @@ export function AskPanel({
               </select>
             </div>
           ) : null}
-          <div className="field" style={{ flex: "0 0 190px" }}>
+          <div className="field">
             <label htmlFor="ask-strategy">
               检索方式
               <span className="hint">影响原文召回通道</span>
@@ -285,7 +285,7 @@ export function AskPanel({
               ))}
             </select>
           </div>
-          <div className="field" style={{ flex: "0 0 auto", alignSelf: "end" }}>
+          <div className="field ask-field-toggle">
             <label
               className="deep-toggle"
               htmlFor="ask-wiki"
@@ -301,7 +301,7 @@ export function AskPanel({
               Wiki 辅助
             </label>
           </div>
-          <div className="field" style={{ flex: "0 0 auto", alignSelf: "end" }}>
+          <div className="field ask-field-toggle">
             <label
               className="deep-toggle"
               htmlFor="ask-deep"
@@ -317,7 +317,7 @@ export function AskPanel({
               深度回答
             </label>
           </div>
-          <div className="field" style={{ flex: "0 0 auto" }}>
+          <div className="field ask-field-action">
             <label>&nbsp;</label>
             <button className="btn" type="submit" disabled={busy}>
               {busy
@@ -495,7 +495,7 @@ export function AskPanel({
               </div>
             )}
             <div className="card">
-              <div className="muted" style={{ fontSize: 12 }}>
+              <div className="muted answer-meta">
                 {(() => {
                   const ar = result as AgentQueryResult;
                   const note = ar.meta.agent ? agentMetaNote(ar) : null;

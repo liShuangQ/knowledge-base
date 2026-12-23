@@ -455,92 +455,94 @@ export function AdminDocOps({ doc }: { doc: DocumentDetail }) {
           <p className="muted">载入中…</p>
         ) : (
           <>
-            <table className="table" style={{ marginTop: 8 }}>
-              <thead>
-                <tr>
-                  <th>主体类型</th>
-                  <th>主体</th>
-                  <th>效果</th>
-                  <th>安全域</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {acl.length === 0 ? (
+            <div className="table-scroll" style={{ marginTop: 8 }}>
+              <table className="table">
+                <thead>
                   <tr>
-                    <td colSpan={5} className="muted">
-                      暂无规则：当前所有主体（含上传者）均不可见——请至少添加一条
-                      allow。
-                    </td>
+                    <th>主体类型</th>
+                    <th>主体</th>
+                    <th>效果</th>
+                    <th>安全域</th>
+                    <th />
                   </tr>
-                ) : null}
-                {acl.map((row, i) => (
-                  <tr key={i}>
-                    <td>
-                      <select
-                        value={row.principal_type}
-                        onChange={(e) =>
-                          setEntry(i, {
-                            principal_type: e.target
-                              .value as AclEntry["principal_type"],
-                          })
-                        }
-                      >
-                        <option value="user">user</option>
-                        <option value="group">group</option>
-                        <option value="tenant">tenant</option>
-                      </select>
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        value={row.principal_id}
-                        onChange={(e) =>
-                          setEntry(i, { principal_id: e.target.value })
-                        }
-                        placeholder="group:finance"
-                      />
-                    </td>
-                    <td>
-                      <select
-                        value={row.effect}
-                        onChange={(e) =>
-                          setEntry(i, {
-                            effect: e.target.value as AclEntry["effect"],
-                          })
-                        }
-                      >
-                        <option value="allow">allow</option>
-                        <option value="deny">deny</option>
-                      </select>
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        value={row.security_domain ?? ""}
-                        onChange={(e) =>
-                          setEntry(i, {
-                            security_domain: e.target.value || null,
-                          })
-                        }
-                        placeholder="—"
-                      />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn link"
-                        onClick={() =>
-                          setAcl((rows) => rows.filter((_, idx) => idx !== i))
-                        }
-                      >
-                        删除
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {acl.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="muted">
+                        暂无规则：当前所有主体（含上传者）均不可见——请至少添加一条
+                        allow。
+                      </td>
+                    </tr>
+                  ) : null}
+                  {acl.map((row, i) => (
+                    <tr key={i}>
+                      <td>
+                        <select
+                          value={row.principal_type}
+                          onChange={(e) =>
+                            setEntry(i, {
+                              principal_type: e.target
+                                .value as AclEntry["principal_type"],
+                            })
+                          }
+                        >
+                          <option value="user">user</option>
+                          <option value="group">group</option>
+                          <option value="tenant">tenant</option>
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={row.principal_id}
+                          onChange={(e) =>
+                            setEntry(i, { principal_id: e.target.value })
+                          }
+                          placeholder="group:finance"
+                        />
+                      </td>
+                      <td>
+                        <select
+                          value={row.effect}
+                          onChange={(e) =>
+                            setEntry(i, {
+                              effect: e.target.value as AclEntry["effect"],
+                            })
+                          }
+                        >
+                          <option value="allow">allow</option>
+                          <option value="deny">deny</option>
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={row.security_domain ?? ""}
+                          onChange={(e) =>
+                            setEntry(i, {
+                              security_domain: e.target.value || null,
+                            })
+                          }
+                          placeholder="—"
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn link"
+                          onClick={() =>
+                            setAcl((rows) => rows.filter((_, idx) => idx !== i))
+                          }
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             <div className="row-actions">
               <button
                 type="button"

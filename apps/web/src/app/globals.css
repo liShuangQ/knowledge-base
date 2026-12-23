@@ -173,6 +173,32 @@ code {
   gap: 2px;
 }
 
+.sb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sb-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-buttons);
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.sb-close:hover {
+  color: var(--text);
+  border-color: rgba(99, 91, 255, 0.4);
+}
+
 .sb-brand {
   display: flex;
   align-items: center;
@@ -348,13 +374,23 @@ code {
 .home-perm summary {
   cursor: pointer;
   list-style: none;
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
   padding: 16px 0;
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
+}
+
+.home-perm summary .hint {
+  grid-column: 1;
+  margin-left: 0;
+  color: var(--text-muted);
+  font-size: var(--text-label);
+  font-weight: 400;
+  letter-spacing: 0;
 }
 
 .home-perm summary::-webkit-details-marker {
@@ -363,7 +399,9 @@ code {
 
 .home-perm summary::after {
   content: "›";
-  margin-left: auto;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  margin-left: 0;
   color: var(--text-muted);
   font-size: 16px;
   transform: rotate(90deg);
@@ -628,14 +666,25 @@ code {
 
 .metrics-detail-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   align-items: start;
+}
+
+.metrics-grid > *,
+.metrics-chart-grid > *,
+.metrics-detail-grid > * {
+  min-width: 0;
 }
 
 .metrics-detail-grid > .card:last-child {
   grid-column: 1 / -1;
   margin-bottom: 0;
+}
+
+.metrics-space-note {
+  margin: 10px 0 0;
+  font-size: var(--text-label);
 }
 
 .metrics-breakdown {
@@ -700,7 +749,7 @@ code {
   }
 
   .metrics-detail-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .metrics-detail-grid > .card:last-child {
@@ -778,7 +827,8 @@ code {
 }
 
 .wiki-claims {
-  list-style: decimal inside;
+  list-style: none;
+  counter-reset: wiki-claim;
   padding: 0;
   margin: 0;
   display: flex;
@@ -786,13 +836,29 @@ code {
   gap: 14px;
 }
 
+.wiki-claim {
+  counter-increment: wiki-claim;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  column-gap: 8px;
+}
+
+.wiki-claim::before {
+  content: counter(wiki-claim) ".";
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
+}
+
 .wiki-claim-text {
+  grid-column: 2;
   margin: 0 0 6px;
   font-size: var(--text-body);
   line-height: 1.7;
 }
 
 .wiki-claim-sources {
+  grid-column: 2;
   font-size: var(--text-label);
   color: var(--text-muted);
   display: flex;
@@ -871,6 +937,8 @@ code {
 .wiki-graph-legend .dot {
   width: 9px;
   height: 9px;
+  min-height: 0;
+  flex: 0 0 9px;
   border-radius: 50%;
   display: inline-block;
 }
@@ -879,7 +947,7 @@ code {
   background: var(--color-navy);
 }
 
-.wiki-graph-legend .dot.page {
+.wiki-graph-legend .dot.page-dot {
   background: var(--color-violet);
 }
 
@@ -939,7 +1007,6 @@ code {
 
 .wiki-graph-svg {
   width: 100%;
-  min-width: 760px;
   height: auto;
   display: block;
   transition: transform 0.14s ease-out;
@@ -1226,6 +1293,45 @@ code {
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-buttons);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.nav-toggle:hover {
+  border-color: rgba(99, 91, 255, 0.4);
+  color: var(--primary-hover);
+}
+
+.nav-mask {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: rgba(10, 37, 64, 0.32);
+  cursor: pointer;
+}
+
+body.nav-open {
+  overflow: hidden;
 }
 
 /* ---- P0-5：顶栏通知铃铛 ---- */
@@ -1240,6 +1346,7 @@ code {
   border-radius: 50%;
   border: 1px solid var(--border);
   background: var(--surface);
+  color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1249,6 +1356,7 @@ code {
 
 .notif-bell:hover {
   border-color: rgba(99, 91, 255, 0.4);
+  color: var(--text);
 }
 
 .notif-badge {
@@ -1273,7 +1381,7 @@ code {
   position: absolute;
   top: 42px;
   right: 0;
-  width: 340px;
+  width: min(340px, calc(100vw - 24px));
   max-height: 420px;
   overflow: hidden auto;
   background: var(--surface);
@@ -1393,7 +1501,7 @@ code {
   position: absolute;
   right: 0;
   top: 44px;
-  width: 300px;
+  width: min(300px, calc(100vw - 24px));
   background: var(--surface);
   border-radius: var(--radius-cards);
   box-shadow: var(--shadow-card-hover);
@@ -1473,6 +1581,12 @@ code {
   gap: 12px;
   align-items: center;
   padding: 16px;
+}
+
+.page-head.split > .home-ask {
+  flex: 1 1 320px;
+  max-width: 520px;
+  margin-bottom: 0;
 }
 
 .home-ask-icon {
@@ -1602,42 +1716,77 @@ code {
   }
 
   .sidebar {
-    position: static;
-    height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 16px;
-    border-right: 0;
-    border-bottom: 1px solid rgba(10, 37, 64, 0.08);
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 70;
+    width: min(300px, 86vw);
+    height: 100vh;
+    height: 100dvh;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 2px;
+    padding: 14px 16px 20px;
+    border-right: 1px solid rgba(10, 37, 64, 0.08);
+    border-bottom: 0;
+    box-shadow: 12px 0 40px rgba(10, 37, 64, 0.18);
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition:
+      transform 0.2s ease-out,
+      visibility 0.2s ease-out;
   }
 
-  .sb-brand {
-    padding: 0 8px 0 0;
+  .shell.nav-open .sidebar {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .nav-toggle {
+    display: inline-flex;
+  }
+
+  .sb-close {
+    display: inline-flex;
+  }
+
+  .sb-head .sb-brand {
+    padding: 6px 0 14px;
   }
 
   .sb-upload {
-    margin-bottom: 0;
-    padding: 8px 14px;
+    margin-bottom: 14px;
+    padding: 10px 0;
   }
 
   .nav-links.sb-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    flex: 1;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    flex: initial;
+    overflow: visible;
   }
 
   .sb-group-head {
-    padding: 0 8px;
+    padding: 14px 10px 6px;
   }
 
   .sb-foot {
-    display: none;
+    display: block;
   }
 
   .app-main {
     padding: 20px 16px 48px;
+  }
+
+  .hero-band {
+    margin: -20px -16px 20px;
+    padding: 32px 16px 20px;
+  }
+
+  .topbar {
+    padding: 0 16px;
   }
 
   .home-grid {
@@ -1647,6 +1796,22 @@ code {
   .page-head.split {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .page-head.split > .home-ask {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: none;
+  }
+}
+
+@media (min-width: 961px) {
+  .nav-mask {
+    display: none;
+  }
+
+  body.nav-open {
+    overflow: auto;
   }
 }
 
@@ -1677,6 +1842,10 @@ code {
   .grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .grid-2.has-detail .admin-doc-detail {
+    order: -1;
+  }
 }
 
 /* ---- 卡片/面板（design.md：白底 12px 圆角、无描边、两段叠加阴影） ---- */
@@ -1705,6 +1874,7 @@ code {
 /* ---- 表格 ---- */
 .table {
   width: 100%;
+  min-width: 720px;
   border-collapse: collapse;
 }
 
@@ -1714,7 +1884,30 @@ code {
   padding: 8px 10px;
   border-bottom: 1px solid rgba(10, 37, 64, 0.08);
   vertical-align: top;
-  word-break: break-all;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.table-wide {
+  min-width: 1000px;
+}
+
+.table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.table-scroll-y {
+  max-height: 440px;
+  overflow: auto;
+}
+
+.table-scroll-y thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
 }
 
 .table th {
@@ -1785,6 +1978,7 @@ code {
   font-size: var(--text-label);
   color: var(--text);
   margin-right: 4px;
+  white-space: nowrap;
 }
 
 /* ---- 按钮/表单 ---- */
@@ -1797,6 +1991,7 @@ code {
   color: #fff;
   font-size: var(--text-body);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   text-decoration: none;
   box-shadow: var(--shadow-button);
@@ -1899,6 +2094,8 @@ code {
 }
 
 input[type="text"],
+input[type="search"],
+input[type="number"],
 input[type="password"],
 input[type="date"],
 select,
@@ -1910,6 +2107,10 @@ textarea {
   font-size: var(--text-body);
   background: #fff;
   color: var(--text);
+}
+
+input[type="search"] {
+  appearance: none;
 }
 
 input::placeholder,
@@ -1937,7 +2138,12 @@ textarea:focus {
 }
 
 .form-row .field {
-  flex: 1;
+  flex: 1 1 180px;
+  min-width: 160px;
+}
+
+.form-row .field:has(> button) {
+  flex: 0 0 auto;
   min-width: 0;
 }
 
@@ -2164,6 +2370,39 @@ textarea:focus {
   font-size: 15px;
 }
 
+.answer-meta {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ask-fields .field {
+  flex: 1 1 190px;
+  min-width: 170px;
+}
+
+.ask-fields .ask-field-date {
+  flex: 1.2 1 220px;
+}
+
+.ask-fields .ask-field-toggle,
+.ask-fields .ask-field-action {
+  flex: 0 0 auto;
+  min-width: 0;
+  align-self: end;
+}
+
+@media (max-width: 640px) {
+  .ask-fields .field {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .ask-fields .ask-field-toggle,
+  .ask-fields .ask-field-action {
+    flex: 0 0 auto;
+  }
+}
+
 .evidence-list {
   display: flex;
   flex-direction: column;
@@ -2379,6 +2618,10 @@ textarea:focus {
 .mono {
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+.nowrap {
+  white-space: nowrap;
 }
 
 .muted {
@@ -2804,7 +3047,14 @@ textarea:focus {
 }
 
 .idm-table-users {
-  min-width: 780px;
+  min-width: 900px;
+}
+
+.idm-table-users td:nth-child(1),
+.idm-table-users td:nth-child(2),
+.idm-table-users td:nth-child(3),
+.idm-table-users td:nth-child(6) {
+  white-space: nowrap;
 }
 
 .idm-table-members {
@@ -2927,8 +3177,17 @@ textarea:focus {
 
 /* ---- 响应式：移动端页边距 16 已由 .app-main（≤960）接管；此处保留 hero-band/kv 的窄屏规则 ---- */
 @media (max-width: 640px) {
+  .notif-panel {
+    position: fixed;
+    top: 60px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-height: calc(100dvh - 80px);
+  }
+
   .hero-band {
-    margin: -24px -16px 20px;
+    margin: -20px -16px 20px;
     padding: 32px 16px 20px;
   }
 

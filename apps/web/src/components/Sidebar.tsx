@@ -108,9 +108,11 @@ function ItemIcon({ kind }: { kind: string }) {
 export function Sidebar({
   me,
   govTodoCount,
+  onNavigate,
 }: {
   me: MeInfo | null;
   govTodoCount?: number;
+  onNavigate?: () => void;
 }) {
   const pathname = usePathname();
   const isAdmin = isAdminRole(me?.roles);
@@ -130,14 +132,24 @@ export function Sidebar({
     if (item.href === "/admin/wiki") {
       // prod 软导航规避：见文件头注释
       return (
-        <a key={item.href} href={item.href} className={cls}>
+        <a
+          key={item.href}
+          href={item.href}
+          className={cls}
+          onClick={onNavigate}
+        >
           <ItemIcon kind={item.icon} />
           {item.label}
         </a>
       );
     }
     return (
-      <Link key={item.href} href={item.href} className={cls}>
+      <Link
+        key={item.href}
+        href={item.href}
+        className={cls}
+        onClick={onNavigate}
+      >
         <ItemIcon kind={item.icon} />
         {item.label}
       </Link>
@@ -145,14 +157,35 @@ export function Sidebar({
   }
 
   return (
-    <aside className="sidebar">
-      <Link className="sb-brand" href="/">
-        <span className="sb-brand-mark" aria-hidden="true">
-          <ItemIcon kind="docs" />
-        </span>
-        企业知识库
-      </Link>
-      <Link className="sb-upload" href="/upload">
+    <aside className="sidebar" id="app-sidebar">
+      <div className="sb-head">
+        <Link className="sb-brand" href="/" onClick={onNavigate}>
+          <span className="sb-brand-mark" aria-hidden="true">
+            <ItemIcon kind="docs" />
+          </span>
+          企业知识库
+        </Link>
+        <button
+          type="button"
+          className="sb-close"
+          aria-label="关闭导航"
+          onClick={onNavigate}
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </div>
+      <Link className="sb-upload" href="/upload" onClick={onNavigate}>
         <ItemIcon kind="plus" />
         上传文档
       </Link>
@@ -168,6 +201,7 @@ export function Sidebar({
             <Link
               href="/admin"
               className={`sb-item${isActive({ href: "/admin", exact: true }) ? " on" : ""}`}
+              onClick={onNavigate}
             >
               <ItemIcon kind="gov" />
               治理中心

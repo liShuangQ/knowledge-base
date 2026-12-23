@@ -36,6 +36,7 @@ export function SpacesPanel() {
   const [newName, setNewName] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
   /** 展开管理面板的空间（名称/描述 + 空间级授权）；一次只展开一个 */
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -67,6 +68,7 @@ export function SpacesPanel() {
     if (res.ok) {
       setNewName("");
       setNewDescription("");
+      setQuery("");
       setError(null);
       setNotice({
         tone: "ok",
@@ -105,6 +107,22 @@ export function SpacesPanel() {
   }
 
   const open = spaces?.find((s) => s.space_id === openId) ?? null;
+  const orderedSpaces = spaces
+    ? [...spaces].sort(
+        (a, b) =>
+          Number(b.is_default) - Number(a.is_default) ||
+          b.doc_count - a.doc_count ||
+          a.name.localeCompare(b.name, "zh-CN"),
+      )
+    : [];
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleSpaces = normalizedQuery
+    ? orderedSpaces.filter(
+        (s) =>
+          s.name.toLowerCase().includes(normalizedQuery) ||
+          s.space_id.toLowerCase().includes(normalizedQuery),
+      )
+    : orderedSpaces;
 
   if (spaces === null && error === null) {
     return (
@@ -181,70 +199,100 @@ export function SpacesPanel() {
             <div className="state-hint">在上方新建一个。</div>
           </div>
         ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="table idm-table sp-table">
-              <thead>
-                <tr>
-                  <th>空间</th>
-                  <th>描述</th>
-                  <th>文档数</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {spaces.map((s) => (
-                  <tr key={s.space_id} data-space-id={s.space_id}>
-                    <td className="nowrap">
-                      {s.name}
-                      {s.is_default ? (
-                        <span className="badge muted"> 默认 </span>
-                      ) : null}
-                      <div className="mono muted">{s.space_id}</div>
-                    </td>
-                    <td>{s.description ?? "—"}</td>
-                    <td className="nowrap">
-                      <a
-                        className="muted-link"
-                        href={`/documents?space_id=${encodeURIComponent(s.space_id)}`}
-                      >
-                        {s.doc_count}
-                      </a>
-                    </td>
-                    <td>
-                      <div className="idm-row-actions">
-                        <button
-                          className="btn small"
-                          disabled={busy}
-                          onClick={() => {
-                            setOpenId((cur) =>
-                              cur === s.space_id ? null : s.space_id,
-                            );
-                            setNotice(null);
-                          }}
-                        >
-                          {openId === s.space_id ? "收起" : "管理"}
-                        </button>
-                        <button
-                          className="btn small ghost"
-                          disabled={busy || s.is_default || s.doc_count > 0}
-                          title={
-                            s.is_default
-                              ? "默认空间不可删除"
-                              : s.doc_count > 0
-                                ? "空间内仍有文档，请先全部移出"
-                                : "删除空间及其授权规则"
-                          }
-                          onClick={() => void remove(s)}
-                        >
-                          删除
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="idm-toolbar">
+              <div className="idm-search">
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="按空间名称或 ID 搜索"
+                  aria-label="搜索空间"
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    className="btn small ghost"
+                    onClick={() => setQuery("")}
+                  >
+                    清除
+                  </button>
+                ) : null}
+              </div>
+              <span className="muted">
+                共 {spaces.length} 个空间 ·{" "}
+                {spaces.filter((s) => s.doc_count > 0).length} 个有文档
+              </span>
+            </div>
+            {visibleSpaces.length === 0 ? (
+              <p className="muted">没有匹配的空间。</p>
+            ) : (
+              <div className="table-scroll">
+                <table className="table idm-table sp-table">
+                  <thead>
+                    <tr>
+                      <th>空间</th>
+                      <th>描述</th>
+                      <th>文档数</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleSpaces.map((s) => (
+                      <tr key={s.space_id} data-space-id={s.space_id}>
+                        <td className="nowrap">
+                          {s.name}
+                          {s.is_default ? (
+                            <span className="badge muted"> 默认 </span>
+                          ) : null}
+                          <div className="mono muted">{s.space_id}</div>
+                        </td>
+                        <td>{s.description ?? "—"}</td>
+                        <td className="nowrap">
+                          <a
+                            className="muted-link"
+                            href={`/documents?space_id=${encodeURIComponent(s.space_id)}`}
+                          >
+                            {s.doc_count}
+                          </a>
+                        </td>
+                        <td>
+                          <div className="idm-row-actions">
+                            <button
+                              className="btn small"
+                              disabled={busy}
+                              onClick={() => {
+                                setOpenId((cur) =>
+                                  cur === s.space_id ? null : s.space_id,
+                                );
+                                setNotice(null);
+                              }}
+                            >
+                              {openId === s.space_id ? "收起" : "管理"}
+                            </button>
+                            <button
+                              className="btn small ghost"
+                              disabled={busy || s.is_default || s.doc_count > 0}
+                              title={
+                                s.is_default
+                                  ? "默认空间不可删除"
+                                  : s.doc_count > 0
+                                    ? "空间内仍有文档，请先全部移出"
+                                    : "删除空间及其授权规则"
+                              }
+                              onClick={() => void remove(s)}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
 
         {/* 管理面板渲染在表格下方，而不是嵌在单元格里：

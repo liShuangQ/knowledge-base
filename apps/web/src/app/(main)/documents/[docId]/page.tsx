@@ -232,7 +232,7 @@ export default async function DocumentDetailPage({
         {access && access.decision === "allow" ? (
           <details className="card home-perm" style={{ margin: "12px 0" }}>
             <summary>
-              我为什么能看到这份文档？
+              <span>我为什么能看到这份文档？</span>
               <span className="hint">PDP 实时判定 · 点击展开</span>
             </summary>
             <div className="kv">

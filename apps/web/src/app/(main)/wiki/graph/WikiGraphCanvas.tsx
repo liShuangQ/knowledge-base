@@ -6,22 +6,38 @@
  * - 支持搜索、缩放、拖拽画布、节点高亮与详情侧栏；
  * - 只消费已经过服务端 PDP/manifest 过滤的节点与边，不在前端做授权判断。
  */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { WikiGraphView } from "@/lib/types";
 
 type Selection =
   { kind: "doc"; id: string } | { kind: "page"; id: string } | null;
 
-const W = 1040;
-const H = 660;
-const NODE_W = 210;
+const DESKTOP_W = 1040;
+const DESKTOP_NODE_W = 210;
 const NODE_H = 46;
-const X_DOC = 52;
-const X_PAGE = W - 52 - NODE_W;
+const DESKTOP_X_DOC = 52;
+const COMPACT_THRESHOLD = 760;
 
 export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
   const { docs, pages, edges } = graph;
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [stageWidth, setStageWidth] = useState(DESKTOP_W);
+  const compact = stageWidth < COMPACT_THRESHOLD;
+  const W = compact ? Math.max(300, stageWidth) : DESKTOP_W;
+  const nodeW = compact
+    ? Math.max(118, Math.min(190, (W - 56) / 2))
+    : DESKTOP_NODE_W;
+  const xDoc = compact ? 14 : DESKTOP_X_DOC;
+  const xPage = compact ? W - 14 - nodeW : W - 52 - nodeW;
+  const yStep = compact ? NODE_H + 14 : NODE_H + 22;
+  const rows = Math.max(docs.length, pages.length);
+  const H = Math.max(420, 44 + Math.max(0, rows - 1) * yStep + NODE_H + 44);
+  const titleFont = nodeW < 150 ? 10 : 11;
+  const subFont = nodeW < 150 ? 8 : 9;
+  const titleUnits = Math.floor(
+    (nodeW - (nodeW < 150 ? 18 : 22)) / (nodeW < 150 ? 5.8 : 6.5),
+  );
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Selection>(null);
   const [zoom, setZoom] = useState(1);
@@ -32,6 +48,19 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
     ox: number;
     oy: number;
   } | null>(null);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setStageWidth(next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const normalizedQuery = query.trim().toLowerCase();
   const docMap = useMemo(
@@ -64,14 +93,16 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
   const layout = useMemo(() => {
     const docPos = new Map<string, { x: number; y: number }>();
     const pagePos = new Map<string, { x: number; y: number }>();
+    const docHiddenX = xDoc - (nodeW + 20);
+    const pageHiddenX = xPage + nodeW + 20;
     docs.forEach((d, i) => {
       const x =
         normalizedQuery && !matches(d.filename ?? d.doc_id, normalizedQuery)
-          ? X_DOC - 100
-          : X_DOC;
+          ? docHiddenX
+          : xDoc;
       docPos.set(d.doc_id, {
         x,
-        y: 44 + i * 68,
+        y: 44 + i * yStep,
       });
     });
     pages.forEach((p, i) => {
@@ -81,15 +112,15 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
           p.title ?? p.entity_name ?? "知识页（标题不可见）",
           normalizedQuery,
         )
-          ? X_PAGE + 100
-          : X_PAGE;
+          ? pageHiddenX
+          : xPage;
       pagePos.set(p.page_id, {
         x,
-        y: 44 + i * 68,
+        y: 44 + i * yStep,
       });
     });
     return { docPos, pagePos };
-  }, [docs, pages, normalizedQuery]);
+  }, [docs, pages, normalizedQuery, nodeW, xDoc, xPage, yStep]);
 
   const maxWeight = Math.max(1, ...edges.map((e) => e.weight));
   const selectedEdges = edges.filter((e) => {
@@ -156,7 +187,7 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
             <i className="dot doc" /> 文档
           </span>
           <span>
-            <i className="dot page" /> 知识页
+            <i className="dot page-dot" /> 知识页
           </span>
           <span>
             <i className="line" /> 溯源关系
@@ -194,6 +225,7 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
         <div className="card wiki-graph-stage">
           <div
             className="wiki-graph-viewport"
+            ref={viewportRef}
             onMouseDown={(e) => {
               dragRef.current = {
                 x: e.clientX,
@@ -230,20 +262,25 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
                 </linearGradient>
               </defs>
               <rect width={W} height={H} fill="url(#wiki-graph-bg)" rx="12" />
-              {[0, 1, 2, 3, 4, 5].map((i) => (
-                <g key={i}>
+              {Array.from({ length: Math.max(1, Math.ceil(H / 92)) }).map(
+                (_, i) => (
                   <line
+                    key={`h-${i}`}
                     x1={0}
-                    y1={110 + i * 92}
+                    y1={44 + i * 92}
                     x2={W}
-                    y2={110 + i * 92}
+                    y2={44 + i * 92}
                     stroke="rgba(99,91,255,0.08)"
                     strokeWidth="1"
                   />
+                ),
+              )}
+              {Array.from({ length: compact ? 3 : 6 }).map((_, i) => (
+                <g key={i}>
                   <line
-                    x1={260 + i * 100}
+                    x1={((i + 1) * W) / (compact ? 4 : 7)}
                     y1={0}
-                    x2={260 + i * 100}
+                    x2={((i + 1) * W) / (compact ? 4 : 7)}
                     y2={H}
                     stroke="rgba(99,91,255,0.08)"
                     strokeWidth="1"
@@ -266,7 +303,7 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
                   : dimmed
                     ? 0.06
                     : 0.15 + (e.weight / maxWeight) * 0.45;
-                const x1 = a.x + NODE_W;
+                const x1 = a.x + nodeW;
                 const y1 = a.y + NODE_H / 2;
                 const x2 = b.x;
                 const y2 = b.y + NODE_H / 2;
@@ -311,7 +348,7 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
                     <rect
                       x={pos.x}
                       y={pos.y}
-                      width={NODE_W}
+                      width={nodeW}
                       height={NODE_H}
                       rx="9"
                       fill={
@@ -323,18 +360,18 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
                       strokeWidth={active ? "2" : "1"}
                     />
                     <text
-                      x={pos.x + 12}
+                      x={pos.x + (compact ? 10 : 12)}
                       y={pos.y + 18}
-                      fontSize="11"
+                      fontSize={titleFont}
                       fill="#0a2540"
                       fontWeight="600"
                     >
-                      {truncate(d.filename ?? d.doc_id, 24)}
+                      {truncateToUnits(d.filename ?? d.doc_id, titleUnits)}
                     </text>
                     <text
-                      x={pos.x + 12}
+                      x={pos.x + (compact ? 10 : 12)}
                       y={pos.y + 35}
-                      fontSize="9"
+                      fontSize={subFont}
                       fill="#5d6b7e"
                     >
                       文档 · {d.claim_count} 个知识点
@@ -365,7 +402,7 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
                     <rect
                       x={pos.x}
                       y={pos.y}
-                      width={NODE_W}
+                      width={nodeW}
                       height={NODE_H}
                       rx="9"
                       fill={
@@ -377,18 +414,21 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
                       strokeWidth={active ? "2" : "1"}
                     />
                     <text
-                      x={pos.x + 12}
+                      x={pos.x + (compact ? 10 : 12)}
                       y={pos.y + 18}
-                      fontSize="11"
+                      fontSize={titleFont}
                       fill="#0a2540"
                       fontWeight="600"
                     >
-                      {truncate(p.title ?? "知识页（标题不可见）", 22)}
+                      {truncateToUnits(
+                        p.title ?? "知识页（标题不可见）",
+                        titleUnits,
+                      )}
                     </text>
                     <text
-                      x={pos.x + 12}
+                      x={pos.x + (compact ? 10 : 12)}
                       y={pos.y + 35}
-                      fontSize="9"
+                      fontSize={subFont}
                       fill="#5d6b7e"
                     >
                       知识页 · {p.visible_claims} 条可见
@@ -400,7 +440,8 @@ export function WikiGraphCanvas({ graph }: { graph: WikiGraphView }) {
           </div>
           <p className="muted wiki-graph-foot">
             共 {docs.length} 篇文档 · {pages.length} 个知识页 · {edges.length}{" "}
-            条溯源关系 （图按当前权限过滤；拖拽画布移动，点击节点查看详情）
+            条溯源关系 （图按当前权限过滤；
+            {compact ? "点击节点查看详情" : "拖拽画布移动，点击节点查看详情"}）
           </p>
         </div>
 
@@ -492,6 +533,14 @@ function matches(value: string, query: string): boolean {
   return value.toLowerCase().includes(query);
 }
 
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}…` : s;
+function truncateToUnits(s: string, maxUnits: number): string {
+  let units = 0;
+  let out = "";
+  for (const ch of s) {
+    const width = /[\u2e80-\u9fff\uf900-\ufaff]/.test(ch) ? 1.8 : 1;
+    if (units + width > maxUnits) return `${out}…`;
+    units += width;
+    out += ch;
+  }
+  return s;
 }

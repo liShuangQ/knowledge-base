@@ -1,31 +1,57 @@
 /**
- * P1-10 ①：Wiki 用户阅读面（列表/正文）。
+ * P1-10 ①：Wiki 用户阅读面（图谱/列表/正文）。
  * 服务端取数（token 不出客户端）；零可见 claim 的页面不出列表；
  * 详情按 claim 级权限动态投影（标题交集投影防敏感实体名泄露）。
- * /wiki → 列表；/wiki?select=<pageId> → 该页正文（同页返回，避免独立路由
- * 的 404 语义分裂——投影端点 404 与「无权」同形）。
+ * /wiki → 图谱（默认）；/wiki?view=list → 列表；/wiki?select=<pageId> → 正文。
  */
 import Link from "next/link";
 import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
-import type { WikiPageItem, WikiPageProjection } from "@/lib/types";
-import { ApiErrorState } from "@/components/ui";
+import type {
+  WikiGraphView,
+  WikiPageItem,
+  WikiPageProjection,
+} from "@/lib/types";
+import { ApiErrorState, Pager } from "@/components/ui";
+import { WikiGraphCanvas } from "./graph/WikiGraphCanvas";
 
 export const dynamic = "force-dynamic";
 
+const PAGE_SIZE = 12;
+
 const STATUS_BADGE: Record<string, string> = {
   active: "ok",
+  published: "ok",
+  stale: "warn",
+  conflict: "danger",
+  draft: "muted",
   deprecated: "muted",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  active: "生效",
+  published: "已发布",
+  stale: "来源已更新",
+  conflict: "存在冲突",
+  draft: "草稿",
+  deprecated: "已废弃",
 };
 
 export default async function WikiPage({
   searchParams,
 }: {
-  searchParams: Promise<{ select?: string; q?: string }>;
+  searchParams: Promise<{
+    select?: string;
+    q?: string;
+    view?: string;
+    offset?: string;
+  }>;
 }) {
   const session = await requireSession();
   const params = await searchParams;
   const selected = params.select;
+  const view = params.view === "list" || selected ? "list" : "graph";
+  const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
   try {
     // 详情视图：优先取投影（选中页）
     if (selected) {
@@ -41,6 +67,13 @@ export default async function WikiPage({
       }
       // 选中页不可见/不存在 → 落回列表并提示
     }
+    if (view === "graph") {
+      const graph = await apiJson<WikiGraphView>(
+        "/wiki/graph?maxDocs=40&maxPages=40",
+        { token: session.access_token },
+      );
+      return <WikiGraphViewPage graph={graph} />;
+    }
     const q = params.q?.trim() || undefined;
     const data = await apiJson<{ pages: WikiPageItem[] }>(
       q
@@ -49,7 +82,12 @@ export default async function WikiPage({
       { token: session.access_token },
     );
     return (
-      <WikiList pages={data.pages ?? []} q={q ?? ""} selected={selected} />
+      <WikiList
+        pages={data.pages ?? []}
+        q={q ?? ""}
+        selected={selected}
+        offset={offset}
+      />
     );
   } catch (err) {
     if (err instanceof ApiError) {
@@ -59,29 +97,101 @@ export default async function WikiPage({
   }
 }
 
+function WikiHeader({ view }: { view: "graph" | "list" }) {
+  return (
+    <>
+      <div className="page-head">
+        <h1 className="page-title">Wiki 知识库</h1>
+        <p className="page-sub">
+          从已发布文档自动汇编的知识图谱——每条知识都可溯源到原文档
+        </p>
+      </div>
+      <nav className="tabs" aria-label="Wiki 视图">
+        <Link href="/wiki" className={view === "graph" ? "active" : ""}>
+          知识图谱
+        </Link>
+        <Link
+          href="/wiki?view=list"
+          className={view === "list" ? "active" : ""}
+        >
+          知识页列表
+        </Link>
+        <Link href="/wiki/graph">全屏图谱</Link>
+      </nav>
+    </>
+  );
+}
+
+function WikiGraphViewPage({ graph }: { graph: WikiGraphView }) {
+  const empty = graph.docs.length === 0 || graph.pages.length === 0;
+  return (
+    <div>
+      <WikiHeader view="graph" />
+      {empty ? (
+        <div className="state-block empty">
+          <div className="state-title">暂无可展示的知识图谱</div>
+          <div className="state-hint">
+            知识页从已发布文档汇编而来——发布文档后，这里会出现文档与知识页的溯源关系
+          </div>
+          <div className="row-actions" style={{ justifyContent: "center" }}>
+            <Link className="btn" href="/upload">
+              上传文档
+            </Link>
+            <Link className="btn ghost" href="/wiki?view=list">
+              查看知识页列表
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <>
+          <WikiGraphCanvas graph={graph} />
+          <div className="card" style={{ marginTop: 16 }}>
+            <h2 className="card-title">
+              什么是 Wiki 知识图谱？
+              <span className="hint">自动汇编 · 逐条溯源 · 权限到条</span>
+            </h2>
+            <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>
+              蓝色节点是已发布文档，紫色节点是由其知识点汇编出的知识页；连线表示来源关系。
+              点击节点可查看关联文档或知识页，图按当前身份权限实时过滤。
+              <Link href="/wiki?view=list" className="wiki-inline-link">
+                按知识页列表浏览 →
+              </Link>
+            </p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function WikiList({
   pages,
   q,
   selected,
+  offset,
 }: {
   pages: WikiPageItem[];
   q: string;
   selected?: string;
+  offset: number;
 }) {
+  const total = pages.length;
+  const maxOffset = Math.max(
+    0,
+    Math.floor(Math.max(0, total - 1) / PAGE_SIZE) * PAGE_SIZE,
+  );
+  const pageOffset = Math.min(offset, maxOffset);
+  const pageItems = pages.slice(pageOffset, pageOffset + PAGE_SIZE);
   return (
     <div>
-      <div className="page-head">
-        <h1 className="page-title">Wiki 知识库</h1>
-        <p className="page-sub">
-          从已发布文档自动汇编的知识页——每条知识都可溯源到原文档
-        </p>
-      </div>
+      <WikiHeader view="list" />
       {selected ? (
         <div className="alert warn">
           该页面不存在或当前对你不可见（内容可能已更新或权限已变化）
         </div>
       ) : null}
       <form className="wiki-search" method="get" action="/wiki">
+        <input type="hidden" name="view" value="list" />
         <input
           type="search"
           name="q"
@@ -93,7 +203,7 @@ function WikiList({
           搜索
         </button>
       </form>
-      {pages.length === 0 ? (
+      {total === 0 ? (
         <div className="state-block empty">
           <div className="state-title">
             {q ? "没有匹配的知识页" : "暂无知识页"}
@@ -110,34 +220,47 @@ function WikiList({
           </div>
         </div>
       ) : (
-        <div className="wiki-grid">
-          {pages.map((p) => (
-            <Link
-              key={p.page_id}
-              href={`/wiki?select=${encodeURIComponent(p.page_id)}`}
-              className="wiki-card"
-            >
-              <div className="wiki-card-head">
-                <span className="wiki-card-title">
-                  {p.title ?? p.entity_name ?? "知识页（标题不可见）"}
-                </span>
-                <span className={`badge ${STATUS_BADGE[p.status] ?? "muted"}`}>
-                  {p.status === "active" ? "生效" : p.status}
-                </span>
-              </div>
-              <div className="wiki-card-meta">
-                可见知识点 {p.visible_claims}/{p.total_active_claims}
-                {p.visible_claims < p.total_active_claims
-                  ? "（部分内容无权查看）"
-                  : ""}
-                <span className="mono muted" style={{ fontSize: 11 }}>
-                  {" "}
-                  · v{p.page_version}
-                </span>
-              </div>
-            </Link>
-          ))}
-        </div>
+        <>
+          <div className="wiki-grid">
+            {pageItems.map((p) => (
+              <Link
+                key={p.page_id}
+                href={`/wiki?select=${encodeURIComponent(p.page_id)}`}
+                className="wiki-card"
+              >
+                <div className="wiki-card-head">
+                  <span className="wiki-card-title">
+                    {p.title ?? p.entity_name ?? "知识页（标题不可见）"}
+                  </span>
+                  <span
+                    className={`badge ${STATUS_BADGE[p.status] ?? "muted"}`}
+                  >
+                    {STATUS_LABELS[p.status] ?? p.status}
+                  </span>
+                </div>
+                <div className="wiki-card-meta">
+                  可见知识点 {p.visible_claims}/{p.total_active_claims}
+                  {p.visible_claims < p.total_active_claims
+                    ? "（部分内容无权查看）"
+                    : ""}
+                  <span className="mono muted" style={{ fontSize: 11 }}>
+                    {" "}
+                    · v{p.page_version}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+          {total > PAGE_SIZE ? (
+            <Pager
+              offset={pageOffset}
+              limit={PAGE_SIZE}
+              total={total}
+              baseParams={{ view: "list", q: q || undefined }}
+              basePath="/wiki"
+            />
+          ) : null}
+        </>
       )}
       <div className="card" style={{ marginTop: 16 }}>
         <h2 className="card-title">
@@ -148,8 +271,8 @@ function WikiList({
           系统从已发布的文档中提取关键事实（知识点），按实体自动汇编成知识页。
           你看到的每条知识点都标注了原文档来源；只能看到你有权限的文档贡献的知识点
           （标题在你无法看到全部内容时会被隐藏）。
-          <Link href="/wiki/graph" className="wiki-inline-link">
-            查看文档与知识页的关系图 →
+          <Link href="/wiki" className="wiki-inline-link">
+            查看知识图谱 →
           </Link>
         </p>
       </div>

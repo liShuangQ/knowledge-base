@@ -13,7 +13,7 @@
  * 只读不回写——回写会把继承来的规则固化成文档级规则，空间规则撤掉之后仍然生效。
  * 经用户组成员关系继承的授权不占格子，随成员关系自动生效。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiCall, jsonBody } from "@/lib/client";
 import type {
   AclEntry,
@@ -109,6 +109,8 @@ export function AccessMatrix() {
   const [userQuery, setUserQuery] = useState("");
   const [userHits, setUserHits] = useState<IdentityUser[]>([]);
   const [tick, setTick] = useState(0);
+  const loadSeq = useRef(0);
+  const filterKeyRef = useRef("");
 
   // 列：默认前几个用户组
   useEffect(() => {
@@ -143,6 +145,12 @@ export function AccessMatrix() {
   }, []);
 
   const loadDocs = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const filterKey = `${query}\u0000${spaceFilter}\u0000${offset}`;
+    if (filterKey !== filterKeyRef.current) {
+      filterKeyRef.current = filterKey;
+      setDocs(null);
+    }
     const qs = new URLSearchParams({
       limit: String(PAGE),
       offset: String(offset),
@@ -152,6 +160,7 @@ export function AccessMatrix() {
     const res = await apiCall<
       { items: DocumentListItem[]; total: number } & ApiErrorBody
     >(`documents?${qs.toString()}`);
+    if (seq !== loadSeq.current) return;
     if (!res.ok) {
       setDocs(null);
       setNotice({ tone: "danger", text: errText(res, "加载文档失败") });
@@ -169,6 +178,7 @@ export function AccessMatrix() {
         body: jsonBody({ doc_ids: items.map((d) => d.doc_id) }),
       },
     );
+    if (seq !== loadSeq.current) return;
     if (!lookup.ok) {
       setNotice({ tone: "danger", text: errText(lookup, "加载授权规则失败") });
       return;
