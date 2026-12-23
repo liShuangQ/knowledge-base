@@ -1,6 +1,6 @@
 # Runbook：本地开发
 
-> 适用：Step 1 起的本地开发环境。CI 使用同一套 Makefile 目标（见 `.github/workflows/ci.yml`）。
+> 适用：Step 1 起的本地开发环境。合并门禁在本地执行（`make ci`），不依赖远端自动构建。
 > Step 2 起栈内包含 Keycloak（本地测试 IdP）。
 
 ## 前置条件
@@ -9,7 +9,7 @@
 |---|---|---|
 | Docker | 任何近期版本，需给 OpenSearch 分配 ≥2GB 内存 | Docker Desktop 默认资源通常足够 |
 | Node.js | ≥ 26 | `node -v` |
-| pnpm | 12.30.1（由 `packageManager` 字段锁定） | 显式安装（Docker/CI 用 `npm install -g pnpm@12.30.1`；Node 26 不再自带 Corepack） |
+| pnpm | 12.30.1（由 `packageManager` 字段锁定） | 显式安装（Docker 镜像用 `npm install -g pnpm@12.30.1`；Node 26 不再自带 Corepack） |
 | Python | Worker 镜像使用 3.12 | 解析 Worker 依赖在镜像内精确锁定 |
 
 ## 快速开始
