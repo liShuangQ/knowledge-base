@@ -4,6 +4,7 @@ import type { SpaceView } from "@/lib/types";
 import { AskPanel } from "./AskPanel";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "知识问答 · 企业知识库" };
 
 export default async function AskPage({
   searchParams,

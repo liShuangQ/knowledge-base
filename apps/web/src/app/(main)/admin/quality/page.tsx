@@ -16,6 +16,7 @@ import {
 import { ApiErrorState, EmptyState } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "质量运营 · 企业知识库" };
 
 const RANGE_KEYS = Object.keys(METRICS_RANGE_LABELS) as MetricsRangeKey[];
 
@@ -337,7 +338,9 @@ export default async function QualityPage({
                       {pct(s.latest.totals?.citationOpenRate)}
                     </td>
                     <td className="mono">
-                      {s.latest.totals ? `${s.latest.totals.p95Ms}ms` : "—"}
+                      {s.latest.totals
+                        ? `${Math.round(s.latest.totals.p95Ms)}ms`
+                        : "—"}
                     </td>
                     <td className="mono">
                       <span
@@ -396,7 +399,7 @@ export default async function QualityPage({
                     <td className="mono">{pct(s.recallAt5)}</td>
                     <td className="mono">{pct(s.answerCorrect)}</td>
                     <td className="mono">{pct(s.refusalCorrect)}</td>
-                    <td className="mono">{s.p95Ms}ms</td>
+                    <td className="mono">{Math.round(s.p95Ms)}ms</td>
                   </tr>
                 ))}
               </tbody>
@@ -443,8 +446,18 @@ export default async function QualityPage({
               <div className="metric-row">
                 <span>延迟 P50 / P95 / P99</span>
                 <strong className="mono">
-                  {data.queries.p50_ms ?? "—"} / {data.queries.p95_ms ?? "—"} /{" "}
-                  {data.queries.p99_ms ?? "—"} ms
+                  {data.queries.p50_ms === null
+                    ? "—"
+                    : Math.round(data.queries.p50_ms)}{" "}
+                  /{" "}
+                  {data.queries.p95_ms === null
+                    ? "—"
+                    : Math.round(data.queries.p95_ms)}{" "}
+                  /{" "}
+                  {data.queries.p99_ms === null
+                    ? "—"
+                    : Math.round(data.queries.p99_ms)}{" "}
+                  ms
                 </strong>
               </div>
             </div>
@@ -453,7 +466,10 @@ export default async function QualityPage({
           <div className="card">
             <h2 className="card-title">
               反馈分诊
-              <span className="hint">open 反馈会进入待处理队列</span>
+              <span className="hint">
+                近 {data.range.days} 天分诊状态；当前待处理{" "}
+                {data.feedback.open_count} 条
+              </span>
             </h2>
             <div className="metrics-breakdown">
               <div className="metric-row">
