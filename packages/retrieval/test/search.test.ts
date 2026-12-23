@@ -32,6 +32,12 @@ describe("normalizeQuery", () => {
     expect(nq.terms.some((t) => t.includes("住宿"))).toBe(true);
   });
 
+  it("金额/比例中的纯数字不触发 exact 路由", () => {
+    const nq = normalizeQuery("采购金额超过100万元需要谁审批");
+    expect(nq.codes).toHaveLength(0);
+    expect(routeQuery(nq)).toBe("semantic");
+  });
+
   it("否定词保留（不得被当停用词清洗）", () => {
     const nq = normalizeQuery("不可报销的项目有哪些");
     expect(nq.normalized).toContain("不可报销");

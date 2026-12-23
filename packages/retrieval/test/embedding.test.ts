@@ -139,6 +139,15 @@ describe("mapping 与管线指纹", () => {
     );
     expect(extractCodes("无编号内容")).toEqual([]);
   });
+
+  it("业务数值不误判为编号；明确上下文中的纯数字编号仍保留", () => {
+    expect(extractCodes("采购金额超过100万元，占比100%，适用2026年")).toEqual(
+      [],
+    );
+    expect(extractCodes("错误码 404，设备型号 12345")).toEqual(
+      expect.arrayContaining(["404", "12345"]),
+    );
+  });
 });
 
 describe("可见性栅栏纯裁决", () => {

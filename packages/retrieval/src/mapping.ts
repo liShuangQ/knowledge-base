@@ -81,12 +81,23 @@ export function buildChunkMapping(input: ChunkMappingInput): {
   };
 }
 
-/** 精确编号/型号 token：含数字且长度≥3 的字母数字串（A-1024、KB-2024-001、错误码…） */
+/**
+ * 精确编号/型号 token：
+ * - 含字母的数字串（A-1024、KB-2026-001 等）直接识别；
+ * - 纯数字仅在明确的编号/错误码上下文中识别（如“错误码 404”“型号 12345”），
+ *   避免把“100万元”“100%”“2026年”这类业务数值误当编号并触发 exact 路由。
+ */
+const CODE_CONTEXT =
+  /(?:错误码|状态码|HTTP|error|code|编号|型号|料号|SKU|产品编号|设备型号|订单号|流水号|合同编号|发票号|工单号|版本号)[\s:：#-]*$/i;
+
 export function extractCodes(text: string): string[] {
   const codes = new Set<string>();
   for (const m of text.matchAll(/[A-Za-z0-9][A-Za-z0-9-]*\d[A-Za-z0-9-]*/g)) {
     const tok = m[0].replace(/^-+|-+$/g, "");
-    if (tok.length >= 3 && tok.length <= 64) codes.add(tok.toUpperCase());
+    if (tok.length < 3 || tok.length > 64) continue;
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 16), m.index ?? 0);
+    if (!/[A-Za-z]/.test(tok) && !CODE_CONTEXT.test(before)) continue;
+    codes.add(tok.toUpperCase());
   }
   return [...codes];
 }
