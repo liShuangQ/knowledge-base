@@ -386,6 +386,24 @@ export interface WikiGraphView {
   edges: { doc_id: string; page_id: string; weight: number }[];
 }
 
+export type WikiRelationKind = "mentions" | "shared_code";
+
+export interface WikiKnowledgeGraphView {
+  nodes: {
+    page_id: string;
+    title: string | null;
+    entity_name: string | null;
+    page_type: string;
+    visible_claims: number;
+  }[];
+  edges: {
+    source: string;
+    target: string;
+    relation: WikiRelationKind;
+    weight: number;
+  }[];
+}
+
 export interface FeedbackReviewItem {
   feedback_id: string;
   tenant_id: string;

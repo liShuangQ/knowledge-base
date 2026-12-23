@@ -17,6 +17,7 @@ import {
   getPageLineage,
   getPageProjection,
   getWikiGraphForUser,
+  getWikiKnowledgeGraphForUser,
   listInvalidatedClaims,
   listPagesForUser,
   listReviewQueue,
@@ -125,6 +126,38 @@ export async function wikiRoutes(
       return {
         ...(await getWikiGraphForUser(deps, req.principal!, {
           maxDocs,
+          maxPages,
+        })),
+        request_id: req.id,
+      };
+    },
+  );
+
+  // ---- 用户侧：Wiki 知识关系图（页面 ↔ 页面关系，节点/边逐条 PDP 过滤） ----
+  app.get<{
+    Querystring: { maxPages?: unknown };
+  }>(
+    "/wiki/knowledge-graph",
+    {
+      preHandler: app.authenticate,
+      schema: {
+        description:
+          "Wiki 知识关系图（页面间提及/共享编号关系；仅在完全可见的页面间推导，" +
+          "页面标题交集投影，响应不含 claim 文本）",
+        querystring: {
+          type: "object",
+          properties: {
+            maxPages: { type: "integer", minimum: 1, maximum: 100 },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (req) => {
+      const maxPages =
+        typeof req.query.maxPages === "number" ? req.query.maxPages : undefined;
+      return {
+        ...(await getWikiKnowledgeGraphForUser(deps, req.principal!, {
           maxPages,
         })),
         request_id: req.id,

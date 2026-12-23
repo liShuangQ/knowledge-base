@@ -14,7 +14,7 @@
     "test": "pnpm --filter @kb/policy run build && vitest run --exclude 'test/security.test.ts' --exclude 'test/acl-matrix.test.ts' --exclude 'test/spaces-index.test.ts' --exclude 'test/documents-search.test.ts' --exclude 'test/recycle.test.ts' --exclude 'test/purge.test.ts' --exclude 'test/upload.test.ts' --exclude 'test/query-security.test.ts' --exclude 'test/visibility.test.ts' --exclude 'test/injection.test.ts' --exclude 'test/revocation.test.ts'",
     "test:security": "pnpm --filter @kb/policy run build && vitest run test/security.test.ts",
     "test:acl-matrix": "pnpm --filter @kb/policy run build && vitest run test/acl-matrix.test.ts",
-    "test:unit": "pnpm --filter @kb/policy run build && vitest run test/app.test.ts test/contracts.test.ts test/eval-dataset.test.ts test/fileGuards.test.ts test/injection-guard.test.ts test/integration.migrations.test.ts test/jobs.test.ts test/secureCache.test.ts test/state-machine.test.ts test/wiki-compiler.test.ts",
+    "test:unit": "pnpm --filter @kb/policy run build && vitest run test/app.test.ts test/contracts.test.ts test/eval-dataset.test.ts test/fileGuards.test.ts test/injection-guard.test.ts test/integration.migrations.test.ts test/jobs.test.ts test/secureCache.test.ts test/state-machine.test.ts test/wiki-compiler.test.ts test/wiki-relations.test.ts",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "migrate": "tsx src/scripts/migrate.ts",

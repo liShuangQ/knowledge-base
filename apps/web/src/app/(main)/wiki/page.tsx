@@ -2,18 +2,21 @@
  * P1-10 ①：Wiki 用户阅读面（图谱/列表/正文）。
  * 服务端取数（token 不出客户端）；零可见 claim 的页面不出列表；
  * 详情按 claim 级权限动态投影（标题交集投影防敏感实体名泄露）。
- * /wiki → 图谱（默认）；/wiki?view=list → 列表；/wiki?select=<pageId> → 正文。
+ * /wiki → 知识关系图（默认）；/wiki?view=trace → 溯源图；
+ * /wiki?view=list → 列表；/wiki?select=<pageId> → 正文。
  */
 import Link from "next/link";
 import { ApiError, apiJson } from "@/lib/api";
 import { requireSession } from "@/lib/auth";
 import type {
   WikiGraphView,
+  WikiKnowledgeGraphView,
   WikiPageItem,
   WikiPageProjection,
 } from "@/lib/types";
 import { ApiErrorState, Pager } from "@/components/ui";
 import { WikiGraphCanvas } from "./graph/WikiGraphCanvas";
+import { WikiRelationCanvas } from "./relations/WikiRelationCanvas";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +53,13 @@ export default async function WikiPage({
   const session = await requireSession();
   const params = await searchParams;
   const selected = params.select;
-  const view = params.view === "list" || selected ? "list" : "graph";
+  const view = selected
+    ? "list"
+    : params.view === "list"
+      ? "list"
+      : params.view === "trace"
+        ? "trace"
+        : "relations";
   const offset = Math.max(0, Number.parseInt(params.offset ?? "0", 10) || 0);
   try {
     // 详情视图：优先取投影（选中页）
@@ -67,12 +76,19 @@ export default async function WikiPage({
       }
       // 选中页不可见/不存在 → 落回列表并提示
     }
-    if (view === "graph") {
+    if (view === "trace") {
       const graph = await apiJson<WikiGraphView>(
         "/wiki/graph?maxDocs=40&maxPages=40",
         { token: session.access_token },
       );
-      return <WikiGraphViewPage graph={graph} />;
+      return <WikiTraceViewPage graph={graph} />;
+    }
+    if (view === "relations") {
+      const graph = await apiJson<WikiKnowledgeGraphView>(
+        "/wiki/knowledge-graph?maxPages=60",
+        { token: session.access_token },
+      );
+      return <WikiRelationsViewPage graph={graph} />;
     }
     const q = params.q?.trim() || undefined;
     const data = await apiJson<{ pages: WikiPageItem[] }>(
@@ -97,18 +113,24 @@ export default async function WikiPage({
   }
 }
 
-function WikiHeader({ view }: { view: "graph" | "list" }) {
+function WikiHeader({ view }: { view: "relations" | "trace" | "list" }) {
   return (
     <>
       <div className="page-head">
         <h1 className="page-title">Wiki 知识库</h1>
         <p className="page-sub">
-          从已发布文档自动汇编的知识图谱——每条知识都可溯源到原文档
+          从已发布文档自动汇编的知识网络——概念彼此关联，每个知识点都可溯源到原文档
         </p>
       </div>
       <nav className="tabs" aria-label="Wiki 视图">
-        <Link href="/wiki" className={view === "graph" ? "active" : ""}>
-          知识图谱
+        <Link href="/wiki" className={view === "relations" ? "active" : ""}>
+          知识关系图
+        </Link>
+        <Link
+          href="/wiki?view=trace"
+          className={view === "trace" ? "active" : ""}
+        >
+          溯源关系图
         </Link>
         <Link
           href="/wiki?view=list"
@@ -116,20 +138,62 @@ function WikiHeader({ view }: { view: "graph" | "list" }) {
         >
           知识页列表
         </Link>
-        <Link href="/wiki/graph">全屏图谱</Link>
       </nav>
     </>
   );
 }
 
-function WikiGraphViewPage({ graph }: { graph: WikiGraphView }) {
+function WikiRelationsViewPage({ graph }: { graph: WikiKnowledgeGraphView }) {
+  const empty = graph.nodes.length === 0;
+  return (
+    <div>
+      <WikiHeader view="relations" />
+      {empty ? (
+        <div className="state-block empty">
+          <div className="state-title">暂无可展示的知识关系图</div>
+          <div className="state-hint">
+            知识页从已发布文档汇编而来——发布文档后，这里会出现概念节点与它们之间的关系
+          </div>
+          <div className="row-actions" style={{ justifyContent: "center" }}>
+            <Link className="btn" href="/upload">
+              上传文档
+            </Link>
+            <Link className="btn ghost" href="/wiki?view=list">
+              查看知识页列表
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <>
+          <WikiRelationCanvas graph={graph} />
+          <div className="card" style={{ marginTop: 16 }}>
+            <h2 className="card-title">
+              什么是 Wiki 知识关系图？
+              <span className="hint">自动汇编 · 彼此关联 · 逐条溯源</span>
+            </h2>
+            <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>
+              每个节点是一个由已发布文档汇编出的知识页，连线表示知识页之间的关系：
+              实线是知识点正文中相互提及，虚线是共享同一业务编号。图只展示当前身份有权看到的知识页，
+              标题在页面存在无权查看内容时会被隐藏。
+              <Link href="/wiki?view=trace" className="wiki-inline-link">
+                查看文档溯源关系 →
+              </Link>
+            </p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function WikiTraceViewPage({ graph }: { graph: WikiGraphView }) {
   const empty = graph.docs.length === 0 || graph.pages.length === 0;
   return (
     <div>
-      <WikiHeader view="graph" />
+      <WikiHeader view="trace" />
       {empty ? (
         <div className="state-block empty">
-          <div className="state-title">暂无可展示的知识图谱</div>
+          <div className="state-title">暂无可展示的溯源关系</div>
           <div className="state-hint">
             知识页从已发布文档汇编而来——发布文档后，这里会出现文档与知识页的溯源关系
           </div>
@@ -147,14 +211,14 @@ function WikiGraphViewPage({ graph }: { graph: WikiGraphView }) {
           <WikiGraphCanvas graph={graph} />
           <div className="card" style={{ marginTop: 16 }}>
             <h2 className="card-title">
-              什么是 Wiki 知识图谱？
+              什么是 Wiki 溯源关系图？
               <span className="hint">自动汇编 · 逐条溯源 · 权限到条</span>
             </h2>
             <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>
               蓝色节点是已发布文档，紫色节点是由其知识点汇编出的知识页；连线表示来源关系。
               点击节点可查看关联文档或知识页，图按当前身份权限实时过滤。
-              <Link href="/wiki?view=list" className="wiki-inline-link">
-                按知识页列表浏览 →
+              <Link href="/wiki" className="wiki-inline-link">
+                查看知识关系图 →
               </Link>
             </p>
           </div>

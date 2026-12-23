@@ -36,7 +36,14 @@ const ENTITY_MIX = `关系图混合权限${RUN}`;
 const DOC_FIN = `doc:graph-fin-${RUN}`;
 const DOC_HR = `doc:graph-hr-${RUN}`;
 const MARKER_FIN = `GRAPHFIN${RUN}`;
-const ALL_DOCS = [DOC_FIN, DOC_HR];
+const DOC_REL = `doc:graph-rel-${RUN}`;
+// 知识关系图：两个完全可见页互相关联（对 finance 组可见；hr 组不可见）
+// 后缀去掉数字：含字母+数字的 token 会被 extractCodes 当编号参与冲突检测
+const REL_SUFFIX = RUN.replace(/[0-9]/g, (d) => "ghijklmnop"[Number(d)] ?? "x");
+const ENTITY_REL_A = `关联甲制度${REL_SUFFIX}`;
+const ENTITY_REL_B = `关联乙制度${REL_SUFFIX}`;
+const MIX_FIN_CLAIMS = 8;
+const ALL_DOCS = [DOC_FIN, DOC_HR, DOC_REL];
 
 async function runJobs(): Promise<void> {
   for (let i = 0; i < 12; i++) {
@@ -59,7 +66,9 @@ beforeAll(async () => {
   await cleanTestWiki(pool, os, TENANT, ALL_DOCS);
   await cleanupDocs(deps, TENANT, ALL_DOCS);
 
-  // 混合权限实体：同页两条 claim，一条 finance 来源、一条 hr 来源
+  // 混合权限实体：同页多条 finance claim + 1 条 hr claim（财务侧 8 条
+  // 保证页面在 maxPages 截取后仍在图内：可见 claim 数高）
+  const finMixSuffixes = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛"];
   await seedAndPublish(deps, {
     tenantId: TENANT,
     docId: DOC_FIN,
@@ -72,17 +81,15 @@ beforeAll(async () => {
         effect: "allow",
       },
     ],
-    blocks: [
-      {
-        block_id: `blk-graph-fin-${RUN}`,
-        type: "paragraph",
-        text: `${ENTITY_MIX} ${MARKER_FIN}：财务侧事实，关系图投影测试用。`,
-        section_path: [ENTITY_MIX],
-        page: 1,
-        confidence: 1,
-        provenance: "extracted",
-      },
-    ],
+    blocks: Array.from({ length: MIX_FIN_CLAIMS }, (_, i) => ({
+      block_id: `blk-graph-fin-${RUN}-${i}`,
+      type: "paragraph",
+      text: `${ENTITY_MIX} ${MARKER_FIN}：财务侧事实（${finMixSuffixes[i]}），关系图投影测试用。`,
+      section_path: [ENTITY_MIX],
+      page: 1,
+      confidence: 1,
+      provenance: "extracted",
+    })),
   });
   await seedAndPublish(deps, {
     tenantId: TENANT,
@@ -103,6 +110,42 @@ beforeAll(async () => {
         provenance: "extracted",
       },
     ],
+  });
+  // 知识关系图种子：甲/乙两页各 8 条 claim，且每句都提到对方实体名
+  // （visible_claims=8 + 提及权重 8，保证在 maxPages 截取后仍在图内）
+  const relBlocks = Array.from({ length: 8 }, (_, i) => [
+    {
+      block_id: `blk-graph-rel-a-${RUN}-${i}`,
+      type: "paragraph",
+      text: `第 ${i + 1} 条：${ENTITY_REL_A} 须按 ${ENTITY_REL_B} 的季度时限执行。`,
+      section_path: [ENTITY_REL_A],
+      page: 1,
+      confidence: 1,
+      provenance: "extracted",
+    },
+    {
+      block_id: `blk-graph-rel-b-${RUN}-${i}`,
+      type: "paragraph",
+      text: `第 ${i + 1} 条：${ENTITY_REL_B} 须按 ${ENTITY_REL_A} 的年度复核结果更新。`,
+      section_path: [ENTITY_REL_B],
+      page: 1,
+      confidence: 1,
+      provenance: "extracted",
+    },
+  ]).flat();
+  await seedAndPublish(deps, {
+    tenantId: TENANT,
+    docId: DOC_REL,
+    versionId: `graph-rel-v1-${RUN}`,
+    filename: "graph-rel.md",
+    acl: [
+      {
+        principal_type: "group",
+        principal_id: "group:finance",
+        effect: "allow",
+      },
+    ],
+    blocks: relBlocks,
   });
   await runJobs();
 });
@@ -187,8 +230,8 @@ d("P1-10 ③ Wiki 关系图", () => {
     const mixPageId = list[0]!.page_id;
     const mix = pages.find((p) => p.page_id === mixPageId);
     expect(mix).toBeDefined();
-    // 部分可见：标题与实体名都不得泄露
-    expect(mix!.visible_claims).toBe(1);
+    // 部分可见：标题与实体名都不得泄露（财务侧 8 条可见，HR 侧 1 条不可见）
+    expect(mix!.visible_claims).toBe(MIX_FIN_CLAIMS);
     expect(mix!.entity_name).toBeNull();
     expect(mix!.title).toBeNull();
     // 响应全文不得包含实体名（敏感实体名零泄露）
@@ -211,7 +254,7 @@ d("P1-10 ③ Wiki 关系图", () => {
     const mix = pages.find((p) => p.entity_name === ENTITY_MIX);
     expect(mix).toBeDefined();
     expect(mix!.title).toBe(ENTITY_MIX);
-    expect(mix!.visible_claims).toBe(2);
+    expect(mix!.visible_claims).toBe(MIX_FIN_CLAIMS + 1);
   });
 
   it("权限过滤：alice（finance）与 bob（hr）的可见文档集合按各自 ACL 裁决", async () => {
@@ -285,5 +328,139 @@ d("P1-10 ③ Wiki 关系图", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().docs.length).toBeLessThanOrEqual(3);
     expect(res.json().pages.length).toBeLessThanOrEqual(3);
+  });
+
+  it("知识关系图：完全可见页之间推导提及关系，响应不含 claim 文本/编号原文", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/wiki/knowledge-graph?maxPages=100",
+      headers: auth(aliceToken),
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      nodes: {
+        page_id: string;
+        title: string | null;
+        entity_name: string | null;
+        page_type: string;
+        visible_claims: number;
+      }[];
+      edges: {
+        source: string;
+        target: string;
+        relation: string;
+        weight: number;
+      }[];
+    };
+    for (const n of body.nodes) {
+      expect(Object.keys(n).sort()).toEqual([
+        "entity_name",
+        "page_id",
+        "page_type",
+        "title",
+        "visible_claims",
+      ]);
+    }
+    for (const e of body.edges) {
+      expect(Object.keys(e).sort()).toEqual([
+        "relation",
+        "source",
+        "target",
+        "weight",
+      ]);
+      expect(["mentions", "shared_code"]).toContain(e.relation);
+      expect(e.weight).toBeGreaterThan(0);
+    }
+    const nodeA = body.nodes.find((n) => n.entity_name === ENTITY_REL_A);
+    const nodeB = body.nodes.find((n) => n.entity_name === ENTITY_REL_B);
+    expect(nodeA).toBeDefined();
+    expect(nodeB).toBeDefined();
+    // 甲/乙页面互提：每个方向 8 条 claim → 权重 8
+    expect(body.edges).toContainEqual({
+      source: nodeA!.page_id,
+      target: nodeB!.page_id,
+      relation: "mentions",
+      weight: 8,
+    });
+    expect(body.edges).toContainEqual({
+      source: nodeB!.page_id,
+      target: nodeA!.page_id,
+      relation: "mentions",
+      weight: 8,
+    });
+    // 响应红线：不回传 claim 原文
+    expect(JSON.stringify(body)).not.toContain("须按");
+    // 无悬挂边
+    const ids = new Set(body.nodes.map((n) => n.page_id));
+    for (const e of body.edges) {
+      expect(ids.has(e.source)).toBe(true);
+      expect(ids.has(e.target)).toBe(true);
+    }
+  });
+
+  it("知识关系图：部分可见页不泄露实体名、不参与关系；不可见文档的页面不出边", async () => {
+    const [aliceRes, bobRes] = await Promise.all([
+      app.inject({
+        method: "GET",
+        url: "/wiki/knowledge-graph?maxPages=100",
+        headers: auth(aliceToken),
+      }),
+      app.inject({
+        method: "GET",
+        url: "/wiki/knowledge-graph?maxPages=100",
+        headers: auth(bobToken),
+      }),
+    ]);
+    expect(aliceRes.statusCode).toBe(200);
+    expect(bobRes.statusCode).toBe(200);
+    // 混合权限页在 alice 视图仍是部分可见：entity_name/title 双 null，且无任何关系
+    const aliceBody = aliceRes.json() as {
+      nodes: {
+        page_id: string;
+        title: string | null;
+        entity_name: string | null;
+      }[];
+      edges: { source: string; target: string }[];
+    };
+    const adminList = await app.inject({
+      method: "GET",
+      url: `/wiki/admin/pages?q=${encodeURIComponent(ENTITY_MIX)}`,
+      headers: auth(adminToken),
+    });
+    const mixPageId = (adminList.json().pages as { page_id: string }[])[0]!
+      .page_id;
+    const mix = aliceBody.nodes.find((n) => n.page_id === mixPageId);
+    expect(mix).toBeDefined();
+    expect(mix!.entity_name).toBeNull();
+    expect(mix!.title).toBeNull();
+    expect(
+      aliceBody.edges.some(
+        (e) => e.source === mixPageId || e.target === mixPageId,
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(aliceBody)).not.toContain(ENTITY_MIX);
+    // bob（hr）看不到 finance 文档产出的两个关联页面
+    const bobText = JSON.stringify(bobRes.json());
+    expect(bobText).not.toContain(ENTITY_REL_A);
+    expect(bobText).not.toContain(ENTITY_REL_B);
+  });
+
+  it("知识关系图：maxPages 参数生效（节点数不超上限、无悬挂边）", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/wiki/knowledge-graph?maxPages=3",
+      headers: auth(aliceToken),
+    });
+    expect(res.statusCode).toBe(200);
+    const { nodes, edges } = res.json() as {
+      nodes: { page_id: string }[];
+      edges: { source: string; target: string }[];
+    };
+    expect(nodes.length).toBeLessThanOrEqual(3);
+    const ids = new Set(nodes.map((n) => n.page_id));
+    for (const e of edges) {
+      expect(ids.has(e.source)).toBe(true);
+      expect(ids.has(e.target)).toBe(true);
+    }
   });
 });

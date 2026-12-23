@@ -42,6 +42,36 @@ test("问答页可选择检索方式并关闭 Wiki 辅助", async ({ page }) => 
   await expect(page.getByText("Wiki 辅助关闭", { exact: false })).toBeVisible();
 });
 
+test("Wiki 默认展示知识关系图并支持搜索/节点详情交互", async ({ page }) => {
+  await login(page, "alice");
+  await page.goto("/wiki");
+  await expect(page.locator(".page-title")).toContainText("Wiki 知识库");
+  await expect(page.locator(".tabs")).toContainText("知识关系图");
+  await expect(page.locator(".tabs")).toContainText("溯源关系图");
+  const stage = page.locator(".wiki-graph-stage");
+  if ((await stage.count()) === 0) {
+    await expect(page.locator(".state-block.empty")).toBeVisible();
+    return;
+  }
+  await expect(page.locator(".wiki-relation-node").first()).toBeVisible();
+  const search = page.getByLabel("搜索关系图节点");
+  await expect(search).toBeVisible();
+  await search.fill("不存在的节点-xyz");
+  await expect(page.locator(".wiki-relation-node")).toHaveCount(0);
+  await page.getByRole("button", { name: "清除" }).click();
+  const node = page.locator(".wiki-relation-node").first();
+  await expect(node).toBeVisible();
+  await node.click();
+  await expect(page.locator(".wiki-graph-detail")).toBeVisible();
+  await expect(page.locator(".wiki-graph-detail")).toContainText("打开知识页");
+  await page.getByRole("button", { name: "关闭" }).click();
+  await expect(page.locator(".wiki-graph-detail")).toHaveCount(0);
+  // 溯源关系图入口仍可切换
+  await page.goto("/wiki?view=trace");
+  await expect(page.locator(".tabs")).toContainText("溯源关系图");
+  await expect(page.locator(".page-title")).toContainText("Wiki 知识库");
+});
+
 test("Wiki 关系图支持搜索和节点详情交互", async ({ page }) => {
   await login(page, "alice");
   await page.goto("/wiki/graph");

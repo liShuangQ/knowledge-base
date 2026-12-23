@@ -960,6 +960,14 @@ code {
   opacity: 0.45;
 }
 
+.wiki-graph-legend .line.dashed {
+  height: 0;
+  border-radius: 0;
+  border-top: 2px dashed #0f766e;
+  background: none;
+  opacity: 0.75;
+}
+
 .wiki-graph-controls {
   display: flex;
   align-items: center;
@@ -1018,6 +1026,14 @@ code {
 
 .wiki-graph-node:hover rect {
   filter: brightness(0.98);
+}
+
+.wiki-relation-node {
+  cursor: pointer;
+}
+
+.wiki-relation-node:hover circle {
+  filter: brightness(0.95);
 }
 
 .wiki-graph-foot {
